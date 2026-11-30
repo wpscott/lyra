@@ -1,0 +1,8 @@
+[package]
+name = "lyr-clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SMTC-driven media clock with smooth drift correction"
+
+[dependencies]

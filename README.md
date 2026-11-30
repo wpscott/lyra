@@ -1,0 +1,220 @@
+# lyric-overlay
+
+A lyric renderer for Windows that reads playback state from the system media
+session (SMTC) instead of from a player plugin. The end goal is one core with two
+delivery vehicles: a standalone C ABI DLL that draws an overlay, and a native OBS
+source that renders the same scene through libobs.
+
+Status: start a song and either run `lyr-host` (the DLL overlay) or add the
+`Lyric Overlay` source in OBS. Both find the lyrics, follow the playhead and draw
+the same scene; only the presentation differs.
+
+## Layout
+
+| Crate | Responsibility | Deps |
+| --- | --- | --- |
+| `lyr-model` | Line/syllable model, timeline cursor, validation | none |
+| `lyr-parse` | Format detection, LRC, enhanced LRC, Lyricify Syllable/Lines | `lyr-model` |
+| `lyr-clock` | Media clock: extrapolation, drift slew, seek detection | none |
+| `lyr-scene` | Layout and a backend-neutral draw list | `lyr-model` |
+| `lyr-resolve` | Local files, cache, LRCLIB lookup and matching | `serde_json`, `windows` |
+| `lyr-smtc` | Session manager watcher, event stream, filetime age | `windows` |
+| `lyr-render` | Glyph rasteriser, PNG writer, layered-window presenter | `ab_glyph`, `windows` |
+| `lyr-abi` | C ABI, engine lifecycle and the `lyric_overlay.dll` cdylib | all |
+| `lyr-cli` | Preview tool: dump, seek, digest, playback, live follow | all |
+| `lyr-demo` | Frame to PNG, or a live overlay window | all |
+| `lyr-obs` | OBS Studio source plugin, `lyric_obs.dll` | all + libobs |
+| `lyr-host` | Black-box C-style host that loads the DLL at run time | `windows` only |
+
+The model, parsers, matcher and clock are pure `std`.
+
+## Quick start
+
+```powershell
+cargo test --workspace                            # 148 tests
+cargo run -p lyr-host -- --seconds 30              # DLL overlay through the C ABI
+cargo build -p lyr-abi                            # produces lyric_overlay.dll
+cargo run -p lyr-host -- --seconds 30              # drives the DLL through the C ABI
+
+# start something playing, then:
+cargo run -p lyr-demo -- --window --follow
+
+# with a specific lyric file instead of lookup
+cargo run -p lyr-demo -- fixtures/demo.lrc --window --follow
+
+# one frame to a PNG
+cargo run -p lyr-demo -- fixtures/demo.lrc --at 9800 --out frame.png
+
+# text-only preview of the same session
+cargo run -p lyr-cli -- fixtures/demo.lrc --follow
+```
+
+`--window` creates a borderless, click-through, always-on-top strip at 55 % of the
+screen height; Escape closes it. Without a lyric file, the demo asks LRCLIB for
+whatever is playing.
+
+Options worth knowing: `--cache DIR` and `--library DIR` (a folder of
+`Artist - Title.lrc` files), `--backdrop light|dark|none`, `--shadow none`,
+`--seconds N`.
+
+## How a track gets lyrics
+
+1. **Local library.** Each `--library` directory is walked once per track and file
+   names are scored against the track, so `Taylor Swift - Cruel Summer.lrc` wins
+   over anything fuzzy.
+2. **Cache.** `%LOCALAPPDATA%\lyric-overlay\lyrics\<hash>.lrc`, falling back to
+   `%APPDATA%` and `%TEMP%` when the profile is locked down. Writes go through a
+   temporary file so a crash cannot leave a truncated lyric.
+3. **LRCLIB.** `/api/get` for an exact match, then `/api/search` scored locally.
+   Only synced records are accepted; a plain-text lyric is useless to an overlay.
+
+Matching normalizes both sides first: brackets dropped, punctuation removed,
+casing folded, CJK kept. Title dominates the score, artist next, duration breaks
+ties, and a candidate under 0.55 is rejected rather than shown wrong.
+
+Resolution runs on its own thread, so a network round trip never stalls a frame.
+
+## Verifying without a media player
+
+`fake-player` publishes a muted MediaPlayer session, and can impersonate a track
+so the lookup path is exercised end to end:
+
+```powershell
+# terminal 1: any audio file, but a session that looks like a real track
+cargo run -p lyr-smtc --bin fake-player -- "C:\path\track.flac" --seconds 60 --title "Cruel Summer" --artist "Taylor Swift"
+
+# terminal 2
+cargo run -p lyr-demo -- --window --follow --seconds 60
+cargo run -p lyr-smtc --bin smtc-probe -- --seconds 20
+```
+
+Measured on this machine: MediaPlayer refreshes its timeline roughly every six
+seconds, `LastUpdatedTime` is accurate to within 200 ms, and the clock tracked
+every report after the first with zero millisecond error. VLC 3.x publishes no
+session at all, which is why the fixture exists.
+
+## What works
+
+- LRC dialects, enhanced LRC word timing, Lyricify Syllable and Lyricify Lines.
+- SMTC discovery: metadata, duration, playback state, rate, timeline.
+- A clock that survives sparse, sometimes stale reports, with seek detection and
+  a decaying correction that never jumps.
+- Karaoke layout for syllable-synced and line-synced files.
+- Rasterisation with real system fonts, per-character advances from the same font
+  that draws, a halo so text survives a bright desktop.
+- A layered window with per-pixel alpha, click-through, always on top.
+- Lyric lookup: local files, cache, LRCLIB with duration-weighted matching.
+
+## What does not work yet
+
+- Artwork. The watcher reports whether a session has a thumbnail but does not
+  fetch the bytes.
+- A GPU backend. Presentation is CPU rasterisation into a DIB: fine at 1280x300,
+  not at 4K with a blurred background.
+- TTML is detected and rejected with an explicit error rather than misparsed.
+
+## Design notes
+
+**The clock owns the truth.** SMTC reports a position together with the instant
+it was valid, then stays quiet for seconds. The clock anchors on that pair,
+extrapolates with the playback rate, and applies corrections as a decaying
+offset so the displayed position is continuous at the sample instant.
+`observe_age` projects forward rather than backdating, because a report's age can
+exceed the clock's own uptime.
+
+**Scenes are flat command lists.** `lyr-scene` never touches a device, so the same
+output goes to the CPU rasteriser, to a text digest in a test, and later to a
+`gs_*` backend inside OBS.
+
+**CPU first.** A layered window plus `ab_glyph` produced a working overlay in one
+afternoon and makes every frame diffable as a PNG. The GPU path is a performance
+change behind the same `Scene`.
+
+**No HTTP crate.** rustls needs a C compiler, and this MSVC install cannot run
+one, so the resolver talks to WinHTTP directly: TLS, proxy detection and timeouts
+come from the OS.
+
+## The C ABI
+
+`cargo build -p lyr-abi` produces `target/<profile>/lyric_overlay.dll` and its
+import library. The header is [lyric_overlay.h](crates/lyr-abi/include/lyric_overlay.h).
+
+```c
+LyrOptions options = { .struct_size = sizeof(LyrOptions), .width = 1280, .height = 300,
+                       .top_fraction = 0.55f,
+                       .flags = LYR_FLAG_FOLLOW | LYR_FLAG_RESOLVE | LYR_FLAG_WINDOW };
+LyrEngine *engine = lyr_create(&options);
+lyr_set_event_callback(engine, state, on_event);
+lyr_start(engine);
+/* ... */
+lyr_destroy(engine);   /* stops the runtime thread first */
+```
+
+Ten exports, unmangled:
+
+```text
+lyr_abi_version  lyr_create  lyr_destroy  lyr_start  lyr_stop
+lyr_is_running   lyr_set_event_callback  lyr_set_lyrics_text
+lyr_set_offset_ms  lyr_last_error
+```
+
+Contract details worth knowing:
+
+- Every entry point is wrapped in `catch_unwind`; a panic becomes
+  `LYR_E_INTERNAL` instead of unwinding into the host.
+- `struct_size` is checked on create, so a caller built against an older header is
+  rejected instead of reading garbage.
+- Errors are negative codes plus a thread-local message from `lyr_last_error`.
+- Events are JSON on the runtime thread: `READY`, `TRACK`, `LYRICS`, `LINE`,
+  `CLOSED`, `ERROR`, `STOPPED`. A host that wants to draw its own UI can set no
+  window flag and consume `LINE` events instead.
+- `lyr_destroy` joins the runtime thread, so a host never tears down while a frame
+  is in flight.
+
+`lyr-host` is a 250-line host that resolves every symbol with `GetProcAddress`;
+`crates/lyr-abi/tests/abi_load.rs` does the same inside `cargo test`. Neither
+links against the workspace, which is the point: the layout, the calling
+convention and the lifecycle are exercised across the DLL boundary.
+
+## The OBS plugin
+
+`lyr-obs` builds `lyric_obs.dll`, an OBS 30 source that renders the same
+`Scene` the overlay does.
+
+```powershell
+./scripts/make-obs-lib.ps1      # import library from the installed obs.dll
+cargo build -p lyr-obs --release
+# copy target/release/lyric_obs.dll into <obs>/obs-plugins/64bit/
+# then add a "Lyric Overlay" source to a scene
+```
+
+Four things had to be right, and each was wrong at least once:
+
+- **The import library.** OBS ships `obs.dll` but not `obs.lib`. The script
+  generates one from the export table (`dumpbin` + `lib`), which also pins the
+  plugin to the runtime that will load it. No C compiler is involved, because
+  this machine's MSVC cannot run `cl.exe`.
+- **`obs_module_set_pointer`.** `OBS_DECLARE_MODULE()` defines it, and libobs
+  refuses any module that does not export it. The failure is logged at debug
+  level only, so it looks like the DLL was never scanned.
+- **A truncated `obs_source_info`.** The struct is declared up to `video_render`
+  and registered with `obs_register_source_s(&info, 128)`. OBS memcpy's exactly
+  that many bytes, so the plugin only has to match the common prefix of the
+  running libobs, which is the compatibility mechanism OBS provides.
+- **`obs_source_draw` needs an active effect.** With `OBS_SOURCE_CUSTOM_DRAW`
+  no effect is bound and every frame logs "no active effect!". The source now
+  declares plain `OBS_SOURCE_VIDEO`, binds its texture to the default effect's
+  `image` parameter and calls `gs_draw_sprite`.
+
+The frame is uploaded as one `GS_DYNAMIC` BGRA texture. libobs blends straight
+alpha, so the premultiplied canvas is un-premultiplied on the way in.
+
+## Next
+
+1. Artwork and the background pass.
+2. A D3D11 backend once the visuals need more than text.
+3. Properties for the OBS source beyond width and height: colours, font, offset.
+
+## License
+
+MIT OR Apache-2.0. `ab_glyph`, `serde_json` and `windows` are MIT/Apache-2.0.

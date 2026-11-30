@@ -1,0 +1,412 @@
+//! Software rasteriser for lyric scenes.
+//!
+//! Everything here is CPU-side: `lyr-scene` produces draw commands, this crate
+//! turns them into premultiplied BGRA pixels, and `png` writes those pixels out
+//! so a frame can be inspected without a window. The same buffer is what a
+//! layered window uploads, so what the tests check is what ships.
+//!
+//! Text is shaped per character with `ab_glyph` against a system font. Glyph
+//! coverage is cached by character and quantised size, which is enough for an
+//! overlay that draws tens of glyphs per frame; a GPU backend would replace this
+//! with an atlas texture but keep the same metrics.
+
+#![deny(unsafe_code)]
+
+#[cfg(windows)]
+pub mod window;
+
+pub mod png;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::path::Path;
+
+use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
+use lyr_scene::{Color, Cmd, Layer, Rect, Scene, TextMetrics};
+
+/// A loaded font plus the face index inside a collection.
+pub struct FontSource {
+    pub path: String,
+    pub index: u32,
+}
+
+impl FontSource {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self { path: path.into(), index: 0 }
+    }
+
+    /// First font from a candidate list that exists on this machine.
+    pub fn system() -> Option<Self> {
+        const CANDIDATES: &[(&str, u32)] = &[
+            (r"C:\Windows\Fonts\msyh.ttc", 0),
+            (r"C:\Windows\Fonts\simhei.ttf", 0),
+            (r"C:\Windows\Fonts\Deng.ttf", 0),
+            (r"C:\Windows\Fonts\segoeui.ttf", 0),
+            (r"C:\Windows\Fonts\arial.ttf", 0),
+        ];
+        for (path, index) in CANDIDATES {
+            if Path::new(path).exists() {
+                return Some(Self { path: (*path).to_string(), index: *index });
+            }
+        }
+        None
+    }
+}
+
+/// A character rasterised to 8-bit coverage, positioned relative to the pen.
+#[derive(Debug, Clone)]
+pub struct GlyphMask {
+    pub width: u32,
+    pub height: u32,
+    /// Horizontal offset from the pen position.
+    pub left: i32,
+    /// Vertical offset from the baseline.
+    pub top: i32,
+    pub coverage: Vec<u8>,
+}
+
+impl GlyphMask {
+    fn sample(&self, x: u32, y: u32) -> u8 {
+        self.coverage[(y * self.width + x) as usize]
+    }
+}
+
+/// Premultiplied BGRA surface.
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl Canvas {
+    pub fn new(width: u32, height: u32) -> Self {
+        let width = width.max(1);
+        let height = height.max(1);
+        Self { width, height, pixels: vec![0; (width * height * 4) as usize] }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let width = width.max(1);
+        let height = height.max(1);
+        if self.width == width && self.height == height {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        self.pixels = vec![0; (width * height * 4) as usize];
+    }
+
+    pub fn clear(&mut self) {
+        self.pixels.fill(0);
+    }
+
+    /// Blend one pixel with a straight-alpha colour and a coverage factor.
+    #[inline]
+    fn blend(&mut self, x: i32, y: i32, color: Color, coverage: f32) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        let alpha = (color.a * coverage).clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let inv = 1.0 - alpha;
+        let idx = ((y as u32 * self.width + x as u32) * 4) as usize;
+        let p = &mut self.pixels[idx..idx + 4];
+        // Scene colours are 0..1; the surface is 8-bit.
+        p[0] = ((color.b * 255.0 * alpha + p[0] as f32 * inv).clamp(0.0, 255.0)) as u8;
+        p[1] = ((color.g * 255.0 * alpha + p[1] as f32 * inv).clamp(0.0, 255.0)) as u8;
+        p[2] = ((color.r * 255.0 * alpha + p[2] as f32 * inv).clamp(0.0, 255.0)) as u8;
+        p[3] = ((alpha * 255.0 + p[3] as f32 * inv).clamp(0.0, 255.0)) as u8;
+    }
+
+    pub fn fill_rect(&mut self, rect: Rect, color: Color) {
+        if color.a <= 0.0 {
+            return;
+        }
+        let x0 = rect.x.floor().max(0.0) as i32;
+        let y0 = rect.y.floor().max(0.0) as i32;
+        let x1 = (rect.right().ceil() as i32).min(self.width as i32);
+        let y1 = (rect.bottom().ceil() as i32).min(self.height as i32);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                self.blend(x, y, color, 1.0);
+            }
+        }
+    }
+
+    pub fn blit(&mut self, mask: &GlyphMask, pen_x: f32, baseline_y: f32, color: Color) {
+        let origin_x = pen_x.round() as i32 + mask.left;
+        let origin_y = baseline_y.round() as i32 + mask.top;
+        for gy in 0..mask.height {
+            for gx in 0..mask.width {
+                let coverage = mask.sample(gx, gy) as f32 / 255.0;
+                if coverage > 0.0 {
+                    self.blend(origin_x + gx as i32, origin_y + gy as i32, color, coverage);
+                }
+            }
+        }
+    }
+
+    /// Copy the surface into an RGBA buffer, the byte order PNG wants.
+    pub fn to_rgba(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.pixels.len());
+        for px in self.pixels.chunks_exact(4) {
+            out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        out
+    }
+
+    /// Number of pixels with any coverage, used by tests.
+    pub fn covered_pixels(&self) -> usize {
+        self.pixels.chunks_exact(4).filter(|p| p[3] > 0).count()
+    }
+}
+
+/// Font metrics that match what the rasteriser will draw.
+pub struct FontMetrics {
+    font: Arc<FontVec>,
+}
+
+impl FontMetrics {
+    pub fn new(font: Arc<FontVec>) -> Self {
+        Self { font }
+    }
+
+    pub fn font(&self) -> &FontVec {
+        &self.font
+    }
+}
+
+impl TextMetrics for FontMetrics {
+    fn advance_px(&self, ch: char, size_px: f32) -> f32 {
+        let scaled = self.font.as_scaled(PxScale::from(size_px));
+        let advance = scaled.h_advance(self.font.glyph_id(ch));
+        if advance.is_finite() && advance > 0.0 {
+            advance
+        } else {
+            size_px * 0.5
+        }
+    }
+
+    fn line_height_px(&self, size_px: f32) -> f32 {
+        let scaled = self.font.as_scaled(PxScale::from(size_px));
+        let height = scaled.ascent() - scaled.descent() + scaled.line_gap();
+        height.max(size_px * 1.1)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MaskKey {
+    ch: char,
+    /// Size in quarter pixels, so float jitter does not thrash the cache.
+    quarter_px: u32,
+}
+
+/// Rasterises scenes into a reusable canvas.
+pub struct Renderer {
+    font: Arc<FontVec>,
+    masks: HashMap<MaskKey, Option<GlyphMask>>,
+    canvas: Canvas,
+}
+
+impl Renderer {
+    pub fn new(width: u32, height: u32, source: &FontSource) -> Result<Self, String> {
+        let data = std::fs::read(&source.path)
+            .map_err(|e| format!("cannot read font {}: {e}", source.path))?;
+        let font = FontVec::try_from_vec_and_index(data, source.index)
+            .map_err(|e| format!("cannot parse font {}: {e}", source.path))?;
+        Ok(Self { font: Arc::new(font), masks: HashMap::new(), canvas: Canvas::new(width, height) })
+    }
+
+    pub fn canvas(&self) -> &Canvas {
+        &self.canvas
+    }
+
+    pub fn metrics(&self) -> FontMetrics {
+        FontMetrics::new(Arc::clone(&self.font))
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.canvas.resize(width, height);
+    }
+
+    #[cfg(test)]
+    fn mask(&mut self, ch: char, size_px: f32) -> Option<&GlyphMask> {
+        let key = mask_key(ch, size_px);
+        self.masks.entry(key).or_insert_with(|| rasterise(&self.font, ch, size_px)).as_ref()
+    }
+
+    /// Draw a scene into the canvas and return the premultiplied BGRA buffer.
+    pub fn render(&mut self, scene: &Scene) -> &[u8] {
+        if self.canvas.width != scene.width || self.canvas.height != scene.height {
+            self.canvas.resize(scene.width, scene.height);
+        }
+        // Destructure so the glyph cache and the canvas can be borrowed at the
+        // same time; going through `self` twice does not compile.
+        let Renderer { font, masks, canvas } = self;
+        canvas.clear();
+
+        for cmd in &scene.cmds {
+            match cmd {
+                Cmd::Rect { rect, color } => canvas.fill_rect(*rect, *color),
+                Cmd::Glyph { rect, ch, color, layer, size_px } => {
+                    if *layer == Layer::Shadow && color.a <= 0.0 {
+                        continue;
+                    }
+                    let baseline = rect.y + font.as_scaled(PxScale::from(*size_px)).ascent();
+                    let key = mask_key(*ch, *size_px);
+                    let mask = masks.entry(key).or_insert_with(|| rasterise(font, *ch, *size_px));
+                    if let Some(mask) = mask.as_ref() {
+                        canvas.blit(mask, rect.x, baseline, *color);
+                    }
+                }
+            }
+        }
+
+        &canvas.pixels
+    }
+}
+
+fn mask_key(ch: char, size_px: f32) -> MaskKey {
+    MaskKey { ch, quarter_px: (size_px * 4.0).round().max(4.0) as u32 }
+}
+
+fn rasterise(font: &FontVec, ch: char, size_px: f32) -> Option<GlyphMask> {
+    let scale = PxScale::from(size_px);
+    let glyph = Glyph {
+        id: font.glyph_id(ch),
+        scale,
+        position: ab_glyph::point(0.0, 0.0),
+    };
+    let outlined = font.outline_glyph(glyph)?;
+    let bounds = outlined.px_bounds();
+    let width = bounds.width().ceil() as u32;
+    let height = bounds.height().ceil() as u32;
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return None;
+    }
+    let mut coverage = vec![0u8; (width * height) as usize];
+    outlined.draw(|x, y, c| {
+        if x < width && y < height {
+            let value = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+            coverage[(y * width + x) as usize] = value;
+        }
+    });
+    if coverage.iter().all(|c| *c == 0) {
+        return None;
+    }
+    Some(GlyphMask {
+        width,
+        height,
+        left: bounds.min.x.floor() as i32,
+        top: bounds.min.y.floor() as i32,
+        coverage,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lyr_scene::{Align, Builder, Theme};
+
+    fn renderer() -> Option<Renderer> {
+        let source = FontSource::system()?;
+        Renderer::new(400, 200, &source).ok()
+    }
+
+    #[test]
+    fn canvas_blend_accumulates_alpha() {
+        let mut canvas = Canvas::new(2, 2);
+        canvas.fill_rect(Rect::new(0.0, 0.0, 1.0, 1.0), Color::rgb(1.0, 0.0, 0.0));
+        assert_eq!(canvas.pixels[3], 255);
+        assert_eq!(canvas.pixels[2], 255);
+        assert_eq!(canvas.covered_pixels(), 1);
+    }
+
+    #[test]
+    fn rects_are_clipped_to_the_canvas() {
+        let mut canvas = Canvas::new(4, 4);
+        canvas.fill_rect(Rect::new(-10.0, -10.0, 100.0, 100.0), Color::rgb(1.0, 1.0, 1.0));
+        assert_eq!(canvas.covered_pixels(), 16);
+    }
+
+    #[test]
+    fn renders_glyph_pixels() {
+        let Some(mut renderer) = renderer() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        let metrics = renderer.metrics();
+        let mut lyrics = lyr_model::Lyrics {
+            lines: vec![lyr_model::Line::plain("Hamburgefonstiv", 0, 10_000)],
+            ..lyr_model::Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = Theme {
+            font_px: 40.0,
+            align: Align::Left,
+            margin_px: 10.0,
+            shadow: None,
+            lines_ahead: 0,
+            ..Theme::default()
+        };
+        let builder = Builder::new(&lyrics, &theme, &metrics, 400, 100);
+        let mut cursor = lyrics.cursor();
+        let scene = builder.build(1_000, &mut cursor);
+        renderer.render(&scene);
+        assert!(renderer.canvas().covered_pixels() > 100, "expected visible text");
+    }
+
+    #[test]
+    fn cjk_renders_when_the_font_has_it() {
+        let Some(mut renderer) = renderer() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        let metrics = renderer.metrics();
+        let mut lyrics = lyr_model::Lyrics {
+            lines: vec![lyr_model::Line::plain("中文歌词", 0, 10_000)],
+            ..lyr_model::Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = Theme { font_px: 48.0, shadow: None, lines_ahead: 0, ..Theme::default() };
+        let builder = Builder::new(&lyrics, &theme, &metrics, 400, 100);
+        let mut cursor = lyrics.cursor();
+        let scene = builder.build(1_000, &mut cursor);
+        renderer.render(&scene);
+        assert!(renderer.canvas().covered_pixels() > 200, "expected visible CJK text");
+    }
+
+    #[test]
+    fn empty_scene_is_transparent() {
+        let Some(mut renderer) = renderer() else { return };
+        let scene = Scene { width: 10, height: 10, time_ms: 0, line_index: None, cmds: Vec::new() };
+        renderer.render(&scene);
+        assert_eq!(renderer.canvas().covered_pixels(), 0);
+    }
+
+    #[test]
+    fn masks_are_cached_per_size() {
+        let Some(mut renderer) = renderer() else { return };
+        let a = renderer.mask('A', 20.0).is_some();
+        let b = renderer.mask('A', 20.0).is_some();
+        assert_eq!(a, b);
+        assert_eq!(renderer.masks.len(), 1);
+    }
+
+    #[test]
+    fn text_metrics_are_positive() {
+        let Some(renderer) = renderer() else { return };
+        let metrics = renderer.metrics();
+        assert!(metrics.advance_px('a', 40.0) > 0.0);
+        assert!(metrics.line_height_px(40.0) > 40.0);
+    }
+
+    #[test]
+    fn missing_glyphs_do_not_panic() {
+        let Some(mut renderer) = renderer() else { return };
+        let _ = renderer.mask('\u{10FFFD}', 20.0);
+        let _ = renderer.mask('\0', 20.0);
+    }
+}

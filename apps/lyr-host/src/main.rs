@@ -1,0 +1,150 @@
+//! Minimal host that drives `lyric_overlay.dll` through its C ABI.
+//!
+//! It links to nothing from this workspace on purpose: it resolves every symbol
+//! at run time, exactly like a C, C# or C++ caller would, which is the point of
+//! the exercise.
+//!
+//! ```text
+//! cargo build -p lyr-abi
+//! cargo run -p lyr-host -- --seconds 30
+//! ```
+
+use std::ffi::{c_char, c_void, CStr};
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use windows::core::{HSTRING, PCSTR, PCWSTR};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+#[repr(C)]
+struct LyrOptions {
+    struct_size: u32,
+    width: u32,
+    height: u32,
+    top_fraction: f32,
+    flags: u32,
+    font_path: *const c_char,
+    cache_dir: *const c_char,
+    library_dir: *const c_char,
+}
+
+type EventFn = unsafe extern "C" fn(*mut c_void, i32, *const c_char);
+type Create = unsafe extern "C" fn(*const LyrOptions) -> *mut c_void;
+type Simple = unsafe extern "C" fn(*mut c_void) -> i32;
+type SetCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, Option<EventFn>) -> i32;
+type LastError = extern "C" fn() -> *const c_char;
+
+const FLAG_FOLLOW: u32 = 1;
+const FLAG_RESOLVE: u32 = 2;
+const FLAG_WINDOW: u32 = 4;
+
+fn event_name(kind: i32) -> &'static str {
+    match kind {
+        1 => "READY",
+        2 => "TRACK",
+        3 => "LYRICS",
+        4 => "LINE",
+        5 => "CLOSED",
+        6 => "ERROR",
+        7 => "STOPPED",
+        _ => "?",
+    }
+}
+
+unsafe extern "C" fn on_event(_user: *mut c_void, kind: i32, json: *const c_char) {
+    if json.is_null() {
+        println!("[{}]", event_name(kind));
+        return;
+    }
+    let text = CStr::from_ptr(json).to_string_lossy();
+    println!("[{}] {}", event_name(kind), text);
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let seconds = args
+        .iter()
+        .position(|a| a == "--seconds")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(20);
+
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("target")
+        .join(profile)
+        .join("lyric_overlay.dll");
+    if !dll.exists() {
+        eprintln!("error: {} not found, run `cargo build -p lyr-abi`", dll.display());
+        return ExitCode::from(1);
+    }
+
+    unsafe {
+        let wide = HSTRING::from(dll.to_string_lossy().as_ref());
+        let module = match LoadLibraryW(PCWSTR(wide.as_ptr())) {
+            Ok(module) => module,
+            Err(err) => {
+                eprintln!("error: cannot load the dll: {err}");
+                return ExitCode::from(1);
+            }
+        };
+
+        let resolve = |name: &str| -> *const c_void {
+            let text = std::ffi::CString::new(name).unwrap();
+            match GetProcAddress(module, PCSTR(text.as_ptr() as *const u8)) {
+                Some(function) => function as *const c_void,
+                None => {
+                    eprintln!("error: missing export {name}");
+                    std::process::exit(1);
+                }
+            }
+        };
+
+        let create: Create = std::mem::transmute(resolve("lyr_create"));
+        let destroy: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(resolve("lyr_destroy"));
+        let start: Simple = std::mem::transmute(resolve("lyr_start"));
+        let stop: Simple = std::mem::transmute(resolve("lyr_stop"));
+        let set_callback: SetCallback = std::mem::transmute(resolve("lyr_set_event_callback"));
+        let last_error: LastError = std::mem::transmute(resolve("lyr_last_error"));
+
+        let options = LyrOptions {
+            struct_size: std::mem::size_of::<LyrOptions>() as u32,
+            width: 1280,
+            height: 300,
+            top_fraction: 0.55,
+            flags: FLAG_FOLLOW | FLAG_RESOLVE | FLAG_WINDOW,
+            font_path: std::ptr::null(),
+            cache_dir: std::ptr::null(),
+            library_dir: std::ptr::null(),
+        };
+
+        let engine = create(&options);
+        if engine.is_null() {
+            let message = last_error();
+            let text = if message.is_null() { String::new() } else { CStr::from_ptr(message).to_string_lossy().into_owned() };
+            eprintln!("error: lyr_create failed: {text}");
+            return ExitCode::from(1);
+        }
+
+        set_callback(engine, std::ptr::null_mut(), Some(on_event));
+        if start(engine) != 0 {
+            eprintln!("error: lyr_start failed");
+            destroy(engine);
+            return ExitCode::from(1);
+        }
+
+        println!("engine running for {seconds}s, press Esc over the overlay to stop early");
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        stop(engine);
+        destroy(engine);
+        println!("done");
+    }
+
+    ExitCode::SUCCESS
+}

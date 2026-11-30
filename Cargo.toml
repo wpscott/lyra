@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lyr-model",
+    "crates/lyr-parse",
+    "crates/lyr-clock",
+    "crates/lyr-scene",
+    "crates/lyr-smtc",
+    "crates/lyr-render",
+    "crates/lyr-resolve",
+    "crates/lyr-abi",
+    "crates/lyr-obs",
+    "apps/lyr-demo",
+    "apps/lyr-host",
+    "apps/lyr-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://example.invalid/lyric-overlay"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

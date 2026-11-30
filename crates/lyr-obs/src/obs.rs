@@ -1,0 +1,96 @@
+//! FFI declarations for the slice of libobs this plugin uses.
+//!
+//! Hand-written on purpose: `obs_source_info` is truncated after `video_render`
+//! and registered with an explicit size, so the struct only has to match the
+//! prefix of whatever libobs the user runs. That is the mechanism OBS provides
+//! for plugins built against an older SDK, and it is why the layout below is
+//! worth a comment per field.
+
+#![allow(non_snake_case, dead_code)]
+
+use std::ffi::{c_char, c_void};
+
+/// `enum obs_source_type`
+pub const OBS_SOURCE_TYPE_INPUT: i32 = 0;
+
+/// `OBS_SOURCE_VIDEO`: OBS supplies the default effect and expects us to set
+/// its `image` parameter. Custom draw would leave no active effect, and
+/// `obs_source_draw` refuses to work without one.
+pub const OUTPUT_FLAGS: u32 = 1 << 0;
+
+/// `enum gs_color_format`
+pub const GS_BGRA: u32 = 5;
+
+/// `GS_DYNAMIC`: the texture is written from the CPU every frame.
+pub const GS_DYNAMIC: u32 = 1 << 1;
+
+pub type GetNameFn = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+pub type CreateFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+pub type DestroyFn = unsafe extern "C" fn(*mut c_void);
+pub type WidthFn = unsafe extern "C" fn(*mut c_void) -> u32;
+pub type DefaultsFn = unsafe extern "C" fn(*mut c_void);
+pub type PropertiesFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+pub type UpdateFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
+pub type VoidFn = unsafe extern "C" fn(*mut c_void);
+pub type TickFn = unsafe extern "C" fn(*mut c_void, f32);
+pub type RenderFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
+
+/// Prefix of `struct obs_source_info` up to and including `video_render`.
+#[repr(C)]
+pub struct ObsSourceInfo {
+    pub id: *const c_char,        // 0
+    pub type_: i32,               // 8
+    pub output_flags: u32,        // 12
+    pub get_name: Option<GetNameFn>,      // 16
+    pub create: Option<CreateFn>,         // 24
+    pub destroy: Option<DestroyFn>,       // 32
+    pub get_width: Option<WidthFn>,       // 40
+    pub get_height: Option<WidthFn>,      // 48
+    pub get_defaults: Option<DefaultsFn>, // 56
+    pub get_properties: Option<PropertiesFn>, // 64
+    pub update: Option<UpdateFn>,         // 72
+    pub activate: Option<VoidFn>,         // 80
+    pub deactivate: Option<VoidFn>,       // 88
+    pub show: Option<VoidFn>,             // 96
+    pub hide: Option<VoidFn>,             // 104
+    pub video_tick: Option<TickFn>,       // 112
+    pub video_render: Option<RenderFn>,   // 120
+}
+
+/// Bytes covered by [`ObsSourceInfo`]; libobs copies exactly this much.
+pub const SOURCE_INFO_SIZE: usize = std::mem::size_of::<ObsSourceInfo>();
+
+extern "C" {
+    pub fn obs_register_source_s(info: *const ObsSourceInfo, size: usize);
+    pub fn obs_enter_graphics();
+    pub fn obs_leave_graphics();
+
+    pub fn gs_effect_get_param_by_name(effect: *mut c_void, name: *const c_char) -> *mut c_void;
+    pub fn gs_effect_set_texture(param: *mut c_void, texture: *mut c_void);
+    pub fn gs_draw_sprite(texture: *mut c_void, flip: u32, width: u32, height: u32);
+
+    pub fn gs_texture_create(
+        width: u32,
+        height: u32,
+        color_format: u32,
+        levels: u32,
+        data: *const *const u8,
+        flags: u32,
+    ) -> *mut c_void;
+    pub fn gs_texture_set_image(tex: *mut c_void, data: *const u8, linesize: u32, invert: bool);
+    pub fn gs_texture_destroy(tex: *mut c_void);
+
+    pub fn obs_properties_create() -> *mut c_void;
+    pub fn obs_properties_add_int(
+        props: *mut c_void,
+        name: *const c_char,
+        description: *const c_char,
+        min: i32,
+        max: i32,
+        step: i32,
+    ) -> *mut c_void;
+    pub fn obs_properties_destroy(props: *mut c_void);
+
+    pub fn obs_data_set_default_int(settings: *mut c_void, name: *const c_char, value: i64);
+    pub fn obs_data_get_int(settings: *mut c_void, name: *const c_char) -> i64;
+}

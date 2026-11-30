@@ -1,0 +1,13 @@
+[ti:Signal Path]
+[ar:Test Fixture]
+[al:Parser Cases]
+[by:lyric-overlay]
+[offset:0]
+[00:00.00]
+[00:04.20]The first line starts the clock
+[00:09.10]<00:09.10>And <00:09.55>the <00:10.00>word <00:10.60>tags <00:11.20>step
+[00:14.00]A chorus that repeats
+[00:15.00]
+[00:15.00]A line sharing a timestamp
+[00:20.50]中文歌词也可以
+[00:24.75]Trailing line without an end tag

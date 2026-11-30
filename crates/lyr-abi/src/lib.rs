@@ -1,0 +1,765 @@
+//! C ABI for the lyric overlay.
+//!
+//! The library owns a runtime thread: it watches the system media session,
+//! resolves lyrics, rasterises frames and presents them in a layered window. A
+//! host creates an engine, installs a callback, and starts it.
+//!
+//! Rules that matter for C callers:
+//!
+//! - Every entry point is `catch_unwind`-protected. A panic becomes
+//!   [`LYR_E_INTERNAL`], never an unwind into the host.
+//! - Strings are UTF-8, borrowed for the duration of the call only.
+//! - `lyr_last_error` returns a pointer owned by the calling thread, valid until
+//!   the next call on that thread.
+//! - The event callback runs on the runtime thread. It may take locks, but it
+//!   must not call back into this library.
+//! - The engine handle is not a reference-counted object: one `lyr_create`, one
+//!   `lyr_destroy`.
+
+#![allow(unsafe_code)]
+
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use lyr_clock::MediaClock;
+use lyr_model::Cursor;
+use lyr_parse::Lyrics;
+use lyr_render::{FontSource, Renderer};
+use lyr_scene::{Builder, Theme};
+
+/// Bump when the struct layouts or the function set change.
+pub const ABI_VERSION: u32 = 1;
+
+pub const LYR_OK: i32 = 0;
+pub const LYR_E_INVALID: i32 = -1;
+pub const LYR_E_STATE: i32 = -2;
+pub const LYR_E_INTERNAL: i32 = -3;
+
+/// Event kinds delivered to [`LyrEventFn`].
+pub const LYR_EVENT_READY: i32 = 1;
+pub const LYR_EVENT_TRACK: i32 = 2;
+pub const LYR_EVENT_LYRICS: i32 = 3;
+pub const LYR_EVENT_LINE: i32 = 4;
+pub const LYR_EVENT_CLOSED: i32 = 5;
+pub const LYR_EVENT_ERROR: i32 = 6;
+pub const LYR_EVENT_STOPPED: i32 = 7;
+
+/// Option flags.
+pub const LYR_FLAG_FOLLOW: u32 = 1;
+pub const LYR_FLAG_RESOLVE: u32 = 2;
+pub const LYR_FLAG_WINDOW: u32 = 4;
+
+/// Event callback. `json` is UTF-8 and only valid for the duration of the call.
+pub type LyrEventFn = Option<unsafe extern "C" fn(user: *mut c_void, kind: i32, json: *const c_char)>;
+
+/// Creation options. `struct_size` must be set to `sizeof(LyrOptions)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LyrOptions {
+    pub struct_size: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Where the strip sits vertically, as a fraction of the screen height.
+    pub top_fraction: f32,
+    /// Bit set of `LYR_FLAG_*`.
+    pub flags: u32,
+    /// Optional font file, UTF-8, `NULL` for the system default.
+    pub font_path: *const c_char,
+    /// Optional lyric cache directory, `NULL` for the default location.
+    pub cache_dir: *const c_char,
+    /// Optional local lyric library, `NULL` to skip local lookup.
+    pub library_dir: *const c_char,
+}
+
+#[derive(Debug, Clone)]
+struct Options {
+    width: u32,
+    height: u32,
+    top_fraction: f32,
+    follow: bool,
+    resolve: bool,
+    window: bool,
+    font_path: Option<String>,
+    cache_dir: Option<String>,
+    library_dir: Option<String>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 300,
+            top_fraction: 0.55,
+            follow: true,
+            resolve: true,
+            window: true,
+            font_path: None,
+            cache_dir: None,
+            library_dir: None,
+        }
+    }
+}
+
+struct Shared {
+    opts: Options,
+    stop: AtomicBool,
+    running: AtomicBool,
+    offset_ms: AtomicI64,
+    lyrics: Mutex<Option<Arc<Lyrics>>>,
+    callback: Mutex<Option<(usize, LyrEventFn)>>,
+}
+
+// The user pointer is opaque to this crate; the contract puts the burden of
+// thread-safety on whoever installs the callback.
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+
+impl Shared {
+    fn new(opts: Options) -> Self {
+        Self {
+            opts,
+            stop: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+            offset_ms: AtomicI64::new(0),
+            lyrics: Mutex::new(None),
+            callback: Mutex::new(None),
+        }
+    }
+
+    fn emit(&self, kind: i32, payload: serde_json::Value) {
+        let Some((user, Some(callback))) = *self.callback.lock().unwrap_or_else(|e| e.into_inner()) else {
+            return;
+        };
+        let json = payload.to_string();
+        let Ok(text) = CString::new(json) else { return };
+        unsafe { callback(user as *mut c_void, kind, text.as_ptr()) };
+    }
+}
+
+/// Opaque engine handle.
+pub struct LyrEngine {
+    shared: Arc<Shared>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+thread_local! {
+    static LAST_ERROR: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
+}
+
+fn set_last_error(message: &str) {
+    let text = CString::new(message).unwrap_or_else(|_| CString::new("error").unwrap());
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(text));
+}
+
+// ---------------------------------------------------------------------------
+// Exported surface
+// ---------------------------------------------------------------------------
+
+/// ABI version of the loaded library.
+#[no_mangle]
+pub extern "C" fn lyr_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+/// Create an engine. Returns `NULL` on failure; see [`lyr_last_error`].
+///
+/// # Safety
+/// `options` must point to a valid `LyrOptions` for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_create(options: *const LyrOptions) -> *mut LyrEngine {
+    let result = catch_unwind(AssertUnwindSafe(|| create_impl(options)));
+    match result {
+        Ok(engine) => engine,
+        Err(_) => {
+            set_last_error("panic while creating the engine");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Destroy an engine, stopping the runtime thread first.
+///
+/// # Safety
+/// `engine` must be a pointer returned by [`lyr_create`] and not used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_destroy(engine: *mut LyrEngine) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() {
+            return;
+        }
+        let mut engine = Box::from_raw(engine);
+        engine.stop_runtime();
+    }));
+}
+
+/// Start the runtime thread.
+///
+/// # Safety
+/// `engine` must be a valid handle.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_start(engine: *mut LyrEngine) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| start_impl(engine))) {
+        Ok(code) => code,
+        Err(_) => {
+            set_last_error("panic while starting");
+            LYR_E_INTERNAL
+        }
+    }
+}
+
+/// Stop the runtime thread and wait for it.
+///
+/// # Safety
+/// `engine` must be a valid handle.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_stop(engine: *mut LyrEngine) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| stop_impl(engine))) {
+        Ok(code) => code,
+        Err(_) => {
+            set_last_error("panic while stopping");
+            LYR_E_INTERNAL
+        }
+    }
+}
+
+/// Install the event callback. Passing a null callback removes it.
+///
+/// # Safety
+/// `engine` must be a valid handle. `user` is passed through untouched.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_set_event_callback(
+    engine: *mut LyrEngine,
+    user: *mut c_void,
+    callback: LyrEventFn,
+) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let Some(engine) = engine.as_ref() else { return LYR_E_INVALID };
+        let mut slot = engine.shared.callback.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = callback.map(|f| (user as usize, Some(f)));
+        LYR_OK
+    })) {
+        Ok(code) => code,
+        Err(_) => {
+            set_last_error("panic while setting the callback");
+            LYR_E_INTERNAL
+        }
+    }
+}
+
+/// Replace the lyric document from text.
+///
+/// `format`: 0 auto-detect, 1 LRC, 2 Lyricify Syllable, 3 Lyricify Lines.
+///
+/// # Safety
+/// `text` must be a NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_set_lyrics_text(engine: *mut LyrEngine, text: *const c_char, format: i32) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let Some(engine) = engine.as_ref() else { return LYR_E_INVALID };
+        if text.is_null() {
+            set_last_error("lyrics text is null");
+            return LYR_E_INVALID;
+        }
+        let Ok(text) = CStr::from_ptr(text).to_str() else {
+            set_last_error("lyrics text is not UTF-8");
+            return LYR_E_INVALID;
+        };
+        let parsed = match format {
+            1 => lyr_parse::parse_with(text, lyr_parse::Format::Lrc),
+            2 => lyr_parse::parse_with(text, lyr_parse::Format::LyricifySyllable),
+            3 => lyr_parse::parse_with(text, lyr_parse::Format::LyricifyLines),
+            _ => lyr_parse::parse(text),
+        };
+        match parsed {
+            Ok(lyrics) => {
+                *engine.shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(lyrics));
+                LYR_OK
+            }
+            Err(err) => {
+                set_last_error(&err.to_string());
+                LYR_E_INVALID
+            }
+        }
+    })) {
+        Ok(code) => code,
+        Err(_) => {
+            set_last_error("panic while setting lyrics");
+            LYR_E_INTERNAL
+        }
+    }
+}
+
+/// Manual offset, the equivalent of `[offset:]`, in milliseconds.
+///
+/// # Safety
+/// `engine` must be a valid handle.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_set_offset_ms(engine: *mut LyrEngine, offset_ms: i64) -> i32 {
+    let Some(engine) = engine.as_ref() else { return LYR_E_INVALID };
+    engine.shared.offset_ms.store(offset_ms, Ordering::SeqCst);
+    LYR_OK
+}
+
+/// True while the runtime thread is alive.
+///
+/// # Safety
+/// `engine` must be a valid handle.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_is_running(engine: *mut LyrEngine) -> i32 {
+    let Some(engine) = engine.as_ref() else { return 0 };
+    if engine.shared.running.load(Ordering::SeqCst) { 1 } else { 0 }
+}
+
+/// Last error on the calling thread, or `NULL`.
+#[no_mangle]
+pub extern "C" fn lyr_last_error() -> *const c_char {
+    LAST_ERROR.with(|slot| match slot.borrow().as_ref() {
+        Some(text) => text.as_ptr(),
+        None => std::ptr::null(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Implementation
+// ---------------------------------------------------------------------------
+
+unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
+    if options.is_null() {
+        set_last_error("options is null");
+        return std::ptr::null_mut();
+    }
+    let raw = &*options;
+    let expected = std::mem::size_of::<LyrOptions>() as u32;
+    if raw.struct_size < expected {
+        set_last_error(&format!("struct_size {} is smaller than {expected}", raw.struct_size));
+        return std::ptr::null_mut();
+    }
+
+    let opts = Options {
+        width: raw.width.clamp(64, 8192),
+        height: raw.height.clamp(64, 8192),
+        top_fraction: if raw.top_fraction > 0.0 && raw.top_fraction < 1.0 { raw.top_fraction } else { 0.55 },
+        follow: raw.flags & LYR_FLAG_FOLLOW != 0,
+        resolve: raw.flags & LYR_FLAG_RESOLVE != 0,
+        window: raw.flags & LYR_FLAG_WINDOW != 0,
+        font_path: read_string(raw.font_path),
+        cache_dir: read_string(raw.cache_dir),
+        library_dir: read_string(raw.library_dir),
+    };
+
+    let engine = Box::new(LyrEngine { shared: Arc::new(Shared::new(opts)), thread: Mutex::new(None) });
+    Box::into_raw(engine)
+}
+
+unsafe fn read_string(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    CStr::from_ptr(ptr).to_str().ok().map(|s| s.to_string())
+}
+
+unsafe fn start_impl(engine: *mut LyrEngine) -> i32 {
+    let Some(engine) = engine.as_mut() else {
+        set_last_error("engine is null");
+        return LYR_E_INVALID;
+    };
+    let mut slot = engine.thread.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+        set_last_error("engine is already running");
+        return LYR_E_STATE;
+    }
+
+    engine.shared.stop.store(false, Ordering::SeqCst);
+    engine.shared.running.store(true, Ordering::SeqCst);
+    let shared = Arc::clone(&engine.shared);
+    match std::thread::Builder::new().name("lyr-engine".into()).spawn(move || runtime(shared)) {
+        Ok(handle) => {
+            *slot = Some(handle);
+            LYR_OK
+        }
+        Err(err) => {
+            engine.shared.running.store(false, Ordering::SeqCst);
+            set_last_error(&format!("cannot start runtime thread: {err}"));
+            LYR_E_INTERNAL
+        }
+    }
+}
+
+unsafe fn stop_impl(engine: *mut LyrEngine) -> i32 {
+    let Some(engine) = engine.as_mut() else {
+        set_last_error("engine is null");
+        return LYR_E_INVALID;
+    };
+    let mut slot = engine.thread.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(handle) = slot.take() else {
+        return LYR_E_STATE;
+    };
+    engine.shared.stop.store(true, Ordering::SeqCst);
+    let _ = handle.join();
+    LYR_OK
+}
+
+impl LyrEngine {
+    fn stop_runtime(&mut self) {
+        let mut slot = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(handle) = slot.take() {
+            self.shared.stop.store(true, Ordering::SeqCst);
+            let _ = handle.join();
+        }
+    }
+}
+
+/// The runtime thread.
+fn runtime(shared: Arc<Shared>) {
+    if let Err(message) = run(&shared) {
+        shared.emit(LYR_EVENT_ERROR, serde_json::json!({ "message": message }));
+    }
+    shared.running.store(false, Ordering::SeqCst);
+    shared.emit(LYR_EVENT_STOPPED, serde_json::json!({}));
+}
+
+fn run(shared: &Arc<Shared>) -> Result<(), String> {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    let opts = shared.opts.clone();
+    let clock = MediaClock::new();
+
+    let watcher = if opts.follow {
+        let (watcher, events) = lyr_smtc::Watcher::start().map_err(|e| e.to_string())?;
+        Some((watcher, events))
+    } else {
+        clock.seek_to(0);
+        clock.set_paused(false);
+        None
+    };
+
+    let (request_tx, result_rx) = if opts.resolve {
+        let (request_tx, request_rx) = mpsc::channel::<lyr_resolve::TrackKey>();
+        let (result_tx, result_rx) = mpsc::channel::<Option<lyr_resolve::Resolved>>();
+        let mut resolver = lyr_resolve::Resolver::new().with_network();
+        if let Some(dir) = &opts.cache_dir {
+            resolver = resolver.with_cache_dir(dir);
+        }
+        if let Some(dir) = &opts.library_dir {
+            resolver = resolver.with_local_dir(dir);
+        }
+        std::thread::Builder::new()
+            .name("lyr-resolve".into())
+            .spawn(move || {
+                while let Ok(key) = request_rx.recv() {
+                    let found = resolver.resolve(&key).ok().flatten();
+                    if result_tx.send(found).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        (Some(request_tx), Some(result_rx))
+    } else {
+        (None, None)
+    };
+
+    let mut view = if opts.window {
+        let source = match &opts.font_path {
+            Some(path) => FontSource::new(path.clone()),
+            None => FontSource::system().ok_or("no system font found")?,
+        };
+        let renderer = Renderer::new(opts.width, opts.height, &source)?;
+        let overlay = lyr_render::window::Overlay::new(opts.width, opts.height, opts.top_fraction)?;
+        Some((renderer, overlay))
+    } else {
+        None
+    };
+
+    let theme = Theme {
+        font_px: (opts.height as f32 * 0.11).clamp(20.0, 120.0),
+        backdrop: None,
+        ..Theme::default()
+    };
+
+    shared.emit(
+        LYR_EVENT_READY,
+        serde_json::json!({ "width": opts.width, "height": opts.height, "window": opts.window }),
+    );
+
+    let mut cursor = Cursor::new();
+    let mut current: Option<Arc<Lyrics>> = None;
+    let mut last_line: Option<usize> = None;
+    let mut last_key: Option<lyr_resolve::TrackKey> = None;
+    let mut applied_offset = i64::MIN;
+
+    while !shared.stop.load(Ordering::SeqCst) {
+        if let Some((_, events)) = &watcher {
+            loop {
+                match events.recv_timeout(Duration::from_millis(0)) {
+                    Ok(lyr_smtc::Event::Session(info)) => {
+                        shared.emit(
+                            LYR_EVENT_TRACK,
+                            serde_json::json!({
+                                "title": info.title,
+                                "artist": info.artist,
+                                "album": info.album,
+                                "duration_ms": info.duration_ms,
+                                "app": info.app,
+                            }),
+                        );
+                        if let Some(request_tx) = &request_tx {
+                            let key = lyr_resolve::TrackKey {
+                                title: info.title.clone(),
+                                artist: info.artist.clone(),
+                                album: info.album.clone(),
+                                duration_ms: info.duration_ms,
+                            };
+                            if key.is_usable() && last_key.as_ref() != Some(&key) {
+                                last_key = Some(key.clone());
+                                let _ = request_tx.send(key);
+                            }
+                        }
+                    }
+                    Ok(lyr_smtc::Event::Position { position_ms, updated_filetime, playing, rate }) => {
+                        let age_us = lyr_smtc::age_us_from(updated_filetime, lyr_smtc::filetime_now());
+                        clock.observe_age(position_ms, age_us, playing, rate);
+                    }
+                    Ok(lyr_smtc::Event::Closed) => shared.emit(LYR_EVENT_CLOSED, serde_json::json!({})),
+                    Ok(lyr_smtc::Event::Error(message)) => {
+                        shared.emit(LYR_EVENT_ERROR, serde_json::json!({ "message": message }))
+                    }
+                    Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+
+        if let Some(results) = &result_rx {
+            while let Ok(found) = results.try_recv() {
+                match found {
+                    Some(found) => {
+                        shared.emit(
+                            LYR_EVENT_LYRICS,
+                            serde_json::json!({
+                                "source": found.source.as_str(),
+                                "lines": found.lyrics.len(),
+                                "detail": found.detail,
+                            }),
+                        );
+                        *shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(found.lyrics));
+                    }
+                    None => {
+                        shared.emit(LYR_EVENT_LYRICS, serde_json::json!({ "source": null, "lines": 0 }));
+                    }
+                }
+            }
+        }
+
+        let snapshot = shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let changed = match (&current, &snapshot) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            current = snapshot;
+            cursor = Cursor::new();
+            last_line = None;
+        }
+
+        let offset = shared.offset_ms.load(Ordering::SeqCst);
+        if offset != applied_offset {
+            clock.set_user_offset_ms(offset);
+            applied_offset = offset;
+        }
+
+        let now = clock.position_ms();
+        let index = current
+            .as_ref()
+            .and_then(|lyrics| cursor.active(&lyrics.lines, now));
+
+        if index != last_line {
+            last_line = index;
+            if let (Some(lyrics), Some(index)) = (current.as_ref(), index) {
+                let line = &lyrics.lines[index];
+                shared.emit(
+                    LYR_EVENT_LINE,
+                    serde_json::json!({
+                        "index": index,
+                        "start_ms": line.start_ms,
+                        "end_ms": line.end_ms,
+                        "text": line.text,
+                        "translation": line.translation,
+                    }),
+                );
+            }
+        }
+
+        if let Some((renderer, overlay)) = &mut view {
+            if !overlay.pump() {
+                break;
+            }
+            let scene = {
+                // Bind the fallback first: unwrap_or_else with a static-lifetime
+                // function would otherwise force the borrow to be static too.
+                let empty = empty_lyrics();
+                let document = current.as_deref().unwrap_or(empty);
+                let metrics = renderer.metrics();
+                let builder = Builder::new(document, &theme, &metrics, opts.width, opts.height);
+                builder.build(now, &mut cursor)
+            };
+            renderer.render(&scene);
+            overlay.update(&renderer.canvas().pixels)?;
+        }
+
+        std::thread::sleep(Duration::from_millis(16));
+    }
+
+    if let Some((mut watcher, _)) = watcher {
+        watcher.stop();
+    }
+    Ok(())
+}
+
+// Empty document used when nothing has been resolved yet.
+fn empty_lyrics() -> &'static Lyrics {
+    static EMPTY: std::sync::OnceLock<Lyrics> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(Lyrics::new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    fn options() -> LyrOptions {
+        LyrOptions {
+            struct_size: std::mem::size_of::<LyrOptions>() as u32,
+            width: 640,
+            height: 200,
+            top_fraction: 0.5,
+            // Headless: tests must not create windows.
+            flags: LYR_FLAG_RESOLVE,
+            font_path: std::ptr::null(),
+            cache_dir: std::ptr::null(),
+            library_dir: std::ptr::null(),
+        }
+    }
+
+    #[test]
+    fn version_is_stable() {
+        assert_eq!(lyr_abi_version(), ABI_VERSION);
+    }
+
+    #[test]
+    fn null_options_are_rejected() {
+        let engine = unsafe { lyr_create(std::ptr::null()) };
+        assert!(engine.is_null());
+        let error = lyr_last_error();
+        assert!(!error.is_null());
+    }
+
+    #[test]
+    fn small_struct_size_is_rejected() {
+        let mut opts = options();
+        opts.struct_size = 4;
+        let engine = unsafe { lyr_create(&opts) };
+        assert!(engine.is_null());
+    }
+
+    #[test]
+    fn create_start_stop_destroy() {
+        let opts = options();
+        let engine = unsafe { lyr_create(&opts) };
+        assert!(!engine.is_null());
+        assert_eq!(unsafe { lyr_start(engine) }, LYR_OK);
+        assert_eq!(unsafe { lyr_is_running(engine) }, 1);
+        assert_eq!(unsafe { lyr_start(engine) }, LYR_E_STATE, "double start");
+        assert_eq!(unsafe { lyr_stop(engine) }, LYR_OK);
+        assert_eq!(unsafe { lyr_is_running(engine) }, 0);
+        assert_eq!(unsafe { lyr_stop(engine) }, LYR_E_STATE, "double stop");
+        unsafe { lyr_destroy(engine) };
+    }
+
+    #[test]
+    fn destroy_without_start_is_safe() {
+        let opts = options();
+        let engine = unsafe { lyr_create(&opts) };
+        unsafe { lyr_destroy(engine) };
+    }
+
+    #[test]
+    fn null_engine_is_rejected_everywhere() {
+        let null = std::ptr::null_mut();
+        assert_eq!(unsafe { lyr_start(null) }, LYR_E_INVALID);
+        assert_eq!(unsafe { lyr_stop(null) }, LYR_E_INVALID);
+        assert_eq!(unsafe { lyr_set_offset_ms(null, 5) }, LYR_E_INVALID);
+        assert_eq!(unsafe { lyr_is_running(null) }, 0);
+        unsafe { lyr_destroy(null) };
+    }
+
+    #[test]
+    fn lyrics_text_is_validated() {
+        let opts = options();
+        let engine = unsafe { lyr_create(&opts) };
+        assert!(!engine.is_null());
+
+        let good = CString::new("[00:01.00]hello\n[00:02.00]world\n").unwrap();
+        assert_eq!(unsafe { lyr_set_lyrics_text(engine, good.as_ptr(), 0) }, LYR_OK);
+
+        let bad = CString::new("not a lyric file").unwrap();
+        assert_eq!(unsafe { lyr_set_lyrics_text(engine, bad.as_ptr(), 0) }, LYR_E_INVALID);
+        assert!(!lyr_last_error().is_null());
+
+        assert_eq!(unsafe { lyr_set_lyrics_text(engine, std::ptr::null(), 0) }, LYR_E_INVALID);
+        unsafe { lyr_destroy(engine) };
+    }
+
+    #[test]
+    fn explicit_format_is_honoured() {
+        let opts = options();
+        let engine = unsafe { lyr_create(&opts) };
+        let syllable = CString::new("[4]Hold (0,400)the (400,300)note(700,500)\n").unwrap();
+        // Auto-detection would also work; forcing the format must too.
+        assert_eq!(unsafe { lyr_set_lyrics_text(engine, syllable.as_ptr(), 2) }, LYR_OK);
+        unsafe { lyr_destroy(engine) };
+    }
+
+    #[test]
+    fn offset_is_accepted() {
+        let opts = options();
+        let engine = unsafe { lyr_create(&opts) };
+        assert_eq!(unsafe { lyr_set_offset_ms(engine, -250) }, LYR_OK);
+        unsafe { lyr_destroy(engine) };
+    }
+
+    #[test]
+    fn events_reach_the_callback() {
+        unsafe extern "C" fn on_event(user: *mut c_void, kind: i32, _json: *const c_char) {
+            let counter = user as *mut std::sync::atomic::AtomicUsize;
+            if !counter.is_null() {
+                let counter = &*counter;
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _ = kind;
+            }
+        }
+
+        let counter = std::sync::atomic::AtomicUsize::new(0);
+        let opts = options();
+        let engine = unsafe { lyr_create(&opts) };
+        let user = &counter as *const _ as *mut c_void;
+        assert_eq!(unsafe { lyr_set_event_callback(engine, user, Some(on_event)) }, LYR_OK);
+        assert_eq!(unsafe { lyr_start(engine) }, LYR_OK);
+
+        // READY is emitted once the runtime thread is up; STOPPED on shutdown.
+        for _ in 0..200 {
+            if counter.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(unsafe { lyr_stop(engine) } == LYR_OK);
+        let seen = counter.load(Ordering::SeqCst);
+        assert!(seen >= 2, "expected READY and STOPPED, saw {seen}");
+        unsafe { lyr_destroy(engine) };
+    }
+}
