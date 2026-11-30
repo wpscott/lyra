@@ -1,0 +1,6 @@
+[type:LyricifyLines]
+[ti:Lines Path]
+[ar:Test Fixture]
+[1000,4000]A line with an explicit end
+[4000,6000]Another line right after it
+[6200,8500]A short gap before this one

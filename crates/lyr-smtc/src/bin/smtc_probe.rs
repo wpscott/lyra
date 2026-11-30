@@ -1,0 +1,118 @@
+//! SMTC probe: prints what the system reports and how the clock tracks it.
+//!
+//! ```text
+//! smtc-probe                 watch for 6 seconds
+//! smtc-probe --seconds 20    watch longer
+//! ```
+//!
+//! Start a song in any player that publishes media controls (Spotify, Apple
+//! Music, a browser tab, foobar2000) and run this. If nothing is playing it still
+//! proves the session manager came up; it prints "no session".
+
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
+
+use lyr_clock::MediaClock;
+use lyr_smtc::{age_us_from, filetime_now, Event};
+
+fn main() {
+    let seconds = std::env::args()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|w| w[0] == "--seconds")
+        .and_then(|w| w[1].parse::<u64>().ok())
+        .unwrap_or(6);
+
+    println!("starting SMTC watcher for {seconds}s");
+
+    let (mut watcher, rx) = match lyr_smtc::Watcher::start() {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+    };
+
+    let clock = MediaClock::new();
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(seconds);
+
+    let mut positions = 0usize;
+    let mut sessions = 0usize;
+    let mut saw_session = false;
+    let mut last: Option<(i64, i64, bool)> = None;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(remaining.min(Duration::from_millis(250))) {
+            Ok(Event::Session(info)) => {
+                sessions += 1;
+                saw_session = true;
+                println!(
+                    "[{:>6.2}s] session  {:?} / {:?} / {:?}  len={}  app={}  art={}",
+                    started.elapsed().as_secs_f32(),
+                    info.title,
+                    info.artist,
+                    info.album,
+                    info.duration_ms.map(|d| format!("{:.1}s", d as f64 / 1000.0)).unwrap_or_else(|| "-".into()),
+                    if info.app.is_empty() { "-" } else { &info.app },
+                    if info.has_art { "yes" } else { "no" }
+                );
+            }
+            Ok(Event::Position { position_ms, updated_filetime, playing, rate }) => {
+                positions += 1;
+                let age_us = age_us_from(updated_filetime, filetime_now());
+                let observed = clock.observe_age(position_ms, age_us, playing, rate);
+                let now = clock.position_ms();
+                if let Some((p, at, _)) = last {
+                    let drift = now - (p + (started.elapsed().as_millis() as i64 - at));
+                    println!(
+                        "[{:>6.2}s] position {:>8.3}s  age {:>4}ms  play={}  rate={rate:.3}  ->  clock {:>8.3}s  err {:>5}ms  drift {:>5}ms",
+                        started.elapsed().as_secs_f32(),
+                        position_ms as f64 / 1000.0,
+                        age_us / 1000,
+                        if playing { "y" } else { "n" },
+                        now as f64 / 1000.0,
+                        match observed {
+                            lyr_clock::Observed::Adjusted { err_ms } => err_ms,
+                            lyr_clock::Observed::Resynced { err_ms } => err_ms,
+                            _ => 0,
+                        },
+                        drift
+                    );
+                } else {
+                    println!(
+                        "[{:>6.2}s] position {:>8.3}s  age {:>4}ms  play={}  rate={rate:.3}  ->  clock {:>8.3}s",
+                        started.elapsed().as_secs_f32(),
+                        position_ms as f64 / 1000.0,
+                        age_us / 1000,
+                        if playing { "y" } else { "n" },
+                        now as f64 / 1000.0
+                    );
+                }
+                last = Some((now, started.elapsed().as_millis() as i64, playing));
+            }
+            Ok(Event::Closed) => println!("[{:>6.2}s] session closed", started.elapsed().as_secs_f32()),
+            Ok(Event::Error(message)) => println!("[{:>6.2}s] error: {message}", started.elapsed().as_secs_f32()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                println!("watcher thread exited");
+                break;
+            }
+        }
+    }
+
+    watcher.stop();
+
+    let snapshot = clock.snapshot();
+    println!();
+    println!("sessions={sessions} positions={positions} resyncs={} samples={}",
+        snapshot.resyncs, snapshot.samples);
+    if !saw_session {
+        println!("no media session was active (start something and run again)");
+    }
+}

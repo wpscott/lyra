@@ -1,0 +1,19 @@
+[package]
+name = "lyr-obs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OBS Studio source plugin that draws lyric scenes"
+
+[lib]
+name = "lyric_obs"
+crate-type = ["cdylib"]
+
+[dependencies]
+lyr-model = { path = "../lyr-model" }
+lyr-clock = { path = "../lyr-clock" }
+lyr-parse = { path = "../lyr-parse" }
+lyr-scene = { path = "../lyr-scene" }
+lyr-render = { path = "../lyr-render" }
+lyr-resolve = { path = "../lyr-resolve" }
+lyr-smtc = { path = "../lyr-smtc" }

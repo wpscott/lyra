@@ -1,0 +1,21 @@
+[package]
+name = "lyr-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Renders a lyric frame to a PNG for inspection"
+
+[[bin]]
+name = "lyr-demo"
+path = "src/main.rs"
+
+[dependencies]
+lyr-model = { path = "../../crates/lyr-model" }
+lyr-clock = { path = "../../crates/lyr-clock" }
+lyr-parse = { path = "../../crates/lyr-parse" }
+lyr-render = { path = "../../crates/lyr-render" }
+lyr-scene = { path = "../../crates/lyr-scene" }
+lyr-resolve = { path = "../../crates/lyr-resolve" }
+
+[target.'cfg(windows)'.dependencies]
+lyr-smtc = { path = "../../crates/lyr-smtc" }

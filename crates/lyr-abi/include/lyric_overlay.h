@@ -1,0 +1,98 @@
+/*
+ * lyric_overlay.h - C ABI for the lyric overlay renderer.
+ *
+ * Build: the DLL is produced by `cargo build -p lyr-abi` as
+ * `target/<profile>/lyric_overlay.dll` with an import library next to it.
+ *
+ * Usage:
+ *
+ *   LyrOptions options = { .struct_size = sizeof(LyrOptions), ... };
+ *   LyrEngine *engine = lyr_create(&options);
+ *   lyr_set_event_callback(engine, my_state, on_event);
+ *   lyr_start(engine);
+ *   ...
+ *   lyr_destroy(engine);
+ *
+ * All functions are noexcept: failures come back as negative codes and a message
+ * from lyr_last_error(). Strings are UTF-8 and borrowed for the call only.
+ */
+
+#ifndef LYRIC_OVERLAY_H
+#define LYRIC_OVERLAY_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define LYR_ABI_VERSION 1u
+
+/* Return codes. */
+#define LYR_OK 0
+#define LYR_E_INVALID (-1)  /* null pointer, bad UTF-8, bad input */
+#define LYR_E_STATE (-2)    /* start while running, stop while stopped */
+#define LYR_E_INTERNAL (-3) /* a Rust panic was caught at the boundary */
+
+/* Event kinds. */
+#define LYR_EVENT_READY 1   /* {"width":..,"height":..,"window":bool} */
+#define LYR_EVENT_TRACK 2   /* {"title","artist","album","duration_ms","app"} */
+#define LYR_EVENT_LYRICS 3  /* {"source","lines","detail"} or {"source":null,"lines":0} */
+#define LYR_EVENT_LINE 4    /* {"index","start_ms","end_ms","text","translation"} */
+#define LYR_EVENT_CLOSED 5  /* session went away */
+#define LYR_EVENT_ERROR 6   /* {"message": "..."} */
+#define LYR_EVENT_STOPPED 7 /* runtime thread finished */
+
+/* Option flags. */
+#define LYR_FLAG_FOLLOW 1u  /* read the system media session */
+#define LYR_FLAG_RESOLVE 2u /* look lyrics up (local, cache, LRCLIB) */
+#define LYR_FLAG_WINDOW 4u  /* present a layered window */
+
+typedef struct LyrEngine LyrEngine;
+
+/*
+ * Event callback, invoked on the runtime thread.
+ * `json` is UTF-8 and valid only for the duration of the call.
+ * Do not call back into this library from the callback.
+ */
+typedef void (*LyrEventFn)(void *user, int32_t kind, const char *json);
+
+typedef struct LyrOptions {
+    uint32_t struct_size;  /* sizeof(LyrOptions); checked on create */
+    uint32_t width;
+    uint32_t height;
+    float top_fraction;    /* 0..1 of the screen height, 0.55 when out of range */
+    uint32_t flags;        /* LYR_FLAG_* bit set */
+    const char *font_path;    /* nullable, UTF-8 */
+    const char *cache_dir;    /* nullable, UTF-8 */
+    const char *library_dir;  /* nullable, UTF-8 */
+} LyrOptions;
+
+uint32_t lyr_abi_version(void);
+
+LyrEngine *lyr_create(const LyrOptions *options);
+void lyr_destroy(LyrEngine *engine);
+
+int32_t lyr_start(LyrEngine *engine);
+int32_t lyr_stop(LyrEngine *engine);
+int32_t lyr_is_running(LyrEngine *engine);
+
+int32_t lyr_set_event_callback(LyrEngine *engine, void *user, LyrEventFn callback);
+
+/*
+ * Replace the lyric document.
+ * format: 0 auto, 1 LRC, 2 Lyricify Syllable, 3 Lyricify Lines.
+ */
+int32_t lyr_set_lyrics_text(LyrEngine *engine, const char *text, int32_t format);
+
+/* Manual offset, the equivalent of [offset:] in LRC. */
+int32_t lyr_set_offset_ms(LyrEngine *engine, int64_t offset_ms);
+
+/* Last error on the calling thread, or NULL. Valid until the next call. */
+const char *lyr_last_error(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* LYRIC_OVERLAY_H */

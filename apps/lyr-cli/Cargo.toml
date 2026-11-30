@@ -1,0 +1,19 @@
+[package]
+name = "lyr-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command line preview for the lyric renderer core"
+
+[[bin]]
+name = "lyr"
+path = "src/main.rs"
+
+[dependencies]
+lyr-model = { path = "../../crates/lyr-model" }
+lyr-parse = { path = "../../crates/lyr-parse" }
+lyr-clock = { path = "../../crates/lyr-clock" }
+lyr-scene = { path = "../../crates/lyr-scene" }
+
+[target.'cfg(windows)'.dependencies]
+lyr-smtc = { path = "../../crates/lyr-smtc" }

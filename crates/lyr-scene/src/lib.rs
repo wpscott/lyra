@@ -1,0 +1,733 @@
+//! Turns a lyric timeline plus a clock reading into a backend-neutral scene.
+//!
+//! The output is a flat command list. A backend either rasterises it directly
+//! (D3D11, `gs_*`, a software recorder) or digests it into a golden file. Keeping
+//! the geometry out of the backend is what lets one renderer serve a standalone
+//! overlay, an OBS source and an offscreen test at the same time.
+
+#![forbid(unsafe_code)]
+
+use lyr_model::{Cursor, Line, Lyrics};
+
+/// Axis-aligned rectangle in pixels, origin at the top left.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+}
+
+/// Linear RGBA colour, all components in `0.0..=1.0`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
+        Self { r, g, b, a: 1.0 }
+    }
+
+    pub const WHITE: Color = Color::rgb(1.0, 1.0, 1.0);
+    pub const TRANSPARENT: Color = Color::rgba(0.0, 0.0, 0.0, 0.0);
+
+    pub fn with_alpha(mut self, a: f32) -> Self {
+        self.a = a;
+        self
+    }
+
+    pub fn lerp(a: Color, b: Color, t: f32) -> Color {
+        // Snap at the ends: interpolating in f32 would return 0.24000001 instead
+        // of the exact endpoint colour, which breaks equality checks and makes
+        // fully sung glyphs differ from the theme colour by one ulp.
+        if t <= 0.0 {
+            return a;
+        }
+        if t >= 1.0 {
+            return b;
+        }
+        Color {
+            r: a.r + (b.r - a.r) * t,
+            g: a.g + (b.g - a.g) * t,
+            b: a.b + (b.b - a.b) * t,
+            a: a.a + (b.a - a.a) * t,
+        }
+    }
+}
+
+/// Horizontal alignment of a text block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// Drop shadow for the text pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub dx: f32,
+    pub dy: f32,
+    pub blur_px: f32,
+    pub color: Color,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Self { dx: 0.0, dy: 2.0, blur_px: 2.0, color: Color::rgba(0.0, 0.0, 0.0, 0.33) }
+    }
+}
+
+/// Everything the scene builder needs to know about appearance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Theme {
+    pub font_px: f32,
+    pub line_gap_px: f32,
+    pub sung: Color,
+    pub unsung: Color,
+    pub idle: Color,
+    pub translation: Color,
+    pub translation_px: f32,
+    pub shadow: Option<Shadow>,
+    pub align: Align,
+    pub margin_px: f32,
+    /// How many upcoming lines to show under the active one.
+    pub lines_ahead: usize,
+    /// Vertical position of the active line, as a fraction of the height.
+    pub anchor: f32,
+    /// Optional panel behind the lyrics. `None` keeps the overlay transparent.
+    pub backdrop: Option<Color>,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            font_px: 56.0,
+            line_gap_px: 18.0,
+            sung: Color::rgb(1.0, 0.84, 0.24),
+            unsung: Color::rgb(0.92, 0.93, 0.96),
+            idle: Color::rgba(0.72, 0.75, 0.82, 0.55),
+            translation: Color::rgba(0.85, 0.87, 0.92, 0.85),
+            translation_px: 32.0,
+            shadow: Some(Shadow::default()),
+            align: Align::Center,
+            margin_px: 80.0,
+            lines_ahead: 1,
+            anchor: 0.62,
+            backdrop: None,
+        }
+    }
+}
+
+/// Font metrics, abstracted so layout can be tested without a font stack.
+pub trait TextMetrics {
+    /// Horizontal advance of one character, in pixels.
+    fn advance_px(&self, ch: char, size_px: f32) -> f32;
+    /// Height of one line box, in pixels.
+    fn line_height_px(&self, size_px: f32) -> f32;
+}
+
+/// Rough monospace-ish metrics: wide glyphs for CJK, narrower for Latin.
+///
+/// Used by tests and by the CLI preview. The real renderer supplies metrics
+/// derived from the shaped glyph run.
+#[derive(Debug, Clone, Copy)]
+pub struct ApproxMetrics {
+    pub latin_ratio: f32,
+    pub line_ratio: f32,
+}
+
+impl Default for ApproxMetrics {
+    fn default() -> Self {
+        Self { latin_ratio: 0.55, line_ratio: 1.35 }
+    }
+}
+
+impl TextMetrics for ApproxMetrics {
+    fn advance_px(&self, ch: char, size_px: f32) -> f32 {
+        let w = if is_wide(ch) { size_px } else { size_px * self.latin_ratio };
+        w.max(1.0)
+    }
+
+    fn line_height_px(&self, size_px: f32) -> f32 {
+        size_px * self.line_ratio
+    }
+}
+
+/// East-Asian wide and fullwidth ranges, plus emoji blocks.
+pub fn is_wide(ch: char) -> bool {
+    matches!(ch as u32,
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1FAFF
+    )
+}
+
+/// Which pass a command belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layer {
+    Backdrop,
+    Shadow,
+    Text,
+    Translation,
+    Chrome,
+}
+
+/// One drawable primitive.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cmd {
+    Rect { rect: Rect, color: Color },
+    Glyph { rect: Rect, ch: char, color: Color, layer: Layer, size_px: f32 },
+}
+
+/// A frame worth of commands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene {
+    pub width: u32,
+    pub height: u32,
+    pub time_ms: i64,
+    pub line_index: Option<usize>,
+    pub cmds: Vec<Cmd>,
+}
+
+impl Scene {
+    pub fn glyph_count(&self) -> usize {
+        self.cmds.iter().filter(|c| matches!(c, Cmd::Glyph { .. })).count()
+    }
+
+    pub fn glyphs_in(&self, layer: Layer) -> Vec<&Cmd> {
+        self.cmds
+            .iter()
+            .filter(|c| match c {
+                Cmd::Glyph { layer: l, .. } => *l == layer,
+                Cmd::Rect { .. } => false,
+            })
+            .collect()
+    }
+
+    /// Stable textual form used by golden tests and by `--digest` in the CLI.
+    pub fn digest(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!(
+            "scene {}x{} t={} line={}\n",
+            self.width,
+            self.height,
+            self.time_ms,
+            self.line_index.map(|i| i.to_string()).unwrap_or_else(|| "-".into())
+        ));
+        for cmd in &self.cmds {
+            match cmd {
+                Cmd::Rect { rect, color } => out.push_str(&format!(
+                    "rect {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2}\n",
+                    rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a
+                )),
+                Cmd::Glyph { rect, ch, color, layer, size_px } => out.push_str(&format!(
+                    "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2} {:.1}\n",
+                    layer, ch, rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a, size_px
+                )),
+            }
+        }
+        out
+    }
+}
+
+/// Builds scenes from a lyric document.
+pub struct Builder<'a> {
+    pub lyrics: &'a Lyrics,
+    pub theme: &'a Theme,
+    pub metrics: &'a dyn TextMetrics,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl<'a> Builder<'a> {
+    pub fn new(
+        lyrics: &'a Lyrics,
+        theme: &'a Theme,
+        metrics: &'a dyn TextMetrics,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        Self { lyrics, theme, metrics, width, height }
+    }
+
+    /// Build the scene for `time_ms`, advancing `cursor` in place.
+    pub fn build(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
+        let mut scene = Scene {
+            width: self.width,
+            height: self.height,
+            time_ms,
+            line_index: None,
+            cmds: Vec::new(),
+        };
+
+        if let Some(backdrop) = self.theme.backdrop {
+            scene.cmds.push(Cmd::Rect {
+                rect: Rect::new(0.0, 0.0, self.width as f32, self.height as f32),
+                color: backdrop,
+            });
+        }
+
+        let Some(idx) = cursor.active(&self.lyrics.lines, time_ms) else {
+            return scene;
+        };
+        scene.line_index = Some(idx);
+
+        let width_px = self.width as f32;
+        let margin = self.theme.margin_px.max(0.0);
+        let max_width = (width_px - margin * 2.0).max(1.0);
+        let line_h = self.metrics.line_height_px(self.theme.font_px);
+        let mut y = self.height as f32 * self.theme.anchor;
+
+        let line = &self.lyrics.lines[idx];
+        self.push_line(&mut scene, line, y, time_ms, max_width, true);
+
+        y += line_h;
+
+        if let Some(translation) = line.translation.as_deref().filter(|t| !t.is_empty()) {
+            let th = self.metrics.line_height_px(self.theme.translation_px);
+            y += self.theme.line_gap_px * 0.35;
+            self.push_plain(
+                &mut scene,
+                translation,
+                y,
+                self.theme.translation_px,
+                self.theme.translation,
+                Layer::Translation,
+                max_width,
+            );
+            y += th;
+        }
+
+        for offset in 1..=self.theme.lines_ahead {
+            let Some(next) = self.lyrics.lines.get(idx + offset) else { break };
+            if next.text.trim().is_empty() {
+                continue;
+            }
+            y += self.theme.line_gap_px;
+            self.push_plain(
+                &mut scene,
+                &next.text,
+                y,
+                self.theme.font_px,
+                self.theme.idle,
+                Layer::Text,
+                max_width,
+            );
+            y += line_h;
+        }
+
+        scene
+    }
+
+    fn push_line(
+        &self,
+        scene: &mut Scene,
+        line: &Line,
+        top: f32,
+        time_ms: i64,
+        max_width: f32,
+        karaoke: bool,
+    ) {
+        if line.text.is_empty() {
+            return;
+        }
+        let size = self.theme.font_px;
+        let h = self.metrics.line_height_px(size);
+        let colors = if karaoke {
+            self.glyph_colors(line, time_ms)
+        } else {
+            vec![self.theme.idle; line.text.chars().count()]
+        };
+
+        let advances: Vec<f32> = line.text.chars().map(|c| self.metrics.advance_px(c, size)).collect();
+        let total: f32 = advances.iter().sum();
+        let x0 = self.start_x(total, max_width);
+        self.emit_text(scene, &line.text, &advances, x0, top, size, h, &colors, Layer::Text, 1.0);
+    }
+
+    fn push_plain(
+        &self,
+        scene: &mut Scene,
+        text: &str,
+        top: f32,
+        size: f32,
+        color: Color,
+        layer: Layer,
+        max_width: f32,
+    ) {
+        let h = self.metrics.line_height_px(size);
+        let advances: Vec<f32> = text.chars().map(|c| self.metrics.advance_px(c, size)).collect();
+        let total: f32 = advances.iter().sum();
+        let x0 = self.start_x(total, max_width);
+        let colors = vec![color; text.chars().count()];
+        self.emit_text(scene, text, &advances, x0, top, size, h, &colors, layer, 0.5);
+    }
+
+    /// Emit the shadow copies and then the glyph run.
+    ///
+    /// The halo is produced by drawing the same glyph at a ring of offsets, which
+    /// is what keeps text readable over a bright desktop; a real blur would need
+    /// a render target and buys little at these sizes.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_text(
+        &self,
+        scene: &mut Scene,
+        text: &str,
+        advances: &[f32],
+        x0: f32,
+        top: f32,
+        size: f32,
+        h: f32,
+        colors: &[Color],
+        layer: Layer,
+        shadow_strength: f32,
+    ) {
+        if let Some(shadow) = self.theme.shadow {
+            let color = Color::rgba(shadow.color.r, shadow.color.g, shadow.color.b, shadow.color.a * shadow_strength);
+            for (ox, oy) in shadow_offsets(shadow) {
+                let mut x = x0;
+                for (ch, adv) in text.chars().zip(advances) {
+                    let rect = Rect::new(x + ox, top + oy, *adv, h);
+                    scene.cmds.push(Cmd::Glyph {
+                        rect,
+                        ch,
+                        color,
+                        layer: Layer::Shadow,
+                        size_px: size,
+                    });
+                    x += adv;
+                }
+            }
+        }
+
+        let mut x = x0;
+        for ((ch, adv), color) in text.chars().zip(advances).zip(colors.iter()) {
+            scene.cmds.push(Cmd::Glyph {
+                rect: Rect::new(x, top, *adv, h),
+                ch,
+                color: *color,
+                layer,
+                size_px: size,
+            });
+            x += adv;
+        }
+    }
+
+    fn start_x(&self, total: f32, max_width: f32) -> f32 {
+        let inner = max_width.min(total.max(1.0));
+        let left = (self.width as f32 - inner) * 0.5;
+        match self.theme.align {
+            Align::Left => self.theme.margin_px,
+            Align::Right => self.width as f32 - self.theme.margin_px - total,
+            Align::Center => left + (inner - total) * 0.5,
+        }
+    }
+
+    /// Colour each character of the active line.
+    ///
+    /// Syllabus-synced lines step per syllable; line-synced lines get a uniform
+    /// wipe proportional to the elapsed fraction, which is what the browser
+    /// overlay did with a CSS background clip.
+    pub fn glyph_colors(&self, line: &Line, time_ms: i64) -> Vec<Color> {
+        let count = line.text.chars().count();
+        let mut out = Vec::with_capacity(count);
+
+        if line.is_syllable_synced() {
+            for syl in &line.syllables {
+                let state = if time_ms >= syl.end_ms() {
+                    1.0
+                } else if time_ms <= syl.start_ms {
+                    0.0
+                } else {
+                    syl.progress_at(time_ms)
+                };
+                let color = Color::lerp(self.theme.unsung, self.theme.sung, state);
+                for _ in syl.text.chars() {
+                    out.push(color);
+                }
+            }
+            // Guard against a syllable list that does not cover the text.
+            while out.len() < count {
+                out.push(self.theme.unsung);
+            }
+            out.truncate(count);
+            return out;
+        }
+
+        let progress = line.progress_at(time_ms);
+        let count_f = count.max(1) as f32;
+        for i in 0..count {
+            let span_start = i as f32 / count_f;
+            let span_end = (i as f32 + 1.0) / count_f;
+            let state = ((progress - span_start) / (span_end - span_start)).clamp(0.0, 1.0);
+            out.push(Color::lerp(self.theme.unsung, self.theme.sung, state));
+        }
+        out
+    }
+}
+
+/// Offsets for the shadow pass.
+///
+/// With no blur this is a single drop shadow. With a blur radius it becomes a
+/// ring of eight copies, which reads as a soft outline.
+pub fn shadow_offsets(shadow: Shadow) -> Vec<(f32, f32)> {
+    if shadow.blur_px < 0.5 {
+        return vec![(shadow.dx, shadow.dy)];
+    }
+    const RING: [(f32, f32); 8] = [
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (0.0, 1.0),
+        (0.0, -1.0),
+        (0.707, 0.707),
+        (-0.707, 0.707),
+        (0.707, -0.707),
+        (-0.707, -0.707),
+    ];
+    // Half the radius: eight copies at the full radius fuse into a solid blob
+    // that swallows the glyph.
+    let radius = shadow.blur_px * 0.5;
+    RING.iter()
+        .map(|(ux, uy)| (shadow.dx + ux * radius, shadow.dy + uy * radius))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lyr_model::{Line, Role, Syllable};
+
+    fn lyrics_with_two_lines() -> Lyrics {
+        let mut lyrics = Lyrics {
+            lines: vec![
+                Line::plain("hello world", 1000, 3000),
+                Line::plain("second line", 3000, 5000),
+            ],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        lyrics
+    }
+
+    fn build_at(lyrics: &Lyrics, theme: &Theme, t: i64) -> Scene {
+        let metrics = ApproxMetrics::default();
+        let builder = Builder::new(lyrics, theme, &metrics, 1920, 1080);
+        let mut cursor = lyrics.cursor();
+        builder.build(t, &mut cursor)
+    }
+
+    #[test]
+    fn emits_one_glyph_per_character() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme::default();
+        let scene = build_at(&lyrics, &theme, 1500);
+        assert_eq!(scene.line_index, Some(0));
+        // "hello world" + shadow, plus the idle next line + shadow.
+        let text_glyphs = scene.glyphs_in(Layer::Text).len();
+        assert!(text_glyphs >= "hello world".chars().count());
+        assert!(scene.digest().contains("scene 1920x1080 t=1500 line=0"));
+    }
+
+    #[test]
+    fn before_first_line_is_empty() {
+        let lyrics = lyrics_with_two_lines();
+        let scene = build_at(&lyrics, &Theme::default(), 0);
+        assert!(scene.cmds.is_empty());
+        assert_eq!(scene.line_index, None);
+    }
+
+    #[test]
+    fn karaoke_wipes_left_to_right() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme::default();
+        let scene = build_at(&lyrics, &theme, 2000); // halfway through line 0
+        let glyphs: Vec<_> = scene
+            .glyphs_in(Layer::Text)
+            .into_iter()
+            .filter_map(|c| match c {
+                Cmd::Glyph { ch, color, .. } => Some((*ch, *color)),
+                _ => None,
+            })
+            .collect();
+        // The active line is emitted first; the idle next line follows it in the
+        // same layer, so only the leading glyphs belong to the karaoke line.
+        let active_count = "hello world".chars().count();
+        let active = &glyphs[..active_count];
+        assert_eq!(active[0].1, theme.sung);
+        let last = active.iter().rev().find(|t| t.0 != ' ').unwrap();
+        assert_eq!(last.1, theme.unsung);
+    }
+
+    #[test]
+    fn syllables_step_the_highlight() {
+        let mut lyrics = Lyrics {
+            lines: vec![Line::from_syllables(
+                vec![
+                    Syllable::new("ab", 0, 500),
+                    Syllable::new("cd", 500, 500),
+                    Syllable::new("ef", 1000, 500),
+                ],
+                Role::Lead,
+            )],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = Theme::default();
+        let scene = build_at(&lyrics, &theme, 750); // halfway through the second syllable
+        let colors: Vec<Color> = scene
+            .glyphs_in(Layer::Text)
+            .into_iter()
+            .filter_map(|c| match c {
+                Cmd::Glyph { color, .. } => Some(*color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(colors[0], theme.sung);
+        assert_eq!(colors[1], theme.sung);
+        assert!(colors[2] != theme.sung && colors[2] != theme.unsung);
+        assert_eq!(colors[4], theme.unsung);
+        assert_eq!(colors[5], theme.unsung);
+    }
+
+    #[test]
+    fn translation_is_drawn_below_the_active_line() {
+        let mut lyrics = Lyrics {
+            lines: vec![Line::plain("hello", 0, 1000)],
+            ..Lyrics::new()
+        };
+        lyrics.lines[0].translation = Some("hola".into());
+        lyrics.normalize();
+        let scene = build_at(&lyrics, &Theme::default(), 500);
+        let translation = scene.glyphs_in(Layer::Translation);
+        assert_eq!(translation.len(), 4);
+        let text_glyphs = scene.glyphs_in(Layer::Text);
+        let active = text_glyphs.first().unwrap();
+        let (ay, ty) = match (active, translation[0]) {
+            (Cmd::Glyph { rect: a, .. }, Cmd::Glyph { rect: t, .. }) => (a.y, t.y),
+            _ => unreachable!(),
+        };
+        assert!(ty > ay, "translation {ty} should sit below {ay}");
+    }
+
+    #[test]
+    fn center_alignment_is_symmetric() {
+        let lyrics = Lyrics {
+            lines: vec![Line::plain("abcd", 0, 1000)],
+            ..Lyrics::new()
+        };
+        let theme = Theme { align: Align::Center, ..Theme::default() };
+        let scene = build_at(&lyrics, &theme, 500);
+        let glyphs = scene.glyphs_in(Layer::Text);
+        let first = match glyphs[0] {
+            Cmd::Glyph { rect, .. } => rect.x,
+            _ => unreachable!(),
+        };
+        let last = match glyphs[glyphs.len() - 1] {
+            Cmd::Glyph { rect, .. } => rect.right(),
+            _ => unreachable!(),
+        };
+        assert!(((first + last) * 0.5 - 960.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn cjk_advances_are_wider() {
+        let m = ApproxMetrics::default();
+        assert!(m.advance_px('\u{6b4c}', 50.0) > m.advance_px('a', 50.0));
+        assert!(is_wide('\u{6b4c}'));
+        assert!(!is_wide('a'));
+    }
+
+    #[test]
+    fn digest_is_stable_for_the_same_frame() {
+        let lyrics = lyrics_with_two_lines();
+        let a = build_at(&lyrics, &Theme::default(), 1500).digest();
+        let b = build_at(&lyrics, &Theme::default(), 1500).digest();
+        assert_eq!(a, b);
+        let c = build_at(&lyrics, &Theme::default(), 1600).digest();
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn shadow_layer_precedes_text_layer() {
+        let lyrics = lyrics_with_two_lines();
+        let scene = build_at(&lyrics, &Theme::default(), 1500);
+        assert!(!scene.glyphs_in(Layer::Shadow).is_empty());
+        let first_shadow = scene
+            .cmds
+            .iter()
+            .position(|c| matches!(c, Cmd::Glyph { layer: Layer::Shadow, .. }))
+            .unwrap();
+        let first_text = scene
+            .cmds
+            .iter()
+            .position(|c| matches!(c, Cmd::Glyph { layer: Layer::Text, .. }))
+            .unwrap();
+        assert!(first_shadow < first_text);
+    }
+
+    #[test]
+    fn blur_produces_a_ring_of_shadow_copies() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme {
+            shadow: Some(Shadow { dx: 0.0, dy: 0.0, blur_px: 2.0, color: Color::rgb(0.0, 0.0, 0.0) }),
+            lines_ahead: 0,
+            ..Theme::default()
+        };
+        let scene = build_at(&lyrics, &theme, 1500);
+        let shadow = scene.glyphs_in(Layer::Shadow).len();
+        let text = scene.glyphs_in(Layer::Text).len();
+        assert_eq!(shadow, text * 8, "one halo copy per ring offset");
+    }
+
+    #[test]
+    fn sharp_shadow_is_a_single_copy() {
+        let offsets = shadow_offsets(Shadow { dx: 2.0, dy: 3.0, blur_px: 0.0, color: Color::rgb(0.0, 0.0, 0.0) });
+        assert_eq!(offsets, vec![(2.0, 3.0)]);
+        let offsets = shadow_offsets(Shadow { dx: 0.0, dy: 0.0, blur_px: 2.0, color: Color::rgb(0.0, 0.0, 0.0) });
+        assert_eq!(offsets.len(), 8);
+        // The ring radius is half the blur, so the rightmost copy sits at 1 px.
+        assert!(offsets.iter().any(|(x, y)| (*x - 1.0).abs() < 0.001 && y.abs() < 0.001));
+    }
+
+    #[test]
+    fn color_lerp_hits_both_ends() {
+        let a = Color::rgb(0.0, 0.0, 0.0);
+        let b = Color::rgb(1.0, 1.0, 1.0);
+        assert_eq!(Color::lerp(a, b, 0.0), a);
+        assert_eq!(Color::lerp(a, b, 1.0), b);
+        assert_eq!(Color::lerp(a, b, 2.0), b);
+    }
+}

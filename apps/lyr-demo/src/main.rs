@@ -1,0 +1,398 @@
+//! Render one lyric frame to a PNG.
+//!
+//! ```text
+//! lyr-demo <lyrics-file> [--at MS] [--out frame.png] [--width 1280] [--height 720] [--font PATH]
+//! ```
+//!
+//! This is the visual inspection tool: it builds the same scene the overlay
+//! would, rasterises it with the same code, and writes the result. It is also
+//! the cheapest way to see a regression, since the output can be diffed.
+
+use std::process::ExitCode;
+
+use lyr_render::{FontSource, Renderer};
+use lyr_clock::MediaClock;
+use lyr_scene::{Align, Builder, Color, Shadow, Theme};
+
+struct Args {
+    path: Option<String>,
+    at: i64,
+    out: String,
+    width: u32,
+    height: u32,
+    font: Option<String>,
+    window: bool,
+    seconds: Option<u64>,
+    follow: bool,
+    backdrop: String,
+    shadow: String,
+    cache: Option<String>,
+    library: Option<String>,
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(Some(args)) => args,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let auto = args.path.is_none();
+    if auto && !(args.window && args.follow) {
+        eprintln!("error: a lyrics file is required unless --window --follow is used");
+        return ExitCode::from(2);
+    }
+    let lyrics = match &args.path {
+        Some(path) => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(err) => {
+                    eprintln!("error: cannot read {path}: {err}");
+                    return ExitCode::from(1);
+                }
+            };
+            match lyr_parse::parse(&text) {
+                Ok(lyrics) => lyrics,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        // Auto mode starts with nothing and fills in per track.
+        None => lyr_parse::Lyrics::new(),
+    };
+
+    let source = match args.font {
+        Some(path) => FontSource::new(path),
+        None => match FontSource::system() {
+            Some(source) => source,
+            None => {
+                eprintln!("error: no system font found, pass --font");
+                return ExitCode::from(1);
+            }
+        },
+    };
+
+    let mut renderer = match Renderer::new(args.width, args.height, &source) {
+        Ok(renderer) => renderer,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let theme = if args.window {
+        Theme {
+            font_px: (args.height as f32 * 0.11).clamp(28.0, 120.0),
+            backdrop: None,
+            align: Align::Center,
+            ..Theme::default()
+        }
+    } else {
+        Theme {
+            font_px: (args.height as f32 * 0.078).clamp(24.0, 96.0),
+            backdrop: Some(match args.backdrop.as_str() {
+                "light" => Color::rgb(0.94, 0.95, 0.97),
+                "none" => Color::TRANSPARENT,
+                _ => Color::rgba(0.035, 0.045, 0.075, 0.94),
+            }),
+            align: Align::Center,
+            shadow: if args.shadow == "none" { None } else { Some(Shadow::default()) },
+            ..Theme::default()
+        }
+    };
+
+    if args.window {
+        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    let metrics = renderer.metrics();
+    let builder = Builder::new(&lyrics, &theme, &metrics, args.width, args.height);
+    let mut cursor = lyrics.cursor();
+    let scene = builder.build(args.at, &mut cursor);
+    renderer.render(&scene);
+
+    let rgba = renderer.canvas().to_rgba();
+    if let Err(err) = lyr_render::png::write_file(&args.out, args.width, args.height, &rgba) {
+        eprintln!("error: cannot write {}: {err}", args.out);
+        return ExitCode::from(1);
+    }
+
+    println!(
+        "wrote {} ({}x{}, {} glyphs, line {:?})",
+        args.out,
+        args.width,
+        args.height,
+        scene.glyph_count(),
+        scene.line_index
+    );
+    ExitCode::SUCCESS
+}
+
+fn parse_args() -> Result<Option<Args>, String> {
+    let mut args = std::env::args().skip(1).peekable();
+    // The lyric file is optional: `--window --follow` resolves lyrics per track.
+    let path = match args.peek() {
+        Some(first) if !first.starts_with('-') => Some(args.next().unwrap()),
+        Some(first) if first == "--help" || first == "-h" => {
+            println!("usage: lyr-demo [lyrics-file] [--at MS] [--out PNG] [--width N] [--height N] [--font PATH] [--window] [--follow] [--seconds N]");
+            println!();
+            println!("without a file, --window --follow resolves lyrics for the playing track");
+            return Ok(None);
+        }
+        _ => None,
+    };
+    if path.is_none() && args.peek().is_none() {
+        return Ok(None);
+    }
+    let mut out = Args {
+        path,
+        at: 0,
+        out: "frame.png".to_string(),
+        width: 1280,
+        height: 720,
+        font: None,
+        window: false,
+        seconds: None,
+        follow: false,
+        backdrop: "dark".to_string(),
+        shadow: "on".to_string(),
+        cache: None,
+        library: None,
+    };
+    let collected: Vec<String> = args.collect();
+    let mut i = 0;
+    while i < collected.len() {
+        let value = || collected.get(i + 1).cloned().ok_or_else(|| format!("{} needs a value", collected[i]));
+        match collected[i].as_str() {
+            "--at" => {
+                out.at = value()?.parse().map_err(|_| "bad --at value".to_string())?;
+                i += 2;
+            }
+            "--out" => {
+                out.out = value()?;
+                i += 2;
+            }
+            "--width" => {
+                out.width = value()?.parse().map_err(|_| "bad --width value".to_string())?;
+                i += 2;
+            }
+            "--height" => {
+                out.height = value()?.parse().map_err(|_| "bad --height value".to_string())?;
+                i += 2;
+            }
+            "--font" => {
+                out.font = Some(value()?);
+                i += 2;
+            }
+            "--window" => {
+                out.window = true;
+                i += 1;
+            }
+            "--follow" => {
+                out.follow = true;
+                i += 1;
+            }
+            "--backdrop" => {
+                out.backdrop = value()?;
+                i += 2;
+            }
+            "--shadow" => {
+                out.shadow = value()?;
+                i += 2;
+            }
+            "--cache" => {
+                out.cache = Some(value()?);
+                i += 2;
+            }
+            "--library" => {
+                out.library = Some(value()?);
+                i += 2;
+            }
+            "--seconds" => {
+                out.seconds = Some(value()?.parse().map_err(|_| "bad --seconds value".to_string())?);
+                i += 2;
+            }
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Live overlay: build, rasterise and present a frame roughly 60 times a second.
+///
+/// With `auto`, lyrics for the playing track are looked up on a worker thread so
+/// a network round trip never stalls the frame.
+#[cfg(windows)]
+fn run_window(
+    mut lyrics: lyr_parse::Lyrics,
+    width: u32,
+    height: u32,
+    source: &FontSource,
+    theme: Theme,
+    seconds: Option<u64>,
+    follow: bool,
+    auto: bool,
+    cache_dir: Option<&str>,
+    library_dir: Option<&str>,
+) -> Result<(), String> {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::{Duration, Instant};
+
+    use lyr_render::window::Overlay;
+    use lyr_resolve::{Resolver, TrackKey};
+    use lyr_smtc::{age_us_from, filetime_now, Event, Watcher};
+
+    let mut renderer = Renderer::new(width, height, source)?;
+    let overlay = Overlay::new(width, height, 0.55)?;
+    let clock = MediaClock::new();
+
+    // Live mode follows the system session; without it the overlay plays the file
+    // from zero so the renderer can be inspected on its own.
+    let watcher = if follow {
+        let (watcher, events) = Watcher::start().map_err(|e| e.to_string())?;
+        Some((watcher, events))
+    } else {
+        clock.seek_to(0);
+        clock.set_paused(false);
+        None
+    };
+
+    // Resolution runs off the render thread; the channel carries one lookup at a
+    // time, which is all a track change needs.
+    let (request_tx, request_rx) = mpsc::channel::<TrackKey>();
+    let (result_tx, result_rx) = mpsc::channel::<Option<lyr_resolve::Resolved>>();
+    if auto {
+        let mut resolver = Resolver::new().with_network();
+        if let Some(dir) = cache_dir {
+            resolver = resolver.with_cache_dir(dir);
+        }
+        if let Some(dir) = library_dir {
+            resolver = resolver.with_local_dir(dir);
+        }
+        match &resolver.cache_dir {
+            Some(dir) => println!("lyric cache: {}", dir.display()),
+            None => println!("lyric cache: disabled, no writable directory"),
+        }
+        std::thread::Builder::new()
+            .name("lyr-resolve".into())
+            .spawn(move || {
+                while let Ok(key) = request_rx.recv() {
+                    let found = match resolver.resolve(&key) {
+                        Ok(found) => found,
+                        Err(err) => {
+                            eprintln!("{err}");
+                            None
+                        }
+                    };
+                    if result_tx.send(found).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
+
+    let metrics = renderer.metrics();
+    let deadline = seconds.map(|s| Instant::now() + Duration::from_secs(s));
+    let mut cursor = lyrics.cursor();
+    let mut last_key: Option<TrackKey> = None;
+
+    println!(
+        "overlay running{}, press Esc to stop",
+        if follow { " (following the media session)" } else { "" }
+    );
+    loop {
+        if !overlay.pump() {
+            break;
+        }
+        if let Some(deadline) = deadline {
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        if let Some((_, events)) = &watcher {
+            match events.recv_timeout(Duration::from_millis(0)) {
+                Ok(Event::Session(info)) => {
+                    let title = if info.title.is_empty() { "(untitled)" } else { &info.title };
+                    println!("now playing: {title} / {}", info.artist);
+                    if auto {
+                        let key = TrackKey {
+                            title: info.title.clone(),
+                            artist: info.artist.clone(),
+                            album: info.album.clone(),
+                            duration_ms: info.duration_ms,
+                        };
+                        if key.is_usable() && last_key.as_ref() != Some(&key) {
+                            println!("looking up lyrics for {} - {}", key.artist, key.title);
+                            last_key = Some(key.clone());
+                            let _ = request_tx.send(key);
+                        }
+                    }
+                }
+                Ok(Event::Position { position_ms, updated_filetime, playing, rate }) => {
+                    let age_us = age_us_from(updated_filetime, filetime_now());
+                    clock.observe_age(position_ms, age_us, playing, rate);
+                }
+                Ok(Event::Closed) => println!("session closed"),
+                Ok(Event::Error(message)) => eprintln!("watcher: {message}"),
+                Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {}
+            }
+        }
+
+        while let Ok(found) = result_rx.try_recv() {
+            match found {
+                Some(found) => {
+                    println!(
+                        "lyrics from {} ({} lines, {})",
+                        found.source.as_str(),
+                        found.lyrics.len(),
+                        found.detail
+                    );
+                    if let Some(err) = &found.cache_error {
+                        eprintln!("cache write failed: {err}");
+                    }
+                    lyrics = found.lyrics;
+                    cursor = lyrics.cursor();
+                }
+                None => println!("no synced lyrics found"),
+            }
+        }
+
+        let t = clock.position_ms();
+        let scene = {
+            let builder = Builder::new(&lyrics, &theme, &metrics, width, height);
+            builder.build(t, &mut cursor)
+        };
+        renderer.render(&scene);
+        overlay.update(&renderer.canvas().pixels)?;
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn run_window(
+    _lyrics: lyr_parse::Lyrics,
+    _width: u32,
+    _height: u32,
+    _source: &FontSource,
+    _theme: Theme,
+    _seconds: Option<u64>,
+    _follow: bool,
+    _auto: bool,
+    _cache_dir: Option<&str>,
+    _library_dir: Option<&str>,
+) -> Result<(), String> {
+    Err("window mode needs Windows".to_string())
+}

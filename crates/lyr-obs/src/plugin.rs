@@ -1,0 +1,426 @@
+//! The OBS source: lifecycle callbacks, SMTC session, and the `gs_*` upload.
+//!
+//! Rendering is deliberately dumb. The scene is rasterised into a BGRA canvas by
+//! `lyr-render`, un-premultiplied and pushed into one `GS_DYNAMIC` texture, then
+//! drawn with `obs_source_draw`. No effects, no shaders, no render targets: the
+//! same pixels the standalone overlay shows.
+
+#![allow(unsafe_code)]
+
+use std::ffi::{c_char, c_void};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+
+use lyr_clock::MediaClock;
+use lyr_model::Cursor;
+use lyr_parse::Lyrics;
+use lyr_render::{FontSource, Renderer};
+use lyr_scene::{Builder, Theme};
+
+use crate::obs::*;
+
+const ID: &[u8] = b"lyric_overlay_source\0";
+const NAME: &[u8] = b"Lyric Overlay\0";
+const KEY_WIDTH: &[u8] = b"width\0";
+const KEY_HEIGHT: &[u8] = b"height\0";
+const DESC_WIDTH: &[u8] = b"Width\0";
+const DESC_HEIGHT: &[u8] = b"Height\0";
+const AUTHOR: &[u8] = b"lyric-overlay\0";
+const DESCRIPTION: &[u8] = b"Renders synced lyrics for the system media session\0";
+const IMAGE_PARAM: &[u8] = b"image\0";
+
+/// A static holding raw pointers needs an explicit `Sync` promise.
+struct SyncInfo(ObsSourceInfo);
+unsafe impl Sync for SyncInfo {}
+
+static INFO: SyncInfo = SyncInfo(ObsSourceInfo {
+    id: ID.as_ptr() as *const c_char,
+    type_: OBS_SOURCE_TYPE_INPUT,
+    output_flags: OUTPUT_FLAGS,
+    get_name: Some(source_name),
+    create: Some(source_create),
+    destroy: Some(source_destroy),
+    get_width: Some(source_width),
+    get_height: Some(source_height),
+    get_defaults: Some(source_defaults),
+    get_properties: Some(source_properties),
+    update: Some(source_update),
+    activate: None,
+    deactivate: None,
+    show: None,
+    hide: None,
+    video_tick: Some(source_tick),
+    video_render: Some(source_render),
+});
+
+/// One source instance.
+struct Source {
+    width: u32,
+    height: u32,
+    theme: Theme,
+    renderer: Option<Renderer>,
+    bgra: Vec<u8>,
+    texture: *mut c_void,
+    texture_size: (u32, u32),
+    session: Session,
+}
+
+// libobs calls the callbacks from its video thread; the raw texture handle is
+// only touched there.
+unsafe impl Send for Source {}
+
+struct Session {
+    watcher: Option<(lyr_smtc::Watcher, Receiver<lyr_smtc::Event>)>,
+    request_tx: Option<Sender<lyr_resolve::TrackKey>>,
+    result_rx: Option<Receiver<Option<lyr_resolve::Resolved>>>,
+    clock: MediaClock,
+    lyrics: Option<Arc<Lyrics>>,
+    cursor: Cursor,
+    last_key: Option<lyr_resolve::TrackKey>,
+    started: bool,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            watcher: None,
+            request_tx: None,
+            result_rx: None,
+            clock: MediaClock::new(),
+            lyrics: None,
+            cursor: Cursor::new(),
+            last_key: None,
+            started: false,
+        }
+    }
+
+    /// Start the watcher and the resolver worker on first use, so `create` stays
+    /// cheap and a source that is never shown costs nothing.
+    fn start(&mut self) {
+        self.started = true;
+        match lyr_smtc::Watcher::start() {
+            Ok((watcher, events)) => self.watcher = Some((watcher, events)),
+            Err(err) => eprintln!("lyr-obs: watcher failed: {err}"),
+        }
+
+        let (request_tx, request_rx) = mpsc::channel::<lyr_resolve::TrackKey>();
+        let (result_tx, result_rx) = mpsc::channel::<Option<lyr_resolve::Resolved>>();
+        let spawned = std::thread::Builder::new().name("lyr-obs-resolve".into()).spawn(move || {
+            let resolver = lyr_resolve::Resolver::new().with_network();
+            while let Ok(key) = request_rx.recv() {
+                let found = resolver.resolve(&key).ok().flatten();
+                if result_tx.send(found).is_err() {
+                    break;
+                }
+            }
+        });
+        if spawned.is_ok() {
+            self.request_tx = Some(request_tx);
+            self.result_rx = Some(result_rx);
+        }
+    }
+
+    fn tick(&mut self) {
+        if !self.started {
+            self.start();
+        }
+
+        if let Some((_, events)) = &self.watcher {
+            loop {
+                match events.try_recv() {
+                    Ok(lyr_smtc::Event::Session(info)) => {
+                        eprintln!("lyr-obs: session {:?} - {:?}", info.title, info.artist);
+                        if let Some(request_tx) = &self.request_tx {
+                            let key = lyr_resolve::TrackKey {
+                                title: info.title,
+                                artist: info.artist,
+                                album: info.album,
+                                duration_ms: info.duration_ms,
+                            };
+                            if key.is_usable() && self.last_key.as_ref() != Some(&key) {
+                                self.last_key = Some(key.clone());
+                                let _ = request_tx.send(key);
+                            }
+                        }
+                    }
+                    Ok(lyr_smtc::Event::Position { position_ms, updated_filetime, playing, rate }) => {
+                        let age_us = lyr_smtc::age_us_from(updated_filetime, lyr_smtc::filetime_now());
+                        self.clock.observe_age(position_ms, age_us, playing, rate);
+                    }
+                    Ok(lyr_smtc::Event::Closed) => {
+                        self.lyrics = None;
+                        self.last_key = None;
+                    }
+                    Ok(lyr_smtc::Event::Error(message)) => eprintln!("lyr-obs: smtc: {message}"),
+                    Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+
+        if let Some(results) = &self.result_rx {
+            while let Ok(found) = results.try_recv() {
+                match found {
+                    Some(found) => {
+                        eprintln!("lyr-obs: resolved {} lines from {}", found.lyrics.len(), found.source.as_str());
+                        self.lyrics = Some(Arc::new(found.lyrics));
+                        self.cursor = Cursor::new();
+                    }
+                    None => {
+                        eprintln!("lyr-obs: no lyrics found");
+                        self.lyrics = None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn position_ms(&self) -> i64 {
+        if self.clock.is_ready() {
+            self.clock.position_ms()
+        } else {
+            0
+        }
+    }
+}
+
+impl Source {
+    fn new(width: u32, height: u32) -> Self {
+        let renderer = FontSource::system().and_then(|source| Renderer::new(width, height, &source).ok());
+        let theme = Theme {
+            font_px: (height as f32 * 0.11).clamp(16.0, 160.0),
+            backdrop: None,
+            ..Theme::default()
+        };
+        Self {
+            width,
+            height,
+            theme,
+            renderer,
+            bgra: Vec::new(),
+            texture: std::ptr::null_mut(),
+            texture_size: (0, 0),
+            session: Session::new(),
+        }
+    }
+
+    /// Rasterise and upload. Called inside the graphics context.
+    unsafe fn draw(&mut self, effect: *mut c_void) {
+        let now = self.session.position_ms();
+        let Some(renderer) = &mut self.renderer else { return };
+
+        let scene = {
+            let empty = Lyrics::new();
+            let document = self.session.lyrics.as_deref().unwrap_or(&empty);
+            let metrics = renderer.metrics();
+            let builder = Builder::new(document, &self.theme, &metrics, self.width, self.height);
+            builder.build(now, &mut self.session.cursor)
+        };
+        renderer.render(&scene);
+
+        let canvas = renderer.canvas();
+        let (width, height) = (canvas.width, canvas.height);
+        if width == 0 || height == 0 {
+            return;
+        }
+
+        // libobs blends straight alpha; the canvas is premultiplied.
+        self.bgra.resize((width * height * 4) as usize, 0);
+        for (dst, src) in self.bgra.chunks_exact_mut(4).zip(canvas.pixels.chunks_exact(4)) {
+            let alpha = src[3];
+            if alpha == 0 {
+                dst.fill(0);
+                continue;
+            }
+            let scale = 255.0 / alpha as f32;
+            dst[0] = (src[0] as f32 * scale).min(255.0) as u8;
+            dst[1] = (src[1] as f32 * scale).min(255.0) as u8;
+            dst[2] = (src[2] as f32 * scale).min(255.0) as u8;
+            dst[3] = alpha;
+        }
+
+        if self.texture.is_null() || self.texture_size != (width, height) {
+            if !self.texture.is_null() {
+                gs_texture_destroy(self.texture);
+            }
+            self.texture = gs_texture_create(width, height, GS_BGRA, 1, std::ptr::null(), GS_DYNAMIC);
+            self.texture_size = (width, height);
+        }
+        if self.texture.is_null() {
+            return;
+        }
+
+        gs_texture_set_image(self.texture, self.bgra.as_ptr(), width * 4, false);
+
+        // Non-custom-draw sources get the default effect; bind the texture to its
+        // `image` parameter and let it draw.
+        if effect.is_null() {
+            return;
+        }
+        let image = gs_effect_get_param_by_name(effect, IMAGE_PARAM.as_ptr() as *const c_char);
+        if image.is_null() {
+            return;
+        }
+        gs_effect_set_texture(image, self.texture);
+        gs_draw_sprite(self.texture, 0, width, height);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// libobs callbacks
+// ---------------------------------------------------------------------------
+
+unsafe extern "C" fn source_name(_type_data: *mut c_void) -> *const c_char {
+    NAME.as_ptr() as *const c_char
+}
+
+unsafe extern "C" fn source_create(settings: *mut c_void, _source: *mut c_void) -> *mut c_void {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let width = read_int(settings, KEY_WIDTH, 1280) as u32;
+        let height = read_int(settings, KEY_HEIGHT, 300) as u32;
+        Box::into_raw(Box::new(Source::new(width.clamp(64, 7680), height.clamp(64, 4320)))) as *mut c_void
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+unsafe extern "C" fn source_destroy(data: *mut c_void) {
+    if data.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let mut source = Box::from_raw(data as *mut Source);
+        if let Some((mut watcher, _)) = source.session.watcher.take() {
+            watcher.stop();
+        }
+        if !source.texture.is_null() {
+            obs_enter_graphics();
+            gs_texture_destroy(source.texture);
+            obs_leave_graphics();
+        }
+    }));
+}
+
+unsafe extern "C" fn source_width(data: *mut c_void) -> u32 {
+    if data.is_null() {
+        return 0;
+    }
+    (*(data as *const Source)).width
+}
+
+unsafe extern "C" fn source_height(data: *mut c_void) -> u32 {
+    if data.is_null() {
+        return 0;
+    }
+    (*(data as *const Source)).height
+}
+
+unsafe extern "C" fn source_defaults(settings: *mut c_void) {
+    obs_data_set_default_int(settings, KEY_WIDTH.as_ptr() as *const c_char, 1280);
+    obs_data_set_default_int(settings, KEY_HEIGHT.as_ptr() as *const c_char, 300);
+}
+
+unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
+    let props = obs_properties_create();
+    let _ = obs_properties_add_int(
+        props,
+        KEY_WIDTH.as_ptr() as *const c_char,
+        DESC_WIDTH.as_ptr() as *const c_char,
+        320,
+        3840,
+        1,
+    );
+    let _ = obs_properties_add_int(
+        props,
+        KEY_HEIGHT.as_ptr() as *const c_char,
+        DESC_HEIGHT.as_ptr() as *const c_char,
+        80,
+        1080,
+        1,
+    );
+    props
+}
+
+unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if data.is_null() {
+            return;
+        }
+        let source = &mut *(data as *mut Source);
+        let width = read_int(settings, KEY_WIDTH, source.width as i64) as u32;
+        let height = read_int(settings, KEY_HEIGHT, source.height as i64) as u32;
+        source.width = width.clamp(64, 7680);
+        source.height = height.clamp(64, 4320);
+        source.theme.font_px = (source.height as f32 * 0.11).clamp(16.0, 160.0);
+        if let Some(renderer) = &mut source.renderer {
+            renderer.resize(source.width, source.height);
+        }
+    }));
+}
+
+unsafe extern "C" fn source_tick(data: *mut c_void, _seconds: f32) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if data.is_null() {
+            return;
+        }
+        (*(data as *mut Source)).session.tick();
+    }));
+}
+
+unsafe extern "C" fn source_render(data: *mut c_void, effect: *mut c_void) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if data.is_null() {
+            return;
+        }
+        (*(data as *mut Source)).draw(effect);
+    }));
+}
+
+unsafe fn read_int(settings: *mut c_void, key: &[u8], fallback: i64) -> i64 {
+    if settings.is_null() {
+        return fallback;
+    }
+    let value = obs_data_get_int(settings, key.as_ptr() as *const c_char);
+    if value > 0 {
+        value
+    } else {
+        fallback
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Module exports
+// ---------------------------------------------------------------------------
+
+/// `OBS_DECLARE_MODULE()` normally provides this; OBS refuses a module without it.
+static MODULE_POINTER: std::sync::atomic::AtomicPtr<c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+#[no_mangle]
+pub extern "C" fn obs_module_set_pointer(module: *mut c_void) {
+    MODULE_POINTER.store(module, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[no_mangle]
+pub extern "C" fn obs_module_load() -> bool {
+    unsafe { obs_register_source_s(&INFO.0, SOURCE_INFO_SIZE) };
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn obs_module_unload() {}
+
+/// Must match the running libobs. 30.0.0 encodes as `(30 << 24) | 0`.
+#[no_mangle]
+pub extern "C" fn obs_module_ver() -> u32 {
+    (30 << 24) | 0
+}
+
+#[no_mangle]
+pub extern "C" fn obs_module_author() -> *const c_char {
+    AUTHOR.as_ptr() as *const c_char
+}
+
+#[no_mangle]
+pub extern "C" fn obs_module_description() -> *const c_char {
+    DESCRIPTION.as_ptr() as *const c_char
+}
