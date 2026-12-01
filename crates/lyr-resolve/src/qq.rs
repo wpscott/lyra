@@ -539,3 +539,35 @@ mod live {
         }
     }
 }
+#[cfg(test)]
+mod live_qrc {
+    use super::*;
+    use crate::winhttp::WinHttp;
+
+    #[test]
+    #[ignore = "hits y.qq.com"]
+    fn a_qq_track_yields_syllable_lyrics() {
+        let client = Client::new(&WinHttp);
+        let songs = client.search("妈妈 我很好 安以轩").expect("search");
+        assert!(!songs.is_empty(), "QQ returned no results");
+        let song = client
+            .best_match("妈妈 我很好", "安以轩", None, 0.3)
+            .expect("match")
+            .expect("a match");
+
+        let payload = client.qrc(&song).expect("qrc request").expect("a qrc payload");
+        let lyrics = lyr_parse::qrc::parse_with(&payload, lyr_parse::ParseOptions::default())
+            .expect("parses");
+        eprintln!(
+            "{} - {}: {} lines, sync={:?}",
+            song.artist(),
+            song.name,
+            lyrics.lines.len(),
+            lyrics.sync
+        );
+        let with_syllables = lyrics.lines.iter().filter(|l| !l.syllables.is_empty()).count();
+        eprintln!("lines with per-character timing: {with_syllables}");
+        assert_eq!(lyrics.sync, lyr_parse::SyncKind::Syllable);
+        assert!(with_syllables > 5, "expected syllable timing, not line timing");
+    }
+}

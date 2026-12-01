@@ -304,12 +304,11 @@ impl Resolver {
         let detail = format!("{} - {}", song.artist(), song.name);
 
         // QRC first: it is the only source here with per-character timing, and
-        // QQ serves it only to a logged-in session.
-        if client.can_read_qrc() {
-            if let Some(text) = client.qrc(&song).map_err(ResolveError::Network)? {
-                if let Some(found) = self.finish(key, text, Source::QqQrc, detail.clone()) {
-                    return Ok(Some(found));
-                }
+        // it decrypts without an account now that the payload is read with QQ's
+        // own DES variant rather than the standard one.
+        if let Some(text) = client.qrc(&song).map_err(ResolveError::Network)? {
+            if let Some(found) = self.finish(key, text, Source::QqQrc, detail.clone()) {
+                return Ok(Some(found));
             }
         }
         if let Some(text) = client.lrc(&song.mid).map_err(ResolveError::Network)? {

@@ -8,6 +8,7 @@
 
 pub mod lrc;
 pub mod qrc;
+mod qdec;
 pub mod ttml;
 pub mod ruby;
 pub mod lyricify;

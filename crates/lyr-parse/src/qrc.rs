@@ -10,14 +10,11 @@
 //! `Decrypter/Qrc/Decrypter.cs`), which in turn follows the format QQ Music
 //! itself uses.
 
-use des::cipher::generic_array::GenericArray;
-use des::cipher::{BlockDecrypt, KeyInit};
-use des::TdesEde3;
+
 
 use crate::{Line, Lyrics, Meta, ParseError, ParseOptions, Result, Role, Syllable, SyncKind};
 
-/// The 24-byte 3DES key QQ Music ships in its web client.
-const KEY: &[u8; 24] = b"!@#)(*$%123ZXC!@!@#)(NHL";
+
 
 /// Whether `text` looks like the encrypted transport form rather than a lyric.
 ///
@@ -51,14 +48,15 @@ pub fn decrypt(text: &str) -> std::result::Result<String, String> {
         return Err("the ciphertext is not a whole number of blocks".to_string());
     }
 
-    // ECB over the whole buffer, which is what the reference does block by
-    // block; the padding is zlib's business, not DES's.
-    let cipher = TdesEde3::new(KEY.into());
+    // ECB over the whole buffer, block by block, with QQ's own DES variant.
+    // The standard implementation decrypts the same bytes to noise.
+    let cipher = crate::qdec::TripleQdes::new(crate::qdec::QQ_KEY, true);
     let mut plain = bytes.clone();
     for block in plain.chunks_mut(8) {
-        let mut buffer = GenericArray::clone_from_slice(block);
-        cipher.decrypt_block(&mut buffer);
-        block.copy_from_slice(&buffer);
+        let Ok(block) = <&mut [u8; 8]>::try_from(block) else {
+            return Err("the ciphertext is not a whole number of blocks".to_string());
+        };
+        cipher.crypt(block);
     }
 
     let mut reader = flate2::read::ZlibDecoder::new(&plain[..]);
@@ -82,8 +80,11 @@ pub fn parse_with(text: &str, options: ParseOptions) -> Result<Lyrics> {
         sync: SyncKind::Syllable,
     };
 
-    // A decrypted payload starts with a byte-order mark.
+    // A decrypted payload starts with a byte-order mark, and decrypting gives
+    // the XML wrapper rather than the lyric itself, so unwrap that first.
     let text = text.trim_start_matches('\u{feff}');
+    let unwrapped = extract_lyric_content(text);
+    let text = unwrapped.as_deref().unwrap_or(text);
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() {
@@ -225,6 +226,28 @@ fn parse_syllables(body: &str) -> Vec<Syllable> {
     out
 }
 
+
+/// The `LyricContent` attribute of a decrypted QRC document, if this is one.
+///
+/// QQ wraps the lyric in `<QrcInfos><LyricInfo><Lyric_1 LyricContent="…"/>`,
+/// so a caller that decrypts has to reach one level in before parsing.
+pub fn extract_lyric_content(text: &str) -> Option<String> {
+    let key = "LyricContent=\"";
+    let start = text.find(key)? + key.len();
+    let rest = &text[start..];
+    let end = rest.find('"')?;
+    Some(decode_entities(&rest[..end]))
+}
+
+fn decode_entities(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +312,13 @@ mod tests {
         assert_eq!(syllables[2].text, "b");
     }
     #[test]
+    fn a_decrypted_document_is_unwrapped_before_parsing() {
+        let doc = "<QrcInfos><LyricInfo><Lyric_1 LyricType=\"1\" LyricContent=\"[0,1000]a(0,400)b(400,600)\"/></LyricInfo></QrcInfos>";
+        let lyrics = parse_with(doc, ParseOptions::default()).expect("parses");
+        assert_eq!(lyrics.lines.len(), 1);
+        assert_eq!(lyrics.lines[0].syllables.len(), 2);
+    }
+    #[test]
     fn empty_documents_are_an_error() {
         assert!(parse_with("", ParseOptions::default()).is_err());
         assert!(parse_with("[ti:x]\n", ParseOptions::default()).is_err());
@@ -313,12 +343,11 @@ mod tests {
         let compressed = encoder.finish().expect("finishes");
         assert_eq!(compressed.len() % 8, 0, "zlib output here is block aligned");
 
-        let cipher = TdesEde3::new(KEY.into());
+        let cipher = crate::qdec::TripleQdes::new(crate::qdec::QQ_KEY, false);
         let mut encrypted = compressed.clone();
         for block in encrypted.chunks_mut(8) {
-            let mut buffer = GenericArray::clone_from_slice(block);
-            des::cipher::BlockEncrypt::encrypt_block(&cipher, &mut buffer);
-            block.copy_from_slice(&buffer);
+            let block: &mut [u8; 8] = block.try_into().unwrap();
+            cipher.crypt(block);
         }
         let hex: String = encrypted.iter().map(|b| format!("{b:02x}")).collect();
 
