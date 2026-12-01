@@ -8,6 +8,7 @@
 
 pub mod lrc;
 pub mod krc;
+pub mod yrc;
 pub mod qrc;
 mod qdec;
 pub mod ttml;
@@ -23,6 +24,7 @@ use std::fmt;
 pub enum Format {
     Lrc,
     Krc,
+    Yrc,
     Qrc,
     LyricifySyllable,
     LyricifyLines,
@@ -35,6 +37,7 @@ impl Format {
         match self {
             Format::Lrc => "lrc",
             Format::Krc => "krc",
+            Format::Yrc => "yrc",
             Format::Qrc => "qrc",
             Format::LyricifySyllable => "lyricify-syllable",
             Format::LyricifyLines => "lyricify-lines",
@@ -48,6 +51,7 @@ impl Format {
             self,
             Format::Lrc
                 | Format::Krc
+                | Format::Yrc
                 | Format::Qrc
                 | Format::Ttml
                 | Format::LyricifySyllable
@@ -113,6 +117,7 @@ pub fn detect(text: &str) -> Format {
     let mut range_lines = 0usize;
     let mut qrc_lines = 0usize;
     let mut krc_lines = 0usize;
+    let mut yrc_lines = 0usize;
 
     for line in text.lines().take(200) {
         let line = line.trim();
@@ -125,6 +130,12 @@ pub fn detect(text: &str) -> Format {
         if let Some(inner) = bracket_at_start(line) {
             // QRC prefixes each line with `[start,duration]`, which no other
             // format here uses.
+            // YRC prefixes each line with `[start,duration]` and writes
+            // `(start,duration,0)` word groups.
+            if line.contains("](") && inner.contains(',') {
+                yrc_lines += 1;
+                continue;
+            }
             // KRC prefixes each line with `[start,duration]` and then writes
             // `<offset,duration,0>` groups.
             if line.contains("<") && inner.contains(',') {
@@ -162,7 +173,9 @@ pub fn detect(text: &str) -> Format {
         }
     }
 
-    if krc_lines > 0 && krc_lines >= qrc_lines && krc_lines >= lrc_lines {
+    if yrc_lines > 0 && yrc_lines >= krc_lines && yrc_lines >= lrc_lines {
+        Format::Yrc
+    } else if krc_lines > 0 && krc_lines >= qrc_lines && krc_lines >= lrc_lines {
         Format::Krc
     } else if qrc_lines > 0 && qrc_lines >= lrc_lines {
         Format::Qrc
@@ -214,6 +227,7 @@ pub fn parse_with_options(text: &str, format: Format, options: ParseOptions) -> 
     let mut lyrics = match format {
         Format::Lrc => lrc::parse_with_options(text, None, options),
         Format::Krc => krc::parse_with(text, options),
+        Format::Yrc => yrc::parse_with(text, options),
         Format::Qrc => qrc::parse_with(text, options),
         Format::LyricifySyllable => lyricify::parse_syllable_with(text, options),
         Format::LyricifyLines => lyricify::parse_lines_with(text, options),
