@@ -41,6 +41,7 @@ struct Args {
     monitor: u32,
     accent: bool,
     feather: Option<f32>,
+    glow: Option<f32>,
     no_translations: bool,
 }
 
@@ -153,6 +154,9 @@ fn main() -> ExitCode {
     }
     if let Some(feather) = args.feather {
         theme.wipe_feather = feather.clamp(0.0, 4.0);
+    }
+    if let Some(glow) = args.glow {
+        theme.glow = glow.clamp(0.0, 1.0);
     }
 
     if args.window {
@@ -295,6 +299,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         no_translations: false,
         accent: false,
         feather: None,
+        glow: None,
     };
     let collected: Vec<String> = args.collect();
     let mut i = 0;
@@ -371,6 +376,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--shadow" => {
                 out.shadow = value()?;
+                i += 2;
+            }
+            "--glow" => {
+                out.glow = Some(value()?.parse::<f32>().map_err(|_| "--glow needs a number".to_string())?);
                 i += 2;
             }
             "--feather" => {
