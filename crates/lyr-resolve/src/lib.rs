@@ -23,6 +23,7 @@
 #![deny(unsafe_code)]
 
 pub mod cache;
+pub mod netease;
 pub mod http;
 pub mod local;
 pub mod lrclib;
@@ -71,6 +72,7 @@ pub enum Source {
     Cache,
     LrclibExact,
     LrclibSearch,
+    Netease,
 }
 
 impl Source {
@@ -80,6 +82,7 @@ impl Source {
             Source::Cache => "cache",
             Source::LrclibExact => "lrclib",
             Source::LrclibSearch => "lrclib search",
+            Source::Netease => "netease",
         }
     }
 }
@@ -219,7 +222,14 @@ impl Resolver {
                 best = self.search(&client, key, &retry)?;
             }
         }
-        Ok(best)
+        if let Some(found) = best {
+            return Ok(Some(found));
+        }
+
+        if let Some(found) = self.try_netease(key)? {
+            return Ok(Some(found));
+        }
+        Ok(None)
     }
 
     /// One fuzzy search, returning the first candidate above the threshold.
@@ -242,6 +252,23 @@ impl Resolver {
             }
         }
         Ok(None)
+    }
+
+    /// NetEase, through its open search and lyric endpoints.
+    fn try_netease(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
+        let Some(http) = &self.http else { return Ok(None) };
+        let client = netease::Client::new(http.as_ref());
+        let Some(song) = client
+            .best_match(&key.title, &key.artist, key.duration_ms, self.min_score)
+            .map_err(ResolveError::Network)?
+        else {
+            return Ok(None);
+        };
+        let Some(lyric) = client.lyric(song.id).map_err(ResolveError::Network)? else {
+            return Ok(None);
+        };
+        let detail = format!("{} - {}", song.artist(), song.name);
+        Ok(self.finish(key, lyric.combined(), Source::Netease, detail))
     }
 
     fn accept_track(&self, key: &TrackKey, track: &lrclib::Track, source: Source) -> Option<Resolved> {

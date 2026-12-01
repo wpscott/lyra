@@ -118,8 +118,10 @@ session at all, which is why the fixture exists.
   that draws, a halo so text survives a bright desktop.
 - A layered window with per-pixel alpha, click-through, always on top, placed
   on any monitor by index.
-- Lyric lookup: local files, cache, LRCLIB with duration-weighted matching. A
-  filename is scored as "Artist - Title" and as "Title - Artist".
+- Lyric lookup: local files, cache, LRCLIB, then NetEase, with
+  duration-weighted matching. A filename is scored as "Artist - Title" and as
+  "Title - Artist". NetEase brings a translation when the record has one, and
+  its search results carry a length, so the same duration rule applies.
 - Matching rejects a candidate whose duration is more than ten seconds off,
   compares multi-artist strings one artist at a time, and retries a bracketed
   title without its suffix.

@@ -15,6 +15,24 @@ pub struct Response {
 /// Anything that can fetch a URL.
 pub trait HttpGet: Send {
     fn get(&self, url: &str) -> Result<Response, String>;
+
+    /// POST an `application/x-www-form-urlencoded` body.
+    ///
+    /// The transport that only does GET returns an error rather than silently
+    /// degrading, so a provider that needs POST fails loudly.
+    fn post_form(&self, _url: &str, _body: &str) -> Result<Response, String> {
+        Err("this transport cannot POST".to_string())
+    }
+
+    /// GET with extra headers, which some providers check before answering.
+    fn get_with(&self, url: &str, _headers: &[(&str, &str)]) -> Result<Response, String> {
+        self.get(url)
+    }
+
+    /// POST with extra headers, which some providers check before answering.
+    fn post_form_with(&self, url: &str, body: &str, _headers: &[(&str, &str)]) -> Result<Response, String> {
+        self.post_form(url, body)
+    }
 }
 
 /// Percent-encode everything outside the unreserved set.
