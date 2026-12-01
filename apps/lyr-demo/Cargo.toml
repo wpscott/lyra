@@ -14,6 +14,7 @@ lyr-model = { path = "../../crates/lyr-model" }
 lyr-clock = { path = "../../crates/lyr-clock" }
 lyr-parse = { path = "../../crates/lyr-parse" }
 lyr-render = { path = "../../crates/lyr-render" }
+lyr-spectrum = { path = "../../crates/lyr-spectrum" }
 lyr-scene = { path = "../../crates/lyr-scene" }
 lyr-resolve = { path = "../../crates/lyr-resolve" }
 

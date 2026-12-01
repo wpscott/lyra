@@ -156,6 +156,7 @@ dependencies = [
  "lyr-resolve",
  "lyr-scene",
  "lyr-smtc",
+ "lyr-spectrum",
 ]
 
 [[package]]
@@ -180,6 +181,7 @@ dependencies = [
  "lyr-resolve",
  "lyr-scene",
  "lyr-smtc",
+ "lyr-spectrum",
 ]
 
 [[package]]

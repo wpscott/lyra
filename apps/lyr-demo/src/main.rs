@@ -42,6 +42,7 @@ struct Args {
     accent: bool,
     feather: Option<f32>,
     glow: Option<f32>,
+    spectrum: Option<String>,
     no_translations: bool,
 }
 
@@ -54,6 +55,16 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+
+    if let Some(path) = &args.spectrum {
+        return match write_spectrum(path, args.width, args.height) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::from(1)
+            }
+        };
+    }
 
     let auto = args.path.is_none();
     if auto && !(args.window && args.follow) {
@@ -300,6 +311,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         accent: false,
         feather: None,
         glow: None,
+        spectrum: None,
     };
     let collected: Vec<String> = args.collect();
     let mut i = 0;
@@ -376,6 +388,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--shadow" => {
                 out.shadow = value()?;
+                i += 2;
+            }
+            "--spectrum" => {
+                out.spectrum = Some(value()?);
                 i += 2;
             }
             "--glow" => {
@@ -649,4 +665,28 @@ fn run_window(
     _library_dir: Option<&str>,
 ) -> Result<(), String> {
     Err("window mode needs Windows".to_string())
+}
+
+/// Render the spectrum bars from a synthetic chord, so the drawing can be
+/// inspected without OBS. The analyser is the same one the plugin runs.
+fn write_spectrum(path: &str, width: u32, height: u32) -> Result<(), String> {
+    let mut analyzer = lyr_spectrum::Analyzer::new(48_000.0, 2048, 64);
+    let mut samples = Vec::with_capacity(8192);
+    for i in 0..8192 {
+        let t = i as f32 / 48_000.0;
+        let mut sample = 0.0;
+        for (hz, gain) in [(110.0, 0.9), (220.0, 0.7), (440.0, 0.5), (880.0, 0.35), (1760.0, 0.2), (3520.0, 0.12)] {
+            sample += (std::f32::consts::TAU * hz * t).sin() * gain;
+        }
+        samples.push(sample * 0.25);
+    }
+    analyzer.push(&samples, 1);
+    analyzer.tick();
+
+    let mut canvas = lyr_render::Canvas::new(width, height);
+    lyr_render::spectrum::draw_bars(&mut canvas, analyzer.bands(), &lyr_render::spectrum::Bars::default());
+    let rgba = canvas.to_rgba();
+    lyr_render::png::write_file(path, width, height, &rgba).map_err(|e| e.to_string())?;
+    println!("wrote {path} ({width}x{height}, {} bands)", analyzer.bands().len());
+    Ok(())
 }

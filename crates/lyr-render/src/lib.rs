@@ -27,6 +27,8 @@ use std::path::Path;
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
 use lyr_scene::{Color, Cmd, Layer, Rect, Scene, TextMetrics, Wipe};
 
+pub mod spectrum;
+
 /// A loaded font plus the face index inside a collection.
 pub struct FontSource {
     pub path: String,
