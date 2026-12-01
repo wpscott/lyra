@@ -140,11 +140,17 @@ enum Lookup {
 }
 
 impl Lookup {
-    fn notice(self) -> Option<&'static str> {
+    fn notice(self) -> Option<String> {
         match self {
-            Lookup::Idle => Some("waiting for a media session"),
-            Lookup::Looking => Some("looking up lyrics"),
-            Lookup::Missing => Some("no synced lyrics found"),
+            Lookup::Idle => Some(unsafe {
+                text_string(b"NoticeWaiting\0", b"waiting for a media session\0")
+            }),
+            Lookup::Looking => {
+                Some(unsafe { text_string(b"NoticeLooking\0", b"looking up lyrics\0") })
+            }
+            Lookup::Missing => Some(unsafe {
+                text_string(b"NoticeMissing\0", b"no synced lyrics found\0")
+            }),
             Lookup::Found => None,
         }
     }
@@ -208,7 +214,8 @@ impl Session {
             // The plugin keeps its own cache, so repairing a lyric in OBS leaves
             // the desktop overlay alone and vice versa. The path needs no
             // configuration: it sits beside the standalone cache.
-            if let Some(dir) = lyr_resolve::cache::obs_dir() {
+
+        if let Some(dir) = lyr_resolve::cache::obs_dir() {
                 let message = format!("lyrics cached under {}", dir.display());
                 if let Ok(text) = std::ffi::CString::new(message) {
                     unsafe {
@@ -329,7 +336,7 @@ impl Session {
         self.clock.set_user_offset_ms(offset_ms);
     }
 
-    fn notice(&self) -> Option<&'static str> {
+    fn notice(&self) -> Option<String> {
         if self.lyrics.is_some() {
             None
         } else {
@@ -486,12 +493,13 @@ impl Inner {
         let now = self.session.position_ms();
         let Some(renderer) = &mut self.renderer else { return };
 
+        let notice = self.session.notice();
         let scene = {
             let empty = Lyrics::new();
             let document = self.session.lyrics.as_deref().unwrap_or(&empty);
             let metrics = renderer.metrics();
             let builder = Builder::new(document, &self.theme, &metrics, self.width, self.height)
-                .with_notice(self.session.notice());
+                .with_notice(notice.as_deref());
             builder.build(now, &mut self.session.cursor)
         };
         renderer.render(&scene);
@@ -635,7 +643,7 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
     let _ = obs_properties_add_int(
         props,
         KEY_WIDTH.as_ptr() as *const c_char,
-        DESC_WIDTH.as_ptr() as *const c_char,
+        text(b"Width\0", DESC_WIDTH),
         320,
         3840,
         1,
@@ -643,7 +651,7 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
     let _ = obs_properties_add_int(
         props,
         KEY_HEIGHT.as_ptr() as *const c_char,
-        DESC_HEIGHT.as_ptr() as *const c_char,
+        text(b"Height\0", DESC_HEIGHT),
         80,
         1080,
         1,
@@ -651,7 +659,7 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
     let _ = obs_properties_add_int(
         props,
         KEY_OFFSET.as_ptr() as *const c_char,
-        DESC_OFFSET.as_ptr() as *const c_char,
+        text(b"Offset\0", DESC_OFFSET),
         -5000,
         5000,
         10,
@@ -661,47 +669,47 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
     let _ = obs_properties_add_font(
         props,
         KEY_FONT_SPEC.as_ptr() as *const c_char,
-        DESC_FONT_SPEC.as_ptr() as *const c_char,
+        text(b"Font\0", DESC_FONT_SPEC),
     );
-    let _ = obs_properties_add_color(props, KEY_SUNG.as_ptr() as *const c_char, DESC_SUNG.as_ptr() as *const c_char);
-    let _ = obs_properties_add_color(props, KEY_UNSUNG.as_ptr() as *const c_char, DESC_UNSUNG.as_ptr() as *const c_char);
-    let _ = obs_properties_add_color(props, KEY_IDLE.as_ptr() as *const c_char, DESC_IDLE.as_ptr() as *const c_char);
+    let _ = obs_properties_add_color(props, KEY_SUNG.as_ptr() as *const c_char, text(b"SungColour\0", DESC_SUNG));
+    let _ = obs_properties_add_color(props, KEY_UNSUNG.as_ptr() as *const c_char, text(b"UnsungColour\0", DESC_UNSUNG));
+    let _ = obs_properties_add_color(props, KEY_IDLE.as_ptr() as *const c_char, text(b"IdleColour\0", DESC_IDLE));
     let _ = obs_properties_add_text(
         props,
         KEY_LIBRARY.as_ptr() as *const c_char,
-        DESC_LIBRARY.as_ptr() as *const c_char,
+        text(b"LocalFolder\0", DESC_LIBRARY),
         OBS_TEXT_DEFAULT,
     );
     let _ = obs_properties_add_text(
         props,
         KEY_ART.as_ptr() as *const c_char,
-        DESC_ART.as_ptr() as *const c_char,
+        text(b"ArtworkFile\0", DESC_ART),
         OBS_TEXT_DEFAULT,
     );
-    let _ = obs_properties_add_bool(props, KEY_ACCENT.as_ptr() as *const c_char, DESC_ACCENT.as_ptr() as *const c_char);
+    let _ = obs_properties_add_bool(props, KEY_ACCENT.as_ptr() as *const c_char, text(b"AccentColour\0", DESC_ACCENT));
     let _ = obs_properties_add_bool(
         props,
         KEY_TRANSPARENT.as_ptr() as *const c_char,
-        DESC_TRANSPARENT.as_ptr() as *const c_char,
+        text(b"TransparentBackground\0", DESC_TRANSPARENT),
     );
     let _ = obs_properties_add_color(
         props,
         KEY_BACKGROUND.as_ptr() as *const c_char,
-        DESC_BACKGROUND.as_ptr() as *const c_char,
+        text(b"BackgroundColour\0", DESC_BACKGROUND),
     );
     // Repair buttons: a wrong match has to be removable from the dialog the
     // user already has open, not from a command line while OBS keeps running.
     let _ = obs_properties_add_button2(
         props,
         KEY_FORGET.as_ptr() as *const c_char,
-        DESC_FORGET.as_ptr() as *const c_char,
+        text(b"ForgetCurrent\0", DESC_FORGET),
         forget_current,
         data,
     );
     let _ = obs_properties_add_button2(
         props,
         KEY_ALLOW.as_ptr() as *const c_char,
-        DESC_ALLOW.as_ptr() as *const c_char,
+        text(b"AllowCurrent\0", DESC_ALLOW),
         allow_current,
         data,
     );
@@ -830,6 +838,24 @@ fn color_from_bgr(value: i64) -> lyr_scene::Color {
     )
 }
 
+/// A label from the module's locale files, falling back to the English text.
+///
+/// OBS returns the key unchanged when the active language has no entry, which is
+/// how a missing translation is noticed here rather than shown to the user.
+pub(crate) unsafe fn text(key: &[u8], fallback: &'static [u8]) -> *const c_char {
+    match crate::locale::lookup(key) {
+        Some(text) => text.as_ptr(),
+        None => fallback.as_ptr() as *const c_char,
+    }
+}
+unsafe fn text_string(key: &[u8], fallback: &'static [u8]) -> String {
+    let pointer = text(key, fallback);
+    if pointer.is_null() {
+        return String::new();
+    }
+    std::ffi::CStr::from_ptr(pointer).to_string_lossy().into_owned()
+}
+
 unsafe fn read_string(settings: *mut c_void, key: &[u8]) -> String {
     if settings.is_null() {
         return String::new();
@@ -924,11 +950,28 @@ pub extern "C" fn obs_module_load() -> bool {
         crate::spectrum::register();
         crate::spectrum::register_audio();
         eprintln!("lyr-obs: lyric overlay and spectrum sources registered");
+        // One line at load: which language answered, and an example, so a bug
+        // report carries it and a missing translation is obvious.
+        let sample = std::ffi::CStr::from_ptr(text(b"Width\0", b"Width\0"))
+            .to_string_lossy()
+            .into_owned();
+        let missing = std::ffi::CStr::from_ptr(text(
+            b"NoticeMissing\0",
+            b"no synced lyrics found\0",
+        ))
+        .to_string_lossy()
+        .into_owned();
+        log_info(&format!(
+            "i18n: language={} Width={sample:?} NoticeMissing={missing:?}",
+            crate::locale::language()
+        ));
+
         if let Some(dir) = lyr_resolve::cache::obs_dir() {
             // Said once at load so the path is discoverable without a playing
             // track; the resolver worker uses the same directory.
             log_info(&format!("lyrics cached under {}", dir.display()));
         }
+
         if std::env::var_os("LYR_OBS_PROPS_SELFTEST").is_some() {
             // Builds the dialog without a user, so the property code and the
             // button registration are exercised by a normal load.

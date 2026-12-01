@@ -266,6 +266,7 @@ dependencies = [
  "lyr-scene",
  "lyr-smtc",
  "lyr-spectrum",
+ "windows",
 ]
 
 [[package]]

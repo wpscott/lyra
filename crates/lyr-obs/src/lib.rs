@@ -10,6 +10,9 @@
 #![allow(unsafe_code)]
 
 #[cfg(has_obs)]
+mod locale;
+
+#[cfg(has_obs)]
 mod obs;
 
 #[cfg(has_obs)]

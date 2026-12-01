@@ -342,6 +342,19 @@ Its cache lives at `%LOCALAPPDATA%\lyric-overlay\obs\lyrics`, apart from the
 standalone overlay's as the two are separate programs; the path needs no
 configuration and is written to the OBS log at load. `lyr-cache --obs` reaches it.
 
+Labels and the on-frame notices are translated. The language follows Windows;
+`LYR_OBS_LANG` overrides it, and an unsupported tag falls back to English. The
+catalogue ships as `data/locale/<tag>.ini` beside the module:
+
+```ini
+Width="宽度"
+NoticeMissing="没有找到带时间轴的歌词"
+```
+
+The plugin reads those files itself rather than calling libobs's
+`obs_module_get_locale_text`, which crashed OBS 33.0.3 here — the log stopped at
+the call and the next launch reported an unclean shutdown.
+
 The source properties carry the same repair buttons as the cache tool: *Forget
 the current lyric* refuses the document being shown and resolves the track again,
 and *Trust this track again* clears those refusals.
