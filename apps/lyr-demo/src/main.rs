@@ -21,6 +21,11 @@ struct Args {
     width: u32,
     height: u32,
     font: Option<String>,
+    font_family: Option<String>,
+    font_px: Option<f32>,
+    sung: Option<String>,
+    unsung: Option<String>,
+    idle: Option<String>,
     window: bool,
     seconds: Option<u64>,
     follow: bool,
@@ -69,12 +74,19 @@ fn main() -> ExitCode {
         None => lyr_parse::Lyrics::new(),
     };
 
-    let source = match args.font {
-        Some(path) => FontSource::new(path),
-        None => match FontSource::system() {
+    let source = match (&args.font, &args.font_family) {
+        (Some(path), _) => FontSource::new(path),
+        (None, Some(family)) => match FontSource::named(family) {
             Some(source) => source,
             None => {
-                eprintln!("error: no system font found, pass --font");
+                eprintln!("error: no font family {family:?} on this machine");
+                return ExitCode::from(1);
+            }
+        },
+        (None, None) => match FontSource::system() {
+            Some(source) => source,
+            None => {
+                eprintln!("error: no system font found, pass --font or --font-family");
                 return ExitCode::from(1);
             }
         },
@@ -112,6 +124,26 @@ fn main() -> ExitCode {
             ..Theme::default()
         }
     };
+
+    let mut theme = theme;
+    if let Some(px) = args.font_px {
+        theme.font_px = px.clamp(8.0, 400.0);
+    }
+    for (value, target) in [
+        (&args.sung, &mut theme.sung),
+        (&args.unsung, &mut theme.unsung),
+        (&args.idle, &mut theme.idle),
+    ] {
+        if let Some(text) = value {
+            match parse_hex_color(text) {
+                Some(color) => *target = color,
+                None => {
+                    eprintln!("error: {text:?} is not a 0xRRGGBB or #RRGGBB colour");
+                    return ExitCode::from(1);
+                }
+            }
+        }
+    }
 
     if args.window {
         return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref(), args.art.as_deref()) {
@@ -186,6 +218,20 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `0xRRGGBB` or `#RRGGBB`.
+fn parse_hex_color(text: &str) -> Option<Color> {
+    let hex = text.trim().trim_start_matches("0x").trim_start_matches('#');
+    if hex.len() != 6 {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    Some(Color::rgb(
+        ((value >> 16) & 0xFF) as f32 / 255.0,
+        ((value >> 8) & 0xFF) as f32 / 255.0,
+        (value & 0xFF) as f32 / 255.0,
+    ))
+}
+
 fn parse_args() -> Result<Option<Args>, String> {
     let mut args = std::env::args().skip(1).peekable();
     // The lyric file is optional: `--window --follow` resolves lyrics per track.
@@ -212,6 +258,11 @@ fn parse_args() -> Result<Option<Args>, String> {
         width: 1280,
         height: 720,
         font: None,
+        font_family: None,
+        font_px: None,
+        sung: None,
+        unsung: None,
+        idle: None,
         window: false,
         seconds: None,
         follow: false,
@@ -242,6 +293,26 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--height" => {
                 out.height = value()?.parse().map_err(|_| "bad --height value".to_string())?;
+                i += 2;
+            }
+            "--font-family" => {
+                out.font_family = Some(value()?);
+                i += 2;
+            }
+            "--font-size" => {
+                out.font_px = Some(value()?.parse::<f32>().map_err(|_| "--font-size needs a number".to_string())?);
+                i += 2;
+            }
+            "--sung" => {
+                out.sung = Some(value()?);
+                i += 2;
+            }
+            "--unsung" => {
+                out.unsung = Some(value()?);
+                i += 2;
+            }
+            "--idle" => {
+                out.idle = Some(value()?);
                 i += 2;
             }
             "--font" => {

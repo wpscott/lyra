@@ -72,6 +72,21 @@ pub struct LyrOptions {
     pub cache_dir: *const c_char,
     /// Optional local lyric library, `NULL` to skip local lookup.
     pub library_dir: *const c_char,
+
+    // ---- appended after 0.1.0 -------------------------------------------
+    // A host built against an older header stops before these; they are read
+    // only when `struct_size` covers them.
+
+    /// Optional font family, UTF-8, `NULL` for the default.
+    pub font_family: *const c_char,
+    /// Font size in pixels; `0` derives it from the height.
+    pub font_px: f32,
+    /// Sung colour as `0xRRGGBB`; `0` keeps the default.
+    pub sung: u32,
+    /// Unsung colour as `0xRRGGBB`; `0` keeps the default.
+    pub unsung: u32,
+    /// Colour of the inactive lines as `0xRRGGBB`; `0` keeps the default.
+    pub idle: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +100,11 @@ struct Options {
     font_path: Option<String>,
     cache_dir: Option<String>,
     library_dir: Option<String>,
+    font_family: Option<String>,
+    font_px: f32,
+    sung: Option<u32>,
+    unsung: Option<u32>,
+    idle: Option<u32>,
 }
 
 impl Default for Options {
@@ -99,6 +119,11 @@ impl Default for Options {
             font_path: None,
             cache_dir: None,
             library_dir: None,
+            font_family: None,
+            font_px: 0.0,
+            sung: None,
+            unsung: None,
+            idle: None,
         }
     }
 }
@@ -326,15 +351,71 @@ pub extern "C" fn lyr_last_error() -> *const c_char {
 // Implementation
 // ---------------------------------------------------------------------------
 
+/// Byte offsets of the appended option fields.
+///
+/// The struct is read field by field so a host built against an older header
+/// keeps working: anything past `struct_size` is left at its default.
+#[derive(Debug, Clone, Copy)]
+struct AppendedOffsets {
+    font_family: usize,
+    font_px: usize,
+    sung: usize,
+    unsung: usize,
+    idle: usize,
+    /// Size of the fields every host must provide.
+    required: usize,
+}
+
+fn appended_offsets() -> AppendedOffsets {
+    let probe = LyrOptions {
+        struct_size: 0,
+        width: 0,
+        height: 0,
+        top_fraction: 0.0,
+        flags: 0,
+        font_path: std::ptr::null(),
+        cache_dir: std::ptr::null(),
+        library_dir: std::ptr::null(),
+        font_family: std::ptr::null(),
+        font_px: 0.0,
+        sung: 0,
+        unsung: 0,
+        idle: 0,
+    };
+    let base = &probe as *const LyrOptions as usize;
+    let offset = |field: usize| field - base;
+    let font_family = offset(&probe.font_family as *const _ as usize);
+    AppendedOffsets {
+        font_family,
+        font_px: offset(&probe.font_px as *const _ as usize),
+        sung: offset(&probe.sung as *const _ as usize),
+        unsung: offset(&probe.unsung as *const _ as usize),
+        idle: offset(&probe.idle as *const _ as usize),
+        required: font_family,
+    }
+}
+
+/// Copy an appended field out of the caller's struct when it is there.
+unsafe fn read_appended<T: Copy>(options: *const LyrOptions, offset: usize, size: u32, fallback: T) -> T {
+    if (size as usize) < offset + std::mem::size_of::<T>() {
+        return fallback;
+    }
+    std::ptr::read_unaligned((options as *const u8).add(offset) as *const T)
+}
+
 unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
     if options.is_null() {
         set_last_error("options is null");
         return std::ptr::null_mut();
     }
     let raw = &*options;
-    let expected = std::mem::size_of::<LyrOptions>() as u32;
-    if raw.struct_size < expected {
-        set_last_error(&format!("struct_size {} is smaller than {expected}", raw.struct_size));
+    let offsets = appended_offsets();
+    let size = raw.struct_size;
+    if (size as usize) < offsets.required {
+        set_last_error(&format!(
+            "struct_size {size} is smaller than the {} bytes this build needs",
+            offsets.required
+        ));
         return std::ptr::null_mut();
     }
 
@@ -348,10 +429,32 @@ unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
         font_path: read_string(raw.font_path),
         cache_dir: read_string(raw.cache_dir),
         library_dir: read_string(raw.library_dir),
+        font_family: read_string(read_appended(options, offsets.font_family, size, std::ptr::null())),
+        font_px: read_appended(options, offsets.font_px, size, 0.0f32),
+        sung: read_color(read_appended(options, offsets.sung, size, 0u32)),
+        unsung: read_color(read_appended(options, offsets.unsung, size, 0u32)),
+        idle: read_color(read_appended(options, offsets.idle, size, 0u32)),
     };
 
     let engine = Box::new(LyrEngine { shared: Arc::new(Shared::new(opts)), thread: Mutex::new(None) });
     Box::into_raw(engine)
+}
+
+/// `0xRRGGBB`, with zero meaning "keep the default".
+fn color_from_rgb(value: u32) -> lyr_scene::Color {
+    lyr_scene::Color::rgb(
+        ((value >> 16) & 0xFF) as f32 / 255.0,
+        ((value >> 8) & 0xFF) as f32 / 255.0,
+        (value & 0xFF) as f32 / 255.0,
+    )
+}
+
+fn read_color(value: u32) -> Option<u32> {
+    if value == 0 {
+        None
+    } else {
+        Some(value & 0x00FF_FFFF)
+    }
 }
 
 unsafe fn read_string(ptr: *const c_char) -> Option<String> {
@@ -484,10 +587,18 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
     };
 
     let mut view = if opts.window {
-        let source = match &opts.font_path {
-            Some(path) => FontSource::new(path.clone()),
-            None => FontSource::system().ok_or("no system font found")?,
-        };
+        let source = match (&opts.font_path, &opts.font_family) {
+            (Some(path), _) => Some(FontSource::new(path.clone())),
+            (None, Some(family)) => FontSource::named(family),
+            (None, None) => FontSource::system(),
+        }
+        .ok_or_else(|| {
+            match (&opts.font_path, &opts.font_family) {
+                (Some(path), _) => format!("cannot open font {path}"),
+                (_, Some(family)) => format!("no font family {family:?} on this machine"),
+                _ => "no system font found".to_string(),
+            }
+        })?;
         let renderer = Renderer::new(opts.width, opts.height, &source)?;
         let overlay = lyr_render::window::Overlay::new(opts.width, opts.height, opts.top_fraction)?;
         Some((renderer, overlay))
@@ -495,11 +606,24 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
         None
     };
 
-    let theme = Theme {
+    let mut theme = Theme {
         font_px: (opts.height as f32 * 0.11).clamp(20.0, 120.0),
         backdrop: None,
         ..Theme::default()
     };
+
+    if opts.font_px > 0.0 {
+        theme.font_px = opts.font_px.clamp(8.0, 400.0);
+    }
+    if let Some(rgb) = opts.sung {
+        theme.sung = color_from_rgb(rgb);
+    }
+    if let Some(rgb) = opts.unsung {
+        theme.unsung = color_from_rgb(rgb);
+    }
+    if let Some(rgb) = opts.idle {
+        theme.idle = color_from_rgb(rgb).with_alpha(theme.idle.a);
+    }
 
     shared.emit(
         LYR_EVENT_READY,
@@ -682,6 +806,11 @@ mod tests {
             font_path: std::ptr::null(),
             cache_dir: std::ptr::null(),
             library_dir: std::ptr::null(),
+            font_family: std::ptr::null(),
+            font_px: 0.0,
+            sung: 0,
+            unsung: 0,
+            idle: 0,
         }
     }
 
@@ -801,5 +930,38 @@ mod tests {
         let seen = counter.load(Ordering::SeqCst);
         assert!(seen >= 2, "expected READY and STOPPED, saw {seen}");
         unsafe { lyr_destroy(engine) };
+    }
+
+    #[test]
+    fn appended_fields_are_optional() {
+        let offsets = appended_offsets();
+        assert_eq!(offsets.required, offsets.font_family);
+        assert!(std::mem::size_of::<LyrOptions>() > offsets.required);
+
+        let sample = options();
+        let base = &sample as *const LyrOptions;
+        // A caller that stops at the original fields gets the defaults.
+        let size = offsets.required as u32;
+        let px = unsafe { read_appended(base, offsets.font_px, size, 0.0f32) };
+        assert_eq!(px, 0.0);
+        let sung = unsafe { read_appended(base, offsets.sung, size, 0u32) };
+        assert_eq!(sung, 0);
+
+        // A caller that fills the whole struct gets its values through.
+        let full = std::mem::size_of::<LyrOptions>() as u32;
+        let mut sample = options();
+        sample.font_px = 42.0;
+        sample.sung = 0x00FF00;
+        let base = &sample as *const LyrOptions;
+        let px = unsafe { read_appended(base, offsets.font_px, full, 0.0f32) };
+        assert_eq!(px, 42.0);
+        let sung = unsafe { read_appended(base, offsets.sung, full, 0u32) };
+        assert_eq!(read_color(sung), Some(0x00FF00));
+    }
+
+    #[test]
+    fn zero_colour_means_default() {
+        assert_eq!(read_color(0), None);
+        assert_eq!(read_color(0x123456), Some(0x123456));
     }
 }

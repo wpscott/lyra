@@ -13,6 +13,7 @@
 #![deny(unsafe_code)]
 
 pub mod artwork;
+pub mod fonts;
 
 #[cfg(windows)]
 pub mod window;
@@ -35,6 +36,11 @@ pub struct FontSource {
 impl FontSource {
     pub fn new(path: impl Into<String>) -> Self {
         Self { path: path.into(), index: 0 }
+    }
+
+    /// Load a family by name, e.g. `Segoe UI` or `Microsoft YaHei`.
+    pub fn named(family: &str) -> Option<Self> {
+        fonts::resolve(family).map(|path| Self { path: path.to_string_lossy().into_owned(), index: 0 })
     }
 
     /// First font from a candidate list that exists on this machine.

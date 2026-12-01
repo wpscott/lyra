@@ -44,6 +44,12 @@ const DESC_UNSUNG: &[u8] = b"Unsung colour\0";
 /// OBS stores colours as 0xBBGGRR.
 const DEFAULT_SUNG: i64 = 0x3D_D6_FF;
 const DEFAULT_UNSUNG: i64 = 0xF5_ED_EB;
+const KEY_FAMILY: &[u8] = b"family\0";
+const KEY_IDLE: &[u8] = b"idle\0";
+const DESC_FAMILY: &[u8] = b"Font family (empty uses the system font)\0";
+const DESC_IDLE: &[u8] = b"Colour of the lines that are not active\0";
+/// Idle text is drawn at 55% alpha, so the property carries the hue only.
+const DEFAULT_IDLE: i64 = 0xD1_BF_B8;
 
 /// A static holding raw pointers needs an explicit `Sync` promise.
 struct SyncInfo(ObsSourceInfo);
@@ -79,6 +85,7 @@ struct Source {
     texture: *mut c_void,
     texture_size: (u32, u32),
     art_path: String,
+    family: String,
     session: Session,
 }
 
@@ -272,6 +279,7 @@ impl Source {
             texture: std::ptr::null_mut(),
             texture_size: (0, 0),
             art_path: String::new(),
+            family: String::new(),
             session: Session::new(),
         }
     }
@@ -291,6 +299,38 @@ impl Source {
         };
         self.theme.sung = color_from_bgr(read_int_raw(settings, KEY_SUNG, DEFAULT_SUNG));
         self.theme.unsung = color_from_bgr(read_int_raw(settings, KEY_UNSUNG, DEFAULT_UNSUNG));
+        self.theme.idle = color_from_bgr(read_int_raw(settings, KEY_IDLE, DEFAULT_IDLE))
+            .with_alpha(self.theme.idle.a);
+        self.apply_family(&read_string(settings, KEY_FAMILY));
+    }
+
+    /// Rebuild the renderer when the family changes, and keep the artwork.
+    fn apply_family(&mut self, family: &str) {
+        if self.family == family {
+            return;
+        }
+        self.family = family.to_string();
+        let source = if family.is_empty() {
+            FontSource::system()
+        } else {
+            FontSource::named(family)
+        };
+        let Some(source) = source else {
+            eprintln!("lyr-obs: no font family {family:?}");
+            return;
+        };
+        let Ok(renderer) = Renderer::new(self.width, self.height, &source) else {
+            eprintln!("lyr-obs: cannot load font {:?}", source.path);
+            return;
+        };
+        self.renderer = Some(renderer);
+
+        // The new renderer knows nothing about the old artwork.
+        let art = self.art_path.clone();
+        if !art.is_empty() {
+            self.art_path.clear();
+            self.apply_art(&art);
+        }
     }
 
     /// Apply a fixed artwork file. Loading is skipped when the path is unchanged.
@@ -437,6 +477,8 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_int(settings, KEY_FONT.as_ptr() as *const c_char, 0);
     obs_data_set_default_int(settings, KEY_SUNG.as_ptr() as *const c_char, DEFAULT_SUNG);
     obs_data_set_default_int(settings, KEY_UNSUNG.as_ptr() as *const c_char, DEFAULT_UNSUNG);
+    obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
+    obs_data_set_default_string(settings, KEY_FAMILY.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
 }
 
 unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
@@ -475,6 +517,13 @@ unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
     );
     let _ = obs_properties_add_color(props, KEY_SUNG.as_ptr() as *const c_char, DESC_SUNG.as_ptr() as *const c_char);
     let _ = obs_properties_add_color(props, KEY_UNSUNG.as_ptr() as *const c_char, DESC_UNSUNG.as_ptr() as *const c_char);
+    let _ = obs_properties_add_color(props, KEY_IDLE.as_ptr() as *const c_char, DESC_IDLE.as_ptr() as *const c_char);
+    let _ = obs_properties_add_text(
+        props,
+        KEY_FAMILY.as_ptr() as *const c_char,
+        DESC_FAMILY.as_ptr() as *const c_char,
+        OBS_TEXT_DEFAULT,
+    );
     let _ = obs_properties_add_text(
         props,
         KEY_ART.as_ptr() as *const c_char,
