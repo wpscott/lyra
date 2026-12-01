@@ -18,17 +18,38 @@ with `PROCESS_VM_READ` and only read.
 | Position | `double` seconds at `kgplayer.dll + offset` | `double` behind a schedule pointer |
 | Duration | `int32` at the end of a pointer chain in `kugou.dll` | `double` at `AudioPlayer + 0xa8` |
 | Transport | DirectShow filter state | status `int32` at `AudioPlayer + 0x60` |
-| How the address is found | fixed offset per verified build | signature scan of `cloudmusic.dll` |
+| How the address is found | signature in `kgplayer.dll`, offset as fallback | signature scan of `cloudmusic.dll` |
 | Build identity | PE fingerprint of both modules | PE fingerprint, loaded vs on disk |
 
 ### KuGou
 
-The offsets are stable within a build and change between builds, so they live in
-a table keyed by the PE fingerprint — linker timestamp and image size — of
-`kgplayer.dll` and `kugou.dll`. This port carries the profile AF Media Bar calls
-`Latest28014`, which matches the build installed here: `kgplayer.dll 1.2.0.523`
-and `kugou.dll 20.1.61.28014`. An unrecognised build gets an error, never a
-guess.
+The position is found by a signature, not an offset. Disassembling
+`kgplayer.dll` shows four references to the position global, two reads and two
+writes; the reads are preceded by the same three instructions, which make a
+stable pattern:
+
+```
+0f 28 ca            movaps %xmm2, %xmm1
+f2 0f 5c 0d ?? ?? ?? ??   subsd  [position], %xmm1
+66 0f 2f 0d ?? ?? ?? ??.  comisd [threshold], %xmm1
+```
+
+The pattern matches twice in the module — once per update path — and both
+matches resolve to the same address, which is the rule the reader enforces: a
+pattern that starts pointing at two different globals has matched code that
+changed, and is refused rather than guessed between.
+
+The signature is preferred and the recorded offset survives only as a fallback
+for a build whose code has moved but whose data has not. The duration is still an
+offset and pointer chain, so a new build loses the length before it loses the
+position — and a missing duration is fine, since the lyric only needs the
+playhead.
+
+The build is still identified first, by the PE fingerprint — linker timestamp and
+image size — of `kgplayer.dll` and `kugou.dll`. This port carries the profile AF
+Media Bar calls `Latest28014`, which matches the build installed here:
+`kgplayer.dll 1.2.0.523` and `kugou.dll 20.1.61.28014`. An unrecognised build
+gets an error, never a guess.
 
 The transport state comes from the filter graph the player hosts: two pointer
 hops to the filter object, whose vtable has to fall inside `quartz.dll`'s module
