@@ -1,485 +1,337 @@
-/*********************************************************************
-* 警告 WARNING:    本 DES 实现和原 DES 实现不同！
-*               仅可用作 QQ Music 的有关加解密操作！
-* 本代码原始来自：https://github.com/B-Con/crypto-algorithms/blob/master/des.c
-* 根据QQ情况改后：https://github.com/SuJiKiNen/LyricDecoder/blob/master/LyricDecoder/LyricDecoder/QQMusicDES/des.c
-* 本改版也进过一定修改以适配 Rust WASM 构建编译
-*********************************************************************/
+//! QQ Music's DES, which is not standard DES.
+//!
+//! A port of `DESHelper.cs` from
+//! [WXRIW/QQMusicDecoder](https://github.com/WXRIW/QQMusicDecoder) (MIT,
+//! Copyright (c) 2023 WXRIW), which adapts Brad Conte's public-domain `des.c`
+//! to QQ's own S-boxes and bit order. It is deliberately not the FIPS algorithm:
+//! standard DES decrypts these payloads to noise.
+//!
+//! The permutations are written as tables and loops rather than expanded
+//! expressions, because the pattern in the original is regular: the initial
+//! permutation walks the odd and even input bits in steps of eight.
 
-/*********************************************************************
-* WARNING:    This implementation of DES is WRONG!
-*             Never use this in real cryptography!
-*********************************************************************/
-
-/*********************************************************************
-* Filename:   des.rs
-* Author:     Brad Conte (brad AT radconte.com)
-*             Modified by wangqr
-*             Rust port
-* Copyright:
-* Disclaimer: This code is presented "as is" without any guarantees.
-* Details:    Implementation of the DES encryption algorithm used by
-              QQ Music.
-*********************************************************************/
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum DesMode {
-    Encrypt = 0,
-    Decrypt = 1,
-}
-
-// Macros converted to functions for better Rust practices
-#[inline]
-fn bitnum(a: &[u8], b: usize, c: usize) -> u32 {
-    let byte_idx = (b / 32 * 4) + 3 - (b % 32 / 8);
-    let bit_in_byte = 7 - (b % 8);
-    let bit = (a[byte_idx] >> bit_in_byte) & 0x01;
-    (bit as u32) << c
-}
-
-#[inline]
-fn bitnumintr(a: u32, b: usize, c: usize) -> u32 {
-    ((a >> (31 - b)) & 0x00000001) << c
-}
-
-#[inline]
-fn bitnumintl(a: u32, b: usize, c: usize) -> u32 {
-    ((a << b) & 0x80000000) >> c
-}
-
-#[inline]
-fn sboxbit(a: u8) -> usize {
-    ((a & 0x20) | ((a & 0x1f) >> 1) | ((a & 0x01) << 4)) as usize
-}
-
-// S-Box constants - QQ Music modified version
-static SBOX1: [u8; 64] = [
+const SBOX1: [u8; 64] = [
     14, 4, 13, 1, 2, 15, 11, 8, 3, 10, 6, 12, 5, 9, 0, 7, 0, 15, 7, 4, 14, 2, 13, 1, 10, 6, 12, 11,
     9, 5, 3, 8, 4, 1, 14, 8, 13, 6, 2, 11, 15, 12, 9, 7, 3, 10, 5, 0, 15, 12, 8, 2, 4, 9, 1, 7, 5,
     11, 3, 14, 10, 0, 6, 13,
 ];
 
-static SBOX2: [u8; 64] = [
-    15, 1, 8, 14, 6, 11, 3, 4, 9, 7, 2, 13, 12, 0, 5, 10, 3, 13, 4, 7, 15, 2, 8, 15, 12, 0, 1, 10,
-    6, 9, 11, 5, 0, 14, 7, 11, 10, 4, 13, 1, 5, 8, 12, 6, 9, 3, 2, 15, 13, 8, 10, 1, 3, 15, 4, 2,
-    11, 6, 7, 12, 0, 5, 14, 9,
+const SBOX2: [u8; 64] = [
+    15, 1, 8, 14, 6, 11, 3, 4, 9, 7, 2, 13, 12, 0, 5, 10, 3, 13, 4, 7, 15, 2, 8, 15, 12, 0, 1, 10, 6,
+    9, 11, 5, 0, 14, 7, 11, 10, 4, 13, 1, 5, 8, 12, 6, 9, 3, 2, 15, 13, 8, 10, 1, 3, 15, 4, 2, 11,
+    6, 7, 12, 0, 5, 14, 9,
 ];
 
-static SBOX3: [u8; 64] = [
-    10, 0, 9, 14, 6, 3, 15, 5, 1, 13, 12, 7, 11, 4, 2, 8, 13, 7, 0, 9, 3, 4, 6, 10, 2, 8, 5, 14,
-    12, 11, 15, 1, 13, 6, 4, 9, 8, 15, 3, 0, 11, 1, 2, 12, 5, 10, 14, 7, 1, 10, 13, 0, 6, 9, 8, 7,
-    4, 15, 14, 3, 11, 5, 2, 12,
+const SBOX3: [u8; 64] = [
+    10, 0, 9, 14, 6, 3, 15, 5, 1, 13, 12, 7, 11, 4, 2, 8, 13, 7, 0, 9, 3, 4, 6, 10, 2, 8, 5, 14, 12,
+    11, 15, 1, 13, 6, 4, 9, 8, 15, 3, 0, 11, 1, 2, 12, 5, 10, 14, 7, 1, 10, 13, 0, 6, 9, 8, 7, 4,
+    15, 14, 3, 11, 5, 2, 12,
 ];
 
-static SBOX4: [u8; 64] = [
-    7, 13, 14, 3, 0, 6, 9, 10, 1, 2, 8, 5, 11, 12, 4, 15, 13, 8, 11, 5, 6, 15, 0, 3, 4, 7, 2, 12,
-    1, 10, 14, 9, 10, 6, 9, 0, 12, 11, 7, 13, 15, 1, 3, 14, 5, 2, 8, 4, 3, 15, 0, 6, 10, 10, 13, 8,
-    9, 4, 5, 11, 12, 7, 2, 14,
+const SBOX4: [u8; 64] = [
+    7, 13, 14, 3, 0, 6, 9, 10, 1, 2, 8, 5, 11, 12, 4, 15, 13, 8, 11, 5, 6, 15, 0, 3, 4, 7, 2, 12, 1,
+    10, 14, 9, 10, 6, 9, 0, 12, 11, 7, 13, 15, 1, 3, 14, 5, 2, 8, 4, 3, 15, 0, 6, 10, 10, 13, 8, 9,
+    4, 5, 11, 12, 7, 2, 14,
 ];
 
-static SBOX5: [u8; 64] = [
+const SBOX5: [u8; 64] = [
     2, 12, 4, 1, 7, 10, 11, 6, 8, 5, 3, 15, 13, 0, 14, 9, 14, 11, 2, 12, 4, 7, 13, 1, 5, 0, 15, 10,
-    3, 9, 8, 6, 4, 2, 1, 11, 10, 13, 7, 8, 15, 9, 12, 5, 6, 3, 0, 14, 11, 8, 12, 7, 1, 14, 2, 13,
-    6, 15, 0, 9, 10, 4, 5, 3,
+    3, 9, 8, 6, 4, 2, 1, 11, 10, 13, 7, 8, 15, 9, 12, 5, 6, 3, 0, 14, 11, 8, 12, 7, 1, 14, 2, 13, 6,
+    15, 0, 9, 10, 4, 5, 3,
 ];
 
-static SBOX6: [u8; 64] = [
-    12, 1, 10, 15, 9, 2, 6, 8, 0, 13, 3, 4, 14, 7, 5, 11, 10, 15, 4, 2, 7, 12, 9, 5, 6, 1, 13, 14,
-    0, 11, 3, 8, 9, 14, 15, 5, 2, 8, 12, 3, 7, 0, 4, 10, 1, 13, 11, 6, 4, 3, 2, 12, 9, 5, 15, 10,
-    11, 14, 1, 7, 6, 0, 8, 13,
+const SBOX6: [u8; 64] = [
+    12, 1, 10, 15, 9, 2, 6, 8, 0, 13, 3, 4, 14, 7, 5, 11, 10, 15, 4, 2, 7, 12, 9, 5, 6, 1, 13, 14, 0,
+    11, 3, 8, 9, 14, 15, 5, 2, 8, 12, 3, 7, 0, 4, 10, 1, 13, 11, 6, 4, 3, 2, 12, 9, 5, 15, 10, 11,
+    14, 1, 7, 6, 0, 8, 13,
 ];
 
-static SBOX7: [u8; 64] = [
-    4, 11, 2, 14, 15, 0, 8, 13, 3, 12, 9, 7, 5, 10, 6, 1, 13, 0, 11, 7, 4, 9, 1, 10, 14, 3, 5, 12,
-    2, 15, 8, 6, 1, 4, 11, 13, 12, 3, 7, 14, 10, 15, 6, 8, 0, 5, 9, 2, 6, 11, 13, 8, 1, 4, 10, 7,
-    9, 5, 0, 15, 14, 2, 3, 12,
+const SBOX7: [u8; 64] = [
+    4, 11, 2, 14, 15, 0, 8, 13, 3, 12, 9, 7, 5, 10, 6, 1, 13, 0, 11, 7, 4, 9, 1, 10, 14, 3, 5, 12, 2,
+    15, 8, 6, 1, 4, 11, 13, 12, 3, 7, 14, 10, 15, 6, 8, 0, 5, 9, 2, 6, 11, 13, 8, 1, 4, 10, 7, 9, 5,
+    0, 15, 14, 2, 3, 12,
 ];
 
-static SBOX8: [u8; 64] = [
-    13, 2, 8, 4, 6, 15, 11, 1, 10, 9, 3, 14, 5, 0, 12, 7, 1, 15, 13, 8, 10, 3, 7, 4, 12, 5, 6, 11,
-    0, 14, 9, 2, 7, 11, 4, 1, 9, 12, 14, 2, 0, 6, 10, 13, 15, 3, 5, 8, 2, 1, 14, 7, 4, 10, 8, 13,
-    15, 12, 9, 0, 3, 5, 6, 11,
+const SBOX8: [u8; 64] = [
+    13, 2, 8, 4, 6, 15, 11, 1, 10, 9, 3, 14, 5, 0, 12, 7, 1, 15, 13, 8, 10, 3, 7, 4, 12, 5, 6, 11, 0,
+    14, 9, 2, 7, 11, 4, 1, 9, 12, 14, 2, 0, 6, 10, 13, 15, 3, 5, 8, 2, 1, 14, 7, 4, 10, 8, 13, 15,
+    12, 9, 0, 3, 5, 6, 11,
 ];
 
-// Initial Permutation
-fn ip(input: &[u8]) -> [u32; 2] {
-    let state0 = bitnum(input, 57, 31)
-        | bitnum(input, 49, 30)
-        | bitnum(input, 41, 29)
-        | bitnum(input, 33, 28)
-        | bitnum(input, 25, 27)
-        | bitnum(input, 17, 26)
-        | bitnum(input, 9, 25)
-        | bitnum(input, 1, 24)
-        | bitnum(input, 59, 23)
-        | bitnum(input, 51, 22)
-        | bitnum(input, 43, 21)
-        | bitnum(input, 35, 20)
-        | bitnum(input, 27, 19)
-        | bitnum(input, 19, 18)
-        | bitnum(input, 11, 17)
-        | bitnum(input, 3, 16)
-        | bitnum(input, 61, 15)
-        | bitnum(input, 53, 14)
-        | bitnum(input, 45, 13)
-        | bitnum(input, 37, 12)
-        | bitnum(input, 29, 11)
-        | bitnum(input, 21, 10)
-        | bitnum(input, 13, 9)
-        | bitnum(input, 5, 8)
-        | bitnum(input, 63, 7)
-        | bitnum(input, 55, 6)
-        | bitnum(input, 47, 5)
-        | bitnum(input, 39, 4)
-        | bitnum(input, 31, 3)
-        | bitnum(input, 23, 2)
-        | bitnum(input, 15, 1)
-        | bitnum(input, 7, 0);
+const KEY_RND_SHIFT: [u32; 16] = [1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1];
 
-    let state1 = bitnum(input, 56, 31)
-        | bitnum(input, 48, 30)
-        | bitnum(input, 40, 29)
-        | bitnum(input, 32, 28)
-        | bitnum(input, 24, 27)
-        | bitnum(input, 16, 26)
-        | bitnum(input, 8, 25)
-        | bitnum(input, 0, 24)
-        | bitnum(input, 58, 23)
-        | bitnum(input, 50, 22)
-        | bitnum(input, 42, 21)
-        | bitnum(input, 34, 20)
-        | bitnum(input, 26, 19)
-        | bitnum(input, 18, 18)
-        | bitnum(input, 10, 17)
-        | bitnum(input, 2, 16)
-        | bitnum(input, 60, 15)
-        | bitnum(input, 52, 14)
-        | bitnum(input, 44, 13)
-        | bitnum(input, 36, 12)
-        | bitnum(input, 28, 11)
-        | bitnum(input, 20, 10)
-        | bitnum(input, 12, 9)
-        | bitnum(input, 4, 8)
-        | bitnum(input, 62, 7)
-        | bitnum(input, 54, 6)
-        | bitnum(input, 46, 5)
-        | bitnum(input, 38, 4)
-        | bitnum(input, 30, 3)
-        | bitnum(input, 22, 2)
-        | bitnum(input, 14, 1)
-        | bitnum(input, 6, 0);
+const KEY_PERM_C: [usize; 28] = [
+    56, 48, 40, 32, 24, 16, 8, 0, 57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2, 59,
+    51, 43, 35,
+];
 
-    [state0, state1]
+const KEY_PERM_D: [usize; 28] = [
+    62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 60, 52, 44, 36, 28, 20, 12, 4, 27,
+    19, 11, 3,
+];
+
+const KEY_COMPRESSION: [usize; 48] = [
+    13, 16, 10, 23, 0, 4, 2, 27, 14, 5, 20, 9, 22, 18, 11, 3, 25, 7, 15, 6, 26, 19, 12, 1, 40, 51, 30,
+    36, 46, 54, 29, 39, 50, 44, 32, 47, 43, 48, 38, 55, 33, 52, 45, 41, 49, 35, 28, 31,
+];
+
+/// The output permutation inside F, as source bit positions.
+const FEISTEL_P: [usize; 32] = [
+    15, 6, 19, 20, 28, 11, 27, 16, 0, 14, 22, 25, 4, 17, 30, 9, 1, 7, 23, 13, 31, 26, 2, 8, 18, 12,
+    29, 5, 21, 10, 3, 24,
+];
+
+/// Bit `b` of the eight-byte block, in QQ's numbering, placed at position `c`.
+fn bitnum(a: &[u8], b: usize, c: u32) -> u32 {
+    let byte = b / 32 * 4 + 3 - (b % 32) / 8;
+    let shift = 7 - (b % 8);
+    (((a[byte] >> shift) & 0x01) as u32) << c
 }
 
-// Inverse Initial Permutation
-fn inv_ip(state: [u32; 2], output: &mut [u8]) {
-    output[3] = (bitnumintr(state[1], 7, 7)
-        | bitnumintr(state[0], 7, 6)
-        | bitnumintr(state[1], 15, 5)
-        | bitnumintr(state[0], 15, 4)
-        | bitnumintr(state[1], 23, 3)
-        | bitnumintr(state[0], 23, 2)
-        | bitnumintr(state[1], 31, 1)
-        | bitnumintr(state[0], 31, 0)) as u8;
-
-    output[2] = (bitnumintr(state[1], 6, 7)
-        | bitnumintr(state[0], 6, 6)
-        | bitnumintr(state[1], 14, 5)
-        | bitnumintr(state[0], 14, 4)
-        | bitnumintr(state[1], 22, 3)
-        | bitnumintr(state[0], 22, 2)
-        | bitnumintr(state[1], 30, 1)
-        | bitnumintr(state[0], 30, 0)) as u8;
-
-    output[1] = (bitnumintr(state[1], 5, 7)
-        | bitnumintr(state[0], 5, 6)
-        | bitnumintr(state[1], 13, 5)
-        | bitnumintr(state[0], 13, 4)
-        | bitnumintr(state[1], 21, 3)
-        | bitnumintr(state[0], 21, 2)
-        | bitnumintr(state[1], 29, 1)
-        | bitnumintr(state[0], 29, 0)) as u8;
-
-    output[0] = (bitnumintr(state[1], 4, 7)
-        | bitnumintr(state[0], 4, 6)
-        | bitnumintr(state[1], 12, 5)
-        | bitnumintr(state[0], 12, 4)
-        | bitnumintr(state[1], 20, 3)
-        | bitnumintr(state[0], 20, 2)
-        | bitnumintr(state[1], 28, 1)
-        | bitnumintr(state[0], 28, 0)) as u8;
-
-    output[7] = (bitnumintr(state[1], 3, 7)
-        | bitnumintr(state[0], 3, 6)
-        | bitnumintr(state[1], 11, 5)
-        | bitnumintr(state[0], 11, 4)
-        | bitnumintr(state[1], 19, 3)
-        | bitnumintr(state[0], 19, 2)
-        | bitnumintr(state[1], 27, 1)
-        | bitnumintr(state[0], 27, 0)) as u8;
-
-    output[6] = (bitnumintr(state[1], 2, 7)
-        | bitnumintr(state[0], 2, 6)
-        | bitnumintr(state[1], 10, 5)
-        | bitnumintr(state[0], 10, 4)
-        | bitnumintr(state[1], 18, 3)
-        | bitnumintr(state[0], 18, 2)
-        | bitnumintr(state[1], 26, 1)
-        | bitnumintr(state[0], 26, 0)) as u8;
-
-    output[5] = (bitnumintr(state[1], 1, 7)
-        | bitnumintr(state[0], 1, 6)
-        | bitnumintr(state[1], 9, 5)
-        | bitnumintr(state[0], 9, 4)
-        | bitnumintr(state[1], 17, 3)
-        | bitnumintr(state[0], 17, 2)
-        | bitnumintr(state[1], 25, 1)
-        | bitnumintr(state[0], 25, 0)) as u8;
-
-    output[4] = (bitnumintr(state[1], 0, 7)
-        | bitnumintr(state[0], 0, 6)
-        | bitnumintr(state[1], 8, 5)
-        | bitnumintr(state[0], 8, 4)
-        | bitnumintr(state[1], 16, 3)
-        | bitnumintr(state[0], 16, 2)
-        | bitnumintr(state[1], 24, 1)
-        | bitnumintr(state[0], 24, 0)) as u8;
+fn bitnum_intr(a: u32, b: usize, c: u32) -> u8 {
+    (((a >> (31 - b)) & 0x01) as u8) << c
 }
 
-// F function
-fn f(state: u32, key: &[u8]) -> u32 {
-    // Expansion Permutation
-    let t1 = bitnumintl(state, 31, 0)
-        | ((state & 0xf0000000) >> 1)
-        | bitnumintl(state, 4, 5)
-        | bitnumintl(state, 3, 6)
-        | ((state & 0x0f000000) >> 3)
-        | bitnumintl(state, 8, 11)
-        | bitnumintl(state, 7, 12)
-        | ((state & 0x00f00000) >> 5)
-        | bitnumintl(state, 12, 17)
-        | bitnumintl(state, 11, 18)
-        | ((state & 0x000f0000) >> 7)
-        | bitnumintl(state, 16, 23);
-
-    let t2 = bitnumintl(state, 15, 0)
-        | ((state & 0x0000f000) << 15)
-        | bitnumintl(state, 20, 5)
-        | bitnumintl(state, 19, 6)
-        | ((state & 0x00000f00) << 13)
-        | bitnumintl(state, 24, 11)
-        | bitnumintl(state, 23, 12)
-        | ((state & 0x000000f0) << 11)
-        | bitnumintl(state, 28, 17)
-        | bitnumintl(state, 27, 18)
-        | ((state & 0x0000000f) << 9)
-        | bitnumintl(state, 0, 23);
-
-    let mut lrgstate = [
-        ((t1 >> 24) & 0x000000ff) as u8,
-        ((t1 >> 16) & 0x000000ff) as u8,
-        ((t1 >> 8) & 0x000000ff) as u8,
-        ((t2 >> 24) & 0x000000ff) as u8,
-        ((t2 >> 16) & 0x000000ff) as u8,
-        ((t2 >> 8) & 0x000000ff) as u8,
-    ];
-
-    // Key XOR
-    lrgstate
-        .iter_mut()
-        .zip(key.iter())
-        .for_each(|(state_byte, &key_byte)| {
-            *state_byte ^= key_byte;
-        });
-
-    // S-Box Permutation
-    let result = ((SBOX1[sboxbit(lrgstate[0] >> 2)] as u32) << 28)
-        | ((SBOX2[sboxbit(((lrgstate[0] & 0x03) << 4) | (lrgstate[1] >> 4))] as u32) << 24)
-        | ((SBOX3[sboxbit(((lrgstate[1] & 0x0f) << 2) | (lrgstate[2] >> 6))] as u32) << 20)
-        | ((SBOX4[sboxbit(lrgstate[2] & 0x3f)] as u32) << 16)
-        | ((SBOX5[sboxbit(lrgstate[3] >> 2)] as u32) << 12)
-        | ((SBOX6[sboxbit(((lrgstate[3] & 0x03) << 4) | (lrgstate[4] >> 4))] as u32) << 8)
-        | ((SBOX7[sboxbit(((lrgstate[4] & 0x0f) << 2) | (lrgstate[5] >> 6))] as u32) << 4)
-        | (SBOX8[sboxbit(lrgstate[5] & 0x3f)] as u32);
-
-    // P-Box Permutation
-    bitnumintl(result, 15, 0)
-        | bitnumintl(result, 6, 1)
-        | bitnumintl(result, 19, 2)
-        | bitnumintl(result, 20, 3)
-        | bitnumintl(result, 28, 4)
-        | bitnumintl(result, 11, 5)
-        | bitnumintl(result, 27, 6)
-        | bitnumintl(result, 16, 7)
-        | bitnumintl(result, 0, 8)
-        | bitnumintl(result, 14, 9)
-        | bitnumintl(result, 22, 10)
-        | bitnumintl(result, 25, 11)
-        | bitnumintl(result, 4, 12)
-        | bitnumintl(result, 17, 13)
-        | bitnumintl(result, 30, 14)
-        | bitnumintl(result, 9, 15)
-        | bitnumintl(result, 1, 16)
-        | bitnumintl(result, 7, 17)
-        | bitnumintl(result, 23, 18)
-        | bitnumintl(result, 13, 19)
-        | bitnumintl(result, 31, 20)
-        | bitnumintl(result, 26, 21)
-        | bitnumintl(result, 2, 22)
-        | bitnumintl(result, 8, 23)
-        | bitnumintl(result, 18, 24)
-        | bitnumintl(result, 12, 25)
-        | bitnumintl(result, 29, 26)
-        | bitnumintl(result, 5, 27)
-        | bitnumintl(result, 21, 28)
-        | bitnumintl(result, 10, 29)
-        | bitnumintl(result, 3, 30)
-        | bitnumintl(result, 24, 31)
+fn bitnum_intl(a: u32, b: u32, c: u32) -> u32 {
+    ((a << b) & 0x8000_0000) >> c
 }
 
-// Key setup
-pub fn des_key_setup(key: &[u8], mode: DesMode) -> [[u8; 6]; 16] {
-    let key_rnd_shift = [1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1];
-    let key_perm_c = [
-        56, 48, 40, 32, 24, 16, 8, 0, 57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2,
-        59, 51, 43, 35,
-    ];
-    let key_perm_d = [
-        62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 60, 52, 44, 36, 28, 20, 12,
-        4, 27, 19, 11, 3,
-    ];
-    let key_compression = [
-        13, 16, 10, 23, 0, 4, 2, 27, 14, 5, 20, 9, 22, 18, 11, 3, 25, 7, 15, 6, 26, 19, 12, 1, 40,
-        51, 30, 36, 46, 54, 29, 39, 50, 44, 32, 47, 43, 48, 38, 55, 33, 52, 45, 41, 49, 35, 28, 31,
-    ];
+fn sbox_bit(a: u8) -> usize {
+    ((a & 0x20) | ((a & 0x1f) >> 1) | ((a & 0x01) << 4)) as usize
+}
 
-    // Permutated Choice #1
-    let mut c = key_perm_c
-        .iter()
-        .enumerate()
-        .fold(0u32, |acc, (i, &perm)| acc | bitnum(key, perm, 31 - i));
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DesMode {
+    Encrypt,
+    Decrypt,
+}
 
-    let mut d = key_perm_d
-        .iter()
-        .enumerate()
-        .fold(0u32, |acc, (i, &perm)| acc | bitnum(key, perm, 31 - i));
+/// One 16-round key schedule, six bytes per round.
+pub type Schedule = [[u8; 6]; 16];
 
+/// The three schedules a triple application needs.
+pub type TripleSchedule = [Schedule; 3];
+
+fn key_schedule(key: &[u8], mode: DesMode) -> Schedule {
     let mut schedule = [[0u8; 6]; 16];
 
-    // Generate the 16 subkeys
-    for (i, &shift) in key_rnd_shift.iter().enumerate() {
-        c = ((c << shift) | (c >> (28 - shift))) & 0xfffffff0;
-        d = ((d << shift) | (d >> (28 - shift))) & 0xfffffff0;
+    let mut c = 0u32;
+    let mut d = 0u32;
+    for index in 0..28 {
+        let target = 31 - index as u32;
+        c |= bitnum(key, KEY_PERM_C[index], target);
+        d |= bitnum(key, KEY_PERM_D[index], target);
+    }
 
-        let to_gen = match mode {
-            DesMode::Decrypt => 15 - i,
-            DesMode::Encrypt => i,
+    for round in 0..16 {
+        let shift = KEY_RND_SHIFT[round];
+        c = ((c << shift) | (c >> (28 - shift))) & 0xffff_fff0;
+        d = ((d << shift) | (d >> (28 - shift))) & 0xffff_fff0;
+
+        let generate = match mode {
+            DesMode::Decrypt => 15 - round,
+            DesMode::Encrypt => round,
         };
 
-        // Initialize the array
-        schedule[to_gen] = [0; 6];
-
-        // Generate subkey - process first 24 compression values for c register
-        key_compression
-            .iter()
-            .take(24)
-            .enumerate()
-            .for_each(|(j, &comp)| {
-                schedule[to_gen][j / 8] |= bitnumintr(c, comp, 7 - (j % 8)) as u8;
-            });
-
-        // Process remaining 24 compression values for d register
-        key_compression
-            .iter()
-            .skip(24)
-            .enumerate()
-            .for_each(|(j, &comp)| {
-                schedule[to_gen][(j + 24) / 8] |=
-                    bitnumintr(d, comp - 27, 7 - ((j + 24) % 8)) as u8;
-            });
+        for bit in 0..24 {
+            schedule[generate][bit / 8] |=
+                bitnum_intr(c, KEY_COMPRESSION[bit], 7 - (bit % 8) as u32);
+        }
+        for bit in 24..48 {
+            schedule[generate][bit / 8] |=
+                bitnum_intr(d, KEY_COMPRESSION[bit] - 27, 7 - (bit % 8) as u32);
+        }
     }
 
     schedule
 }
 
-// DES encryption/decryption
-pub fn des_crypt(input: &[u8], key_schedule: &[[u8; 6]; 16]) -> [u8; 8] {
-    let mut state = ip(input);
+/// Input bit positions for each half, in output order.
+const IP_LEFT: [usize; 32] = [
+    57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3, 61, 53, 45, 37, 29, 21, 13, 5, 63,
+    55, 47, 39, 31, 23, 15, 7,
+];
 
-    // Process rounds 0-14 with state swap
-    key_schedule.iter().take(15).for_each(|key| {
-        let temp = state[1];
-        state[1] = f(state[1], key) ^ state[0];
-        state[0] = temp;
-    });
+const IP_RIGHT: [usize; 32] = [
+    56, 48, 40, 32, 24, 16, 8, 0, 58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62,
+    54, 46, 38, 30, 22, 14, 6,
+];
 
-    // Final round without swap
-    state[0] ^= f(state[1], &key_schedule[15]);
-
-    let mut output = [0u8; 8];
-    inv_ip(state, &mut output);
-    output
+fn initial_permutation(input: &[u8]) -> [u32; 2] {
+    let mut state = [0u32; 2];
+    for index in 0..32 {
+        let target = 31 - index as u32;
+        state[0] |= bitnum(input, IP_LEFT[index], target);
+        state[1] |= bitnum(input, IP_RIGHT[index], target);
+    }
+    state
 }
 
-// Triple DES key setup
-pub fn three_des_key_setup(key: &[u8], mode: DesMode) -> [[[u8; 6]; 16]; 3] {
-    match mode {
-        DesMode::Encrypt => [
-            des_key_setup(key.get(0..8).unwrap(), DesMode::Encrypt),
-            des_key_setup(key.get(8..16).unwrap(), DesMode::Decrypt),
-            des_key_setup(key.get(16..24).unwrap(), DesMode::Encrypt),
-        ],
-        DesMode::Decrypt => [
-            des_key_setup(key.get(16..24).unwrap(), DesMode::Decrypt),
-            des_key_setup(key.get(8..16).unwrap(), DesMode::Encrypt),
-            des_key_setup(key.get(0..8).unwrap(), DesMode::Decrypt),
-        ],
+fn inverse_permutation(state: [u32; 2], output: &mut [u8; 8]) {
+    // The original writes the output bytes in this order, each bit taken from
+    // one half and then the other, walking the halves in steps of eight.
+    const ORDER: [usize; 8] = [3, 2, 1, 0, 7, 6, 5, 4];
+    for (index, &slot) in ORDER.iter().enumerate() {
+        let base = 7 - index;
+        let mut byte = 0u8;
+        for group in 0..4 {
+            let position = base + 8 * group;
+            let high = 7 - (2 * group) as u32;
+            byte |= bitnum_intr(state[1], position, high);
+            byte |= bitnum_intr(state[0], position, high - 1);
+        }
+        output[slot] = byte;
     }
 }
 
-// Triple DES encryption/decryption - in-place update
-pub fn three_des_crypt(input: &mut [u8; 8], key_schedule: &[[[u8; 6]; 16]; 3]) {
-    *input = des_crypt(input, &key_schedule[0]);
-    *input = des_crypt(input, &key_schedule[1]);
-    *input = des_crypt(input, &key_schedule[2]);
+fn feistel(state: u32, key: &[u8; 6]) -> u32 {
+    let t1 = bitnum_intl(state, 31, 0)
+        | ((state & 0xf000_0000) >> 1)
+        | bitnum_intl(state, 4, 5)
+        | bitnum_intl(state, 3, 6)
+        | ((state & 0x0f00_0000) >> 3)
+        | bitnum_intl(state, 8, 11)
+        | bitnum_intl(state, 7, 12)
+        | ((state & 0x00f0_0000) >> 5)
+        | bitnum_intl(state, 12, 17)
+        | bitnum_intl(state, 11, 18)
+        | ((state & 0x000f_0000) >> 7)
+        | bitnum_intl(state, 16, 23);
+
+    let t2 = bitnum_intl(state, 15, 0)
+        | ((state & 0x0000_f000) << 15)
+        | bitnum_intl(state, 20, 5)
+        | bitnum_intl(state, 19, 6)
+        | ((state & 0x0000_0f00) << 13)
+        | bitnum_intl(state, 24, 11)
+        | bitnum_intl(state, 23, 12)
+        | ((state & 0x0000_00f0) << 11)
+        | bitnum_intl(state, 28, 17)
+        | bitnum_intl(state, 27, 18)
+        | ((state & 0x0000_000f) << 9)
+        | bitnum_intl(state, 0, 23);
+
+    let mut block = [0u8; 6];
+    block[0] = ((t1 >> 24) & 0xff) as u8;
+    block[1] = ((t1 >> 16) & 0xff) as u8;
+    block[2] = ((t1 >> 8) & 0xff) as u8;
+    block[3] = ((t2 >> 24) & 0xff) as u8;
+    block[4] = ((t2 >> 16) & 0xff) as u8;
+    block[5] = ((t2 >> 8) & 0xff) as u8;
+
+    for (byte, mask) in block.iter_mut().zip(key.iter()) {
+        *byte ^= *mask;
+    }
+
+    let substituted = (u32::from(SBOX1[sbox_bit(block[0] >> 2)]) << 28)
+        | (u32::from(SBOX2[sbox_bit(((block[0] & 0x03) << 4) | (block[1] >> 4))]) << 24)
+        | (u32::from(SBOX3[sbox_bit(((block[1] & 0x0f) << 2) | (block[2] >> 6))]) << 20)
+        | (u32::from(SBOX4[sbox_bit(block[2] & 0x3f)]) << 16)
+        | (u32::from(SBOX5[sbox_bit(block[3] >> 2)]) << 12)
+        | (u32::from(SBOX6[sbox_bit(((block[3] & 0x03) << 4) | (block[4] >> 4))]) << 8)
+        | (u32::from(SBOX7[sbox_bit(((block[4] & 0x0f) << 2) | (block[5] >> 6))]) << 4)
+        | u32::from(SBOX8[sbox_bit(block[5] & 0x3f)]);
+
+    let mut out = 0u32;
+    for (target, &source) in FEISTEL_P.iter().enumerate() {
+        out |= bitnum_intl(substituted, source as u32, target as u32);
+    }
+    out
+}
+
+/// One DES block, in place.
+fn crypt(block: &mut [u8; 8], schedule: &Schedule) {
+    let mut state = initial_permutation(block);
+
+    for round in 0..15 {
+        let previous = state[1];
+        state[1] = feistel(state[1], &schedule[round]) ^ state[0];
+        state[0] = previous;
+    }
+    state[0] = feistel(state[1], &schedule[15]) ^ state[0];
+
+    inverse_permutation(state, block);
+}
+
+/// Build the three schedules for one direction, the way QQ's client does.
+///
+/// Decrypting swaps the outer keys and reverses the middle one's direction,
+/// which is what makes the three passes undo encryption.
+pub fn three_des_key_setup(key: &[u8], mode: DesMode) -> TripleSchedule {
+    let mut schedule: TripleSchedule = [[[0u8; 6]; 16]; 3];
+    match mode {
+        DesMode::Encrypt => {
+            schedule[0] = key_schedule(&key[0..], mode);
+            schedule[1] = key_schedule(&key[8..], DesMode::Decrypt);
+            schedule[2] = key_schedule(&key[16..], mode);
+        }
+        DesMode::Decrypt => {
+            schedule[2] = key_schedule(&key[0..], mode);
+            schedule[1] = key_schedule(&key[8..], DesMode::Encrypt);
+            schedule[0] = key_schedule(&key[16..], mode);
+        }
+    }
+    schedule
+}
+
+/// Apply the three schedules in order, in place.
+pub fn three_des_crypt(block: &mut [u8; 8], schedule: &TripleSchedule) {
+    for stage in schedule {
+        crypt(block, stage);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const QQ_KEY: &[u8; 24] = b"!@#)(*$%123ZXC!@!@#)(NHL";
+
     #[test]
-    fn test_des_encrypt_decrypt() {
-        let key = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
-        let plaintext = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
-
-        let encrypt_schedule = des_key_setup(&key, DesMode::Encrypt);
-        let decrypt_schedule = des_key_setup(&key, DesMode::Decrypt);
-
-        let ciphertext = des_crypt(&plaintext, &encrypt_schedule);
-        let decrypted = des_crypt(&ciphertext, &decrypt_schedule);
-
-        assert_eq!(plaintext, decrypted);
+    fn encryption_and_decryption_undo_each_other() {
+        let plain = *b"12345678";
+        let mut block = plain;
+        let encrypt = three_des_key_setup(QQ_KEY, DesMode::Encrypt);
+        three_des_crypt(&mut block, &encrypt);
+        assert_ne!(block, plain, "the block changed");
+        let decrypt = three_des_key_setup(QQ_KEY, DesMode::Decrypt);
+        three_des_crypt(&mut block, &decrypt);
+        assert_eq!(block, plain);
     }
 
     #[test]
-    fn test_three_des() {
-        let key = [
-            0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54,
-            0x32, 0x10, 0x89, 0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67,
-        ];
-        let plaintext = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
+    fn a_changed_bit_changes_the_ciphertext() {
+        let encrypt = three_des_key_setup(QQ_KEY, DesMode::Encrypt);
+        let mut one = *b"12345678";
+        let mut two = *b"12345679";
+        three_des_crypt(&mut one, &encrypt);
+        three_des_crypt(&mut two, &encrypt);
+        assert_ne!(one, two);
+    }
 
-        let encrypt_schedule = three_des_key_setup(&key, DesMode::Encrypt);
-        let decrypt_schedule = three_des_key_setup(&key, DesMode::Decrypt);
+    #[test]
+    fn matches_the_reference_implementation() {
+        // Vectors from DESHelper.cs (WXRIW/QQMusicDecoder, MIT).
+        let plain = *b"12345678";
+        let encrypt = three_des_key_setup(QQ_KEY, DesMode::Encrypt);
+        let mut block = plain;
+        three_des_crypt(&mut block, &encrypt);
+        println!("encrypt: {}", hex(&block));
+        assert_eq!(block, [0x01, 0x5e, 0xa6, 0x9c, 0x23, 0x30, 0x3c, 0xee]);
 
-        let mut ciphertext = plaintext;
-        three_des_crypt(&mut ciphertext, &encrypt_schedule);
+        let decrypt = three_des_key_setup(QQ_KEY, DesMode::Decrypt);
+        let mut block = plain;
+        three_des_crypt(&mut block, &decrypt);
+        println!("decrypt: {}", hex(&block));
+        assert_eq!(block, [0xfa, 0x56, 0x07, 0x4a, 0x8b, 0x5c, 0xac, 0x66]);
+    }
 
-        let mut decrypted = ciphertext;
-        three_des_crypt(&mut decrypted, &decrypt_schedule);
-
-        assert_eq!(plaintext, decrypted);
+    fn hex(bytes: &[u8; 8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    #[test]
+    fn the_schedules_differ_per_pass() {
+        let schedule = three_des_key_setup(QQ_KEY, DesMode::Encrypt);
+        assert_ne!(schedule[0], schedule[2], "the outer keys are swapped");
     }
 }
