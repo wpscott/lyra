@@ -264,7 +264,10 @@ convention and the lifecycle are exercised across the DLL boundary.
 ```powershell
 ./scripts/make-obs-lib.ps1      # import library from the installed obs.dll
 cargo build -p lyr-obs --release
-# copy target/release/lyric_obs.dll into <obs>/obs-plugins/64bit/
+# OBS 33 and later: copy lyric_obs.dll into
+#   <obs>/plugins/lyric-obs/            (portable) or
+#   C:\ProgramData\obs-studio\plugins\lyric-obs\
+# OBS 32 and earlier: copy it into <obs>/obs-plugins/64bit/
 # then add a "Lyric Overlay" source to a scene
 ```
 
@@ -313,11 +316,15 @@ alpha, so the premultiplied canvas is un-premultiplied on the way in.
 
 - `lyric-overlay-<version>.zip`: `lyric_overlay.dll`, `lyric_overlay.lib`,
   `include/lyric_overlay.h`, the README and both licence files.
-- `lyric-obs-<version>.zip`: `obs-plugins/64bit/lyric_obs.dll` with the same
-  documents, laid out to unpack over an OBS install.
+- `lyric-obs-<version>.zip`: `lyric_obs.dll` in both layouts OBS accepts — the
+  `plugins/lyric-obs/` folder OBS 33 reads first, and the legacy
+  `obs-plugins/64bit/` one older versions read — with the same documents.
 
-The OBS plugin targets the 30.0.0 libobs ABI. On another major version it writes
-`lyric_obs targets OBS 30, host reports ...` to the OBS log.
+The OBS plugin is built against the 30.0.0 libobs ABI and loads unchanged on
+later versions: the source struct is registered with its size, so a newer host
+reads only the fields it knows. On OBS 33.0.3 the log shows
+`obs_init_module(lyric_obs.dll)` succeeding, with an informational line naming
+both versions.
 ## Next
 
 1. A D3D11 backend once the visuals need more than text at 4K.

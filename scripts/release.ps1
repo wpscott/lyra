@@ -4,7 +4,9 @@
 #   ./scripts/release.ps1 -Version 0.2.0
 #
 # The overlay zip holds the DLL, its import library and the C header. The OBS
-# zip holds the plugin in the folder layout OBS expects.
+# zip holds the plugin twice: in the layout OBS 33 expects and in the legacy one
+# that older versions read. OBS loads the new location first and skips the legacy
+# copy, so carrying both is safe and keeps one archive working everywhere.
 param(
     [string]$Version = ""
 )
@@ -34,6 +36,7 @@ try {
     $obs = Join-Path $dist "lyric-obs-$Version"
     Remove-Item -Recurse -Force $overlay, $obs -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path "$overlay\include" | Out-Null
+    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyric-obs" | Out-Null
     New-Item -ItemType Directory -Force -Path "$obs\obs-plugins\64bit" | Out-Null
 
     Copy-Item "target\release\lyric_overlay.dll" "$overlay\" -Force
@@ -41,6 +44,9 @@ try {
     Copy-Item "crates\lyr-abi\include\lyric_overlay.h" "$overlay\include\" -Force
     Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" $overlay -Force
 
+    # OBS 33 and later: one folder per plugin, the module beside its data.
+    Copy-Item "target\release\lyric_obs.dll" "$obs\plugins\lyric-obs\" -Force
+    # OBS 32 and earlier, still honoured until 34.
     Copy-Item "target\release\lyric_obs.dll" "$obs\obs-plugins\64bit\" -Force
     Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" $obs -Force
 
@@ -48,8 +54,8 @@ try {
     $obsZip = Join-Path $dist "lyric-obs-$Version.zip"
     Remove-Item $overlayZip, $obsZip -ErrorAction SilentlyContinue
     Compress-Archive -Path "$overlay\*" -DestinationPath $overlayZip
-    # The plugin archive must keep the obs-plugins folder at its root.
-    Compress-Archive -Path "$obs\obs-plugins" -DestinationPath $obsZip
+    # Both folders must sit at the archive root.
+    Compress-Archive -Path "$obs\plugins", "$obs\obs-plugins" -DestinationPath $obsZip
     Compress-Archive -Path "$obs\README.md", "$obs\LICENSE-MIT", "$obs\LICENSE-APACHE" -DestinationPath $obsZip -Update
 
     Get-ChildItem $dist -Filter "*.zip" | Select-Object Name, Length | Format-Table -AutoSize

@@ -21,6 +21,9 @@ pub const OUTPUT_FLAGS: u32 = 1 << 0;
 /// `enum gs_color_format`
 pub const GS_BGRA: u32 = 5;
 
+/// `LOG_INFO` from libobs log levels: informational, not a problem.
+pub const LOG_INFO: i32 = 300;
+
 /// `LOG_WARNING` from libobs log levels.
 pub const LOG_WARNING: i32 = 200;
 

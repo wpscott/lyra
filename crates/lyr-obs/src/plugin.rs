@@ -759,9 +759,14 @@ unsafe fn report_host_version() {
     if version.starts_with("30.") {
         return;
     }
-    let message = format!("lyric_obs targets OBS 30, host reports {version}");
+    // Informational: the source struct is handed to obs_register_source_s with
+    // its size, so a host newer than the SDK this was built against reads only
+    // the fields it knows. 33.0.3 loads it unchanged.
+    let message = format!(
+        "lyric_obs was built against OBS 30; host is {version}. The source ABI is unchanged, so this is informational."
+    );
     if let Ok(text) = std::ffi::CString::new(message) {
-        blog(LOG_WARNING, b"%s\0".as_ptr() as *const c_char, text.as_ptr());
+        blog(crate::obs::LOG_INFO, b"%s\0".as_ptr() as *const c_char, text.as_ptr());
     }
 }
 
