@@ -23,6 +23,15 @@ struct Raw {
 
 /// Parse an LRC document.
 pub fn parse(text: &str, offset_override: Option<i64>) -> Result<Lyrics> {
+    parse_with_options(text, offset_override, crate::ParseOptions::default())
+}
+
+/// Parse with explicit options.
+pub fn parse_with_options(
+    text: &str,
+    offset_override: Option<i64>,
+    options: crate::ParseOptions,
+) -> Result<Lyrics> {
     let mut meta = Meta::default();
     let mut raw: Vec<Raw> = Vec::new();
 
@@ -74,6 +83,34 @@ pub fn parse(text: &str, offset_override: Option<i64>) -> Result<Lyrics> {
 
     raw.sort_by_key(|r| r.start_ms);
 
+    // A bilingual file repeats the start time: the second line is the
+    // translation and leaves the timeline so the first keeps its duration.
+    let mut translations: Vec<Option<String>> = vec![None; raw.len()];
+    if options.merge_translations {
+        let mut merged: Vec<Raw> = Vec::with_capacity(raw.len());
+        let mut merged_translations: Vec<Option<String>> = Vec::with_capacity(raw.len());
+        for item in raw {
+            let attach = match merged.last() {
+                Some(last) => {
+                    last.start_ms == item.start_ms
+                        && item.words.is_none()
+                        && !last.text.trim().is_empty()
+                        && !item.text.trim().is_empty()
+                        && merged_translations.last().map_or(false, |t| t.is_none())
+                }
+                None => false,
+            };
+            if attach {
+                *merged_translations.last_mut().unwrap() = Some(item.text.trim().to_string());
+            } else {
+                merged.push(item);
+                merged_translations.push(None);
+            }
+        }
+        raw = merged;
+        translations = merged_translations;
+    }
+
     let offset = offset_override.unwrap_or(meta.offset_ms);
     let default_tail = meta.length_ms;
 
@@ -104,7 +141,7 @@ pub fn parse(text: &str, offset_override: Option<i64>) -> Result<Lyrics> {
             end = start;
         }
 
-        let line = match &raw[i].words {
+        let mut line = match &raw[i].words {
             Some(words) if !words.is_empty() => {
                 let mut syllables = Vec::with_capacity(words.len());
                 for (j, (t, txt)) in words.iter().enumerate() {
@@ -124,6 +161,7 @@ pub fn parse(text: &str, offset_override: Option<i64>) -> Result<Lyrics> {
             _ => Line::plain(raw[i].text.clone(), start, end),
         };
 
+        line.translation = translations[i].clone();
         lyrics.lines.push(line);
     }
 
@@ -392,12 +430,14 @@ mod tests {
     #[test]
     fn duplicate_timestamps_do_not_overlap() {
         let src = "[00:01.00]a\n[00:01.00]b\n[00:03.00]c\n";
-        let lyrics = parse(src, None).unwrap();
+        // Merging would turn the pair into a translation; this covers the case
+        // where merging is off and both lines stay on the timeline.
+        let options = crate::ParseOptions { merge_translations: false };
+        let lyrics = parse_with_options(src, None, options).unwrap();
         assert_eq!(lyrics.len(), 3);
         assert!(lyrics.validate().is_empty(), "{:?}", lyrics.validate());
         assert_eq!(lyrics.lines[2].start_ms, 3000);
     }
-
     #[test]
     fn parses_crlf_and_bom() {
         let src = "\u{feff}[00:01.00]a\r\n[00:02.00]b\r\n";

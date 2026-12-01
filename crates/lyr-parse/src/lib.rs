@@ -67,6 +67,23 @@ impl std::error::Error for ParseError {}
 pub type Result<T> = std::result::Result<T, ParseError>;
 
 /// Guess the format from the document's shape.
+/// How a document is parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseOptions {
+    /// Attach a bilingual follower to the line before it.
+    ///
+    /// LRC and Lyricify Lines mark the translation with the same start time as
+    /// the original; Lyricify Syllable writes it as a text-only line after the
+    /// timed one. With this off, both lines stay on the timeline.
+    pub merge_translations: bool,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        Self { merge_translations: true }
+    }
+}
+
 pub fn detect(text: &str) -> Format {
     let text = text.trim_start_matches('\u{feff}');
     let head = text.trim_start();
@@ -148,10 +165,15 @@ pub fn parse(text: &str) -> Result<Lyrics> {
 
 /// Parse using a known format.
 pub fn parse_with(text: &str, format: Format) -> Result<Lyrics> {
+    parse_with_options(text, format, ParseOptions::default())
+}
+
+/// Parse using a known format and explicit options.
+pub fn parse_with_options(text: &str, format: Format, options: ParseOptions) -> Result<Lyrics> {
     match format {
-        Format::Lrc => lrc::parse(text, None),
-        Format::LyricifySyllable => lyricify::parse_syllable(text),
-        Format::LyricifyLines => lyricify::parse_lines(text),
+        Format::Lrc => lrc::parse_with_options(text, None, options),
+        Format::LyricifySyllable => lyricify::parse_syllable_with(text, options),
+        Format::LyricifyLines => lyricify::parse_lines_with(text, options),
         Format::Ttml => Err(ParseError::new(0, "TTML parsing is not implemented yet")),
         Format::Unknown => Err(ParseError::new(0, "unrecognised lyric format")),
     }
@@ -159,9 +181,18 @@ pub fn parse_with(text: &str, format: Format) -> Result<Lyrics> {
 
 /// Parse with a manual offset that overrides the `[offset:]` tag.
 pub fn parse_with_offset(text: &str, offset_ms: i64) -> Result<Lyrics> {
+    parse_with_offset_options(text, offset_ms, ParseOptions::default())
+}
+
+/// Parse with a manual offset and explicit options.
+pub fn parse_with_offset_options(
+    text: &str,
+    offset_ms: i64,
+    options: ParseOptions,
+) -> Result<Lyrics> {
     match detect(text) {
-        Format::Lrc => lrc::parse(text, Some(offset_ms)),
-        other => parse_with(text, other),
+        Format::Lrc => lrc::parse_with_options(text, Some(offset_ms), options),
+        other => parse_with_options(text, other, options),
     }
 }
 
@@ -240,5 +271,44 @@ mod tests {
             }
             let _ = parse(&s);
         }
+    }
+
+    const BILINGUAL: &str = "[ti:Bilingual]\n[00:10.00]Hold the line\n[00:10.00]守住这条线\n[00:14.00]And let it go\n[00:14.00]然后放手\n";
+
+    #[test]
+    fn merges_a_bilingual_lrc_pair() {
+        let lyrics = parse(BILINGUAL).expect("parses");
+        assert_eq!(lyrics.lines.len(), 2, "the translation leaves the timeline");
+        assert_eq!(lyrics.lines[0].text, "Hold the line");
+        assert_eq!(lyrics.lines[0].translation.as_deref(), Some("守住这条线"));
+        assert_eq!(lyrics.lines[1].translation.as_deref(), Some("然后放手"));
+        // The surviving line runs until the next distinct start.
+        assert!(lyrics.lines[0].end_ms > lyrics.lines[0].start_ms);
+    }
+
+    #[test]
+    fn keeps_both_lines_when_merging_is_off() {
+        let options = ParseOptions { merge_translations: false };
+        let lyrics = parse_with_options(BILINGUAL, Format::Lrc, options).expect("parses");
+        assert_eq!(lyrics.lines.len(), 4);
+        assert!(lyrics.lines.iter().all(|line| line.translation.is_none()));
+    }
+
+    #[test]
+    fn syllable_translation_follows_its_line() {
+        let text = "[4]Hold (1000,400)the (1400,300)line\n守住这条线\n[4]And (3000,300)let (3300,300)go\n";
+        let lyrics = parse_with(text, Format::LyricifySyllable).expect("parses");
+        assert_eq!(lyrics.lines.len(), 2);
+        assert_eq!(lyrics.lines[0].translation.as_deref(), Some("守住这条线"));
+        assert!(lyrics.lines[1].translation.is_none());
+    }
+
+    #[test]
+    fn enhanced_lrc_keeps_its_word_timing_alongside_a_translation() {
+        let text = "[00:10.00]<00:10.00>Hold <00:10.40>the <00:10.70>line\n[00:10.00]守住这条线\n";
+        let lyrics = parse(text).expect("parses");
+        assert_eq!(lyrics.lines.len(), 1);
+        assert!(lyrics.lines[0].is_syllable_synced(), "word tags survive the merge");
+        assert_eq!(lyrics.lines[0].translation.as_deref(), Some("守住这条线"));
     }
 }
