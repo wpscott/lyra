@@ -110,8 +110,8 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
     let mut last_info = MediaInfo::default();
     let mut last_session: Option<String> = None;
     // When a player reports no timeline, the position is derived from the wall
-    // clock instead: (start instant, offset at that instant).
-    let mut free_run: Option<(Instant, i64)> = None;
+    // clock instead.
+    let mut free_run = FreeRun::default();
     let mut last_report: Option<Report> = None;
     let mut last_meta_poll: Option<Instant> = None;
     let mut open = false;
@@ -129,7 +129,6 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
             last_meta_poll = None;
             last_report = None;
             last_info = MediaInfo::default();
-            free_run = None;
         }
 
         let Some(session) = session else {
@@ -203,7 +202,7 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
                 let changed = info != last_info;
                 if changed {
                     // A new track restarts the free-running estimate.
-                    free_run = None;
+                    free_run.reset();
                     last_info = info.clone();
                     let _ = tx.send(Event::Session(info.clone()));
                 }
@@ -225,13 +224,10 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
         let mut position_ms = position_ms;
         let mut updated_filetime = updated_filetime;
         if timeline_usable(start_ms, end_ms, position_ms) {
-            free_run = None;
-        } else if playing {
-            let (anchor, offset) = *free_run.get_or_insert((Instant::now(), 0));
-            position_ms = offset + anchor.elapsed().as_millis() as i64;
-            updated_filetime = crate::model::filetime_now();
+            free_run.forget();
         } else {
-            free_run = None;
+            position_ms = free_run.observe(playing, Instant::now());
+            updated_filetime = crate::model::filetime_now();
         }
 
         let report = Report {
@@ -300,6 +296,51 @@ fn pick_session(manager: &SessionManager) -> Option<Session> {
     playing
         .or_else(|| current.filter(|s| s.GetPlaybackInfo().is_ok()))
         .or(any)
+}
+
+/// Position for a session that never reports one.
+///
+/// The wall clock stands in, but a pause must not rewind it: the base
+/// position is carried across a stop and only reset when the track changes.
+#[derive(Debug, Default)]
+struct FreeRun {
+    /// Position the current run started from.
+    base_ms: i64,
+    /// When the run started; `None` while paused or before the first tick.
+    started: Option<Instant>,
+}
+
+impl FreeRun {
+    /// Forget everything: a new track starts at zero.
+    fn reset(&mut self) {
+        self.base_ms = 0;
+        self.started = None;
+    }
+
+    /// Give up on the estimate: the player reports a real timeline.
+    fn forget(&mut self) {
+        self.started = None;
+    }
+
+    /// The position now, advancing only while playing.
+    fn observe(&mut self, playing: bool, now: Instant) -> i64 {
+        match (playing, self.started) {
+            (true, Some(started)) => {
+                self.base_ms + now.duration_since(started).as_millis() as i64
+            }
+            (true, None) => {
+                self.started = Some(now);
+                self.base_ms
+            }
+            (false, Some(started)) => {
+                // Freeze where it stood, so resuming continues from there.
+                self.base_ms += now.duration_since(started).as_millis() as i64;
+                self.started = None;
+                self.base_ms
+            }
+            (false, None) => self.base_ms,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -463,4 +504,40 @@ pub fn command(target: &str, command: Command) -> Vec<String> {
         }
     }
     acted
+}
+
+#[cfg(test)]
+mod free_run_tests {
+    use super::FreeRun;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_run_from_zero_advances_with_the_clock() {
+        let start = Instant::now();
+        let mut run = FreeRun::default();
+        assert_eq!(run.observe(true, start), 0);
+        assert_eq!(run.observe(true, start + Duration::from_secs(3)), 3_000);
+    }
+
+    #[test]
+    fn a_pause_freezes_the_position_and_resuming_continues() {
+        let start = Instant::now();
+        let mut run = FreeRun::default();
+        run.observe(true, start);
+        assert_eq!(run.observe(false, start + Duration::from_secs(5)), 5_000);
+        // Paused time does not count.
+        assert_eq!(run.observe(false, start + Duration::from_secs(30)), 5_000);
+        assert_eq!(run.observe(true, start + Duration::from_secs(30)), 5_000);
+        assert_eq!(run.observe(true, start + Duration::from_secs(32)), 7_000);
+    }
+
+    #[test]
+    fn a_new_track_starts_at_zero() {
+        let start = Instant::now();
+        let mut run = FreeRun::default();
+        run.observe(true, start);
+        run.observe(true, start + Duration::from_secs(60));
+        run.reset();
+        assert_eq!(run.observe(true, start + Duration::from_secs(61)), 0);
+    }
 }
