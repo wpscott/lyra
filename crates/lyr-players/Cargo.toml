@@ -8,6 +8,11 @@ description = "Reads a playhead from NetEase and KuGou process memory"
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+# The C entry points used to drive the readers from a host that already has
+# process access. Off by default so they never reach a shipped DLL.
+probe-ffi = []
+
 [dependencies]
 
 [target.'cfg(windows)'.dependencies]

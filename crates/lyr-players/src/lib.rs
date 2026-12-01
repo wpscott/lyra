@@ -110,9 +110,11 @@ pub fn attach(player: Player) -> Result<Box<dyn TimelineReader>, String> {
     }
 }
 
+#[cfg(feature = "probe-ffi")]
 /// The description of the last attached reader.
 static LAST_DESCRIPTION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+#[cfg(feature = "probe-ffi")]
 /// The message from the last failed read, shared by the two entry points.
 static LAST_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -121,6 +123,7 @@ static LAST_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new(
 /// available through [`lyr_players_error`].
 ///
 /// `player` is 0 for NetEase and 1 for KuGou.
+#[cfg(feature = "probe-ffi")]
 #[no_mangle]
 pub extern "C" fn lyr_players_read(
     player: u32,
@@ -163,6 +166,7 @@ pub extern "C" fn lyr_players_read(
 }
 
 /// The message from the last failed [`lyr_players_read`].
+#[cfg(feature = "probe-ffi")]
 #[no_mangle]
 pub extern "C" fn lyr_players_error(buffer: *mut u8, size: usize) -> usize {
     let text = LAST_ERROR.lock().map(|s| s.clone()).unwrap_or_default();
@@ -177,6 +181,7 @@ pub extern "C" fn lyr_players_error(buffer: *mut u8, size: usize) -> usize {
     count
 }
 /// Describe how the last attached reader found its addresses.
+#[cfg(feature = "probe-ffi")]
 #[no_mangle]
 pub extern "C" fn lyr_players_describe(buffer: *mut u8, size: usize) -> usize {
     let text = LAST_DESCRIPTION.lock().map(|s| s.clone()).unwrap_or_default();
