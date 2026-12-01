@@ -114,7 +114,7 @@ fn main() -> ExitCode {
     };
 
     if args.window {
-        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref()) {
+        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref(), args.art.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
@@ -330,6 +330,7 @@ fn run_window(
     auto: bool,
     cache_dir: Option<&str>,
     library_dir: Option<&str>,
+    art: Option<&str>,
 ) -> Result<(), String> {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::{Duration, Instant};
@@ -339,6 +340,17 @@ fn run_window(
     use lyr_smtc::{age_us_from, filetime_now, Event, Watcher};
 
     let mut renderer = Renderer::new(width, height, source)?;
+
+    if let Some(path) = art {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                if !renderer.set_artwork(Some(&bytes)) {
+                    eprintln!("error: cannot decode artwork {path}");
+                }
+            }
+            Err(err) => eprintln!("error: cannot read artwork {path}: {err}"),
+        }
+    }
     let overlay = Overlay::new(width, height, 0.55)?;
     let clock = MediaClock::new();
     let mut lookup = if follow { Lookup::Idle } else { Lookup::Found };
