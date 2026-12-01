@@ -191,6 +191,18 @@ NetEase shows no such path either: its audio path is its own, and its UI is a
 Chromium view whose state is only reachable by injecting into it, which this
 project does not do.
 
+## Playback is not required
+
+The reader needs a track to be **loaded**, not playing. Measured with KuGou
+paused, mid-track: SMTC reported `play=false pos=0ms len=None`, and the reader
+returned `220.155s / 222.000s playing=false`. With no track loaded at all there
+is nothing to read — position zero, no duration, no graph — and the reader says
+so instead of publishing a number.
+
+This also retires the old limitation: the position is now read absolutely rather
+than estimated, so opening the overlay mid-track is exact and a pause no longer
+rewinds or drifts.
+
 ## Several processes, one player
 
 Both clients run as a swarm of processes and only one of them is the player, so
