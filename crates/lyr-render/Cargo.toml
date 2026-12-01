@@ -9,6 +9,7 @@ description = "Software rasteriser, PNG output and layered-window presentation"
 lyr-model = { path = "../lyr-model" }
 lyr-scene = { path = "../lyr-scene" }
 ab_glyph = "0.2"
+image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

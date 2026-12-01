@@ -28,6 +28,8 @@ struct Args {
     shadow: String,
     cache: Option<String>,
     library: Option<String>,
+    art: Option<String>,
+    notice: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -93,13 +95,17 @@ fn main() -> ExitCode {
             ..Theme::default()
         }
     } else {
+        // A default dark panel would hide the artwork, so the panel only
+        // appears when the caller asked for one explicitly.
+        let panel = match args.backdrop.as_str() {
+            "light" => Color::rgb(0.94, 0.95, 0.97),
+            "none" => Color::TRANSPARENT,
+            _ if args.art.is_some() => Color::TRANSPARENT,
+            _ => Color::rgba(0.035, 0.045, 0.075, 0.94),
+        };
         Theme {
             font_px: (args.height as f32 * 0.078).clamp(24.0, 96.0),
-            backdrop: Some(match args.backdrop.as_str() {
-                "light" => Color::rgb(0.94, 0.95, 0.97),
-                "none" => Color::TRANSPARENT,
-                _ => Color::rgba(0.035, 0.045, 0.075, 0.94),
-            }),
+            backdrop: Some(panel),
             align: Align::Center,
             shadow: if args.shadow == "none" { None } else { Some(Shadow::default()) },
             ..Theme::default()
@@ -116,8 +122,19 @@ fn main() -> ExitCode {
         };
     }
 
+    if let Some(path) = &args.art {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                if !renderer.set_artwork(Some(&bytes)) {
+                    eprintln!("error: cannot decode artwork {path}");
+                }
+            }
+            Err(err) => eprintln!("error: cannot read artwork {path}: {err}"),
+        }
+    }
+
     let metrics = renderer.metrics();
-    let builder = Builder::new(&lyrics, &theme, &metrics, args.width, args.height);
+    let builder = Builder::new(&lyrics, &theme, &metrics, args.width, args.height).with_notice(args.notice.as_deref());
     let mut cursor = lyrics.cursor();
     let scene = builder.build(args.at, &mut cursor);
     renderer.render(&scene);
@@ -145,7 +162,10 @@ fn parse_args() -> Result<Option<Args>, String> {
     let path = match args.peek() {
         Some(first) if !first.starts_with('-') => Some(args.next().unwrap()),
         Some(first) if first == "--help" || first == "-h" => {
-            println!("usage: lyr-demo [lyrics-file] [--at MS] [--out PNG] [--width N] [--height N] [--font PATH] [--window] [--follow] [--seconds N]");
+            println!("usage: lyr-demo [lyrics-file] [--at MS] [--out PNG] [--width N] [--height N] [--font PATH]");
+            println!();
+            println!("       [--art PATH] [--backdrop light|dark|none] [--shadow none]");
+            println!("       [--window [--follow [--seconds N]]] [--cache DIR] [--library DIR]");
             println!();
             println!("without a file, --window --follow resolves lyrics for the playing track");
             return Ok(None);
@@ -169,6 +189,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         shadow: "on".to_string(),
         cache: None,
         library: None,
+        art: None,
+        notice: None,
     };
     let collected: Vec<String> = args.collect();
     let mut i = 0;
@@ -211,6 +233,14 @@ fn parse_args() -> Result<Option<Args>, String> {
                 out.shadow = value()?;
                 i += 2;
             }
+            "--notice" => {
+                out.notice = Some(value()?);
+                i += 2;
+            }
+            "--art" => {
+                out.art = Some(value()?);
+                i += 2;
+            }
             "--cache" => {
                 out.cache = Some(value()?);
                 i += 2;
@@ -234,6 +264,26 @@ fn parse_args() -> Result<Option<Args>, String> {
 /// With `auto`, lyrics for the playing track are looked up on a worker thread so
 /// a network round trip never stalls the frame.
 #[cfg(windows)]
+/// What the overlay should say while it has nothing to show.
+#[derive(Clone, Copy, PartialEq)]
+enum Lookup {
+    Idle,
+    Looking,
+    Missing,
+    Found,
+}
+
+impl Lookup {
+    fn notice(self) -> Option<&'static str> {
+        match self {
+            Lookup::Idle => Some("waiting for a media session"),
+            Lookup::Looking => Some("looking up lyrics"),
+            Lookup::Missing => Some("no synced lyrics found"),
+            Lookup::Found => None,
+        }
+    }
+}
+
 fn run_window(
     mut lyrics: lyr_parse::Lyrics,
     width: u32,
@@ -256,6 +306,7 @@ fn run_window(
     let mut renderer = Renderer::new(width, height, source)?;
     let overlay = Overlay::new(width, height, 0.55)?;
     let clock = MediaClock::new();
+    let mut lookup = if follow { Lookup::Idle } else { Lookup::Found };
 
     // Live mode follows the system session; without it the overlay plays the file
     // from zero so the renderer can be inspected on its own.
@@ -337,6 +388,7 @@ fn run_window(
                             println!("looking up lyrics for {} - {}", key.artist, key.title);
                             last_key = Some(key.clone());
                             let _ = request_tx.send(key);
+                            lookup = Lookup::Looking;
                         }
                     }
                 }
@@ -344,7 +396,15 @@ fn run_window(
                     let age_us = age_us_from(updated_filetime, filetime_now());
                     clock.observe_age(position_ms, age_us, playing, rate);
                 }
-                Ok(Event::Closed) => println!("session closed"),
+                Ok(Event::Closed) => {
+                    println!("session closed");
+                    lookup = Lookup::Idle;
+                }
+                Ok(Event::Artwork { id, bytes }) => {
+                    if !renderer.set_artwork(Some(&bytes)) {
+                        eprintln!("artwork for {id} did not decode ({} bytes)", bytes.len());
+                    }
+                }
                 Ok(Event::Error(message)) => eprintln!("watcher: {message}"),
                 Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {}
             }
@@ -364,14 +424,18 @@ fn run_window(
                     }
                     lyrics = found.lyrics;
                     cursor = lyrics.cursor();
+                    lookup = Lookup::Found;
                 }
-                None => println!("no synced lyrics found"),
+                None => {
+                    println!("no synced lyrics found");
+                    lookup = Lookup::Missing;
+                }
             }
         }
 
         let t = clock.position_ms();
         let scene = {
-            let builder = Builder::new(&lyrics, &theme, &metrics, width, height);
+            let builder = Builder::new(&lyrics, &theme, &metrics, width, height).with_notice(lookup.notice());
             builder.build(t, &mut cursor)
         };
         renderer.render(&scene);

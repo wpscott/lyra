@@ -24,6 +24,9 @@ pub const GS_BGRA: u32 = 5;
 /// `GS_DYNAMIC`: the texture is written from the CPU every frame.
 pub const GS_DYNAMIC: u32 = 1 << 1;
 
+/// `enum obs_text_type`: OBS_TEXT_DEFAULT
+pub const OBS_TEXT_DEFAULT: u32 = 0;
+
 pub type GetNameFn = unsafe extern "C" fn(*mut c_void) -> *const c_char;
 pub type CreateFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
 pub type DestroyFn = unsafe extern "C" fn(*mut c_void);
@@ -93,4 +96,19 @@ extern "C" {
 
     pub fn obs_data_set_default_int(settings: *mut c_void, name: *const c_char, value: i64);
     pub fn obs_data_get_int(settings: *mut c_void, name: *const c_char) -> i64;
+    pub fn obs_data_set_default_string(settings: *mut c_void, name: *const c_char, value: *const c_char);
+    pub fn obs_data_get_string(settings: *mut c_void, name: *const c_char) -> *const c_char;
+
+    pub fn obs_properties_add_color(
+        props: *mut c_void,
+        name: *const c_char,
+        description: *const c_char,
+    ) -> *mut c_void;
+
+    pub fn obs_properties_add_text(
+        props: *mut c_void,
+        name: *const c_char,
+        description: *const c_char,
+        type_: u32,
+    ) -> *mut c_void;
 }

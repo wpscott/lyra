@@ -120,6 +120,12 @@ pub struct Theme {
     pub anchor: f32,
     /// Optional panel behind the lyrics. `None` keeps the overlay transparent.
     pub backdrop: Option<Color>,
+    /// Draw the current album art behind the lyrics when the backend has it.
+    pub artwork: bool,
+    /// Blur radius for the artwork backdrop, in canvas pixels.
+    pub artwork_blur: f32,
+    /// Darkening applied to the artwork, `0.0..=1.0`.
+    pub artwork_scrim: f32,
 }
 
 impl Default for Theme {
@@ -138,6 +144,9 @@ impl Default for Theme {
             lines_ahead: 1,
             anchor: 0.62,
             backdrop: None,
+            artwork: true,
+            artwork_blur: 32.0,
+            artwork_scrim: 0.6,
         }
     }
 }
@@ -208,6 +217,9 @@ pub enum Layer {
 /// One drawable primitive.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
+    /// Album art backdrop. The backend owns the artwork; this command only says
+    /// how to compose it, which keeps the scene free of image data.
+    Backdrop { opacity: f32, blur: f32, scrim: f32 },
     Rect { rect: Rect, color: Color },
     Glyph { rect: Rect, ch: char, color: Color, layer: Layer, size_px: f32 },
 }
@@ -232,7 +244,7 @@ impl Scene {
             .iter()
             .filter(|c| match c {
                 Cmd::Glyph { layer: l, .. } => *l == layer,
-                Cmd::Rect { .. } => false,
+                Cmd::Rect { .. } | Cmd::Backdrop { .. } => false,
             })
             .collect()
     }
@@ -249,6 +261,10 @@ impl Scene {
         ));
         for cmd in &self.cmds {
             match cmd {
+                Cmd::Backdrop { opacity, blur, scrim } => out.push_str(&format!(
+                    "backdrop {:.2} {:.1} {:.2}\n",
+                    opacity, blur, scrim
+                )),
                 Cmd::Rect { rect, color } => out.push_str(&format!(
                     "rect {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2}\n",
                     rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a
@@ -270,6 +286,7 @@ pub struct Builder<'a> {
     pub metrics: &'a dyn TextMetrics,
     pub width: u32,
     pub height: u32,
+    pub notice: Option<&'a str>,
 }
 
 impl<'a> Builder<'a> {
@@ -280,8 +297,15 @@ impl<'a> Builder<'a> {
         width: u32,
         height: u32,
     ) -> Self {
-        Self { lyrics, theme, metrics, width, height }
+        Self { lyrics, theme, metrics, width, height, notice: None }
     }
+
+    /// Text to show while no line is active, e.g. why nothing resolved yet.
+    pub fn with_notice(mut self, notice: Option<&'a str>) -> Self {
+        self.notice = notice;
+        self
+    }
+
 
     /// Build the scene for `time_ms`, advancing `cursor` in place.
     pub fn build(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
@@ -293,6 +317,14 @@ impl<'a> Builder<'a> {
             cmds: Vec::new(),
         };
 
+        if self.theme.artwork {
+            scene.cmds.push(Cmd::Backdrop {
+                opacity: 1.0,
+                blur: self.theme.artwork_blur,
+                scrim: self.theme.artwork_scrim,
+            });
+        }
+
         if let Some(backdrop) = self.theme.backdrop {
             scene.cmds.push(Cmd::Rect {
                 rect: Rect::new(0.0, 0.0, self.width as f32, self.height as f32),
@@ -301,6 +333,7 @@ impl<'a> Builder<'a> {
         }
 
         let Some(idx) = cursor.active(&self.lyrics.lines, time_ms) else {
+            self.push_notice(&mut scene);
             return scene;
         };
         scene.line_index = Some(idx);
@@ -376,6 +409,19 @@ impl<'a> Builder<'a> {
         let total: f32 = advances.iter().sum();
         let x0 = self.start_x(total, max_width);
         self.emit_text(scene, &line.text, &advances, x0, top, size, h, &colors, Layer::Text, 1.0);
+    }
+
+    /// A single centred line explaining why there is nothing to show.
+    fn push_notice(&self, scene: &mut Scene) {
+        let Some(text) = self.notice else { return };
+        if text.is_empty() {
+            return;
+        }
+        let size = (self.theme.font_px * 0.6).max(12.0);
+        let margin = self.theme.margin_px.max(0.0);
+        let max_width = (self.width as f32 - margin * 2.0).max(1.0);
+        let top = self.height as f32 * self.theme.anchor;
+        self.push_plain(scene, text, top, size, self.theme.idle, Layer::Text, max_width);
     }
 
     fn push_plain(
@@ -564,9 +610,20 @@ mod tests {
     #[test]
     fn before_first_line_is_empty() {
         let lyrics = lyrics_with_two_lines();
-        let scene = build_at(&lyrics, &Theme::default(), 0);
+        // Artwork is on by default and legitimately paints before the first
+        // line, so pin it off to assert the "nothing at all" case.
+        let theme = Theme { artwork: false, ..Theme::default() };
+        let scene = build_at(&lyrics, &theme, 0);
         assert!(scene.cmds.is_empty());
         assert_eq!(scene.line_index, None);
+    }
+
+    #[test]
+    fn artwork_backdrop_precedes_the_text() {
+        let lyrics = lyrics_with_two_lines();
+        let scene = build_at(&lyrics, &Theme::default(), 0);
+        assert!(matches!(scene.cmds.first(), Some(Cmd::Backdrop { .. })));
+        assert!(scene.cmds.iter().any(|c| matches!(c, Cmd::Glyph { .. })) == false);
     }
 
     #[test]
@@ -729,5 +786,42 @@ mod tests {
         assert_eq!(Color::lerp(a, b, 0.0), a);
         assert_eq!(Color::lerp(a, b, 1.0), b);
         assert_eq!(Color::lerp(a, b, 2.0), b);
+    }
+    #[test]
+    fn notice_fills_a_scene_that_has_no_lines() {
+        let lyrics = Lyrics::new();
+        let theme = Theme { artwork: false, ..Theme::default() };
+        let metrics = ApproxMetrics::default();
+        let builder = Builder::new(&lyrics, &theme, &metrics, 1920, 1080)
+            .with_notice(Some("looking up lyrics"));
+        let mut cursor = Cursor::new();
+        let scene = builder.build(0, &mut cursor);
+
+        assert!(scene.line_index.is_none());
+        let glyphs = scene.glyphs_in(Layer::Text).len();
+        assert!(glyphs >= "looking up lyrics".chars().filter(|c| !c.is_whitespace()).count());
+        assert!(scene.digest().contains("line=-"));
+    }
+
+    #[test]
+    fn notice_never_overlays_an_active_line() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme { artwork: false, ..Theme::default() };
+        let metrics = ApproxMetrics::default();
+
+        let mut with_notice_cursor = lyrics.cursor();
+        let with_notice = Builder::new(&lyrics, &theme, &metrics, 1920, 1080)
+            .with_notice(Some("no synced lyrics found"))
+            .build(1500, &mut with_notice_cursor);
+
+        let mut plain_cursor = lyrics.cursor();
+        let plain = Builder::new(&lyrics, &theme, &metrics, 1920, 1080)
+            .build(1500, &mut plain_cursor);
+
+        assert_eq!(with_notice.line_index, Some(0));
+        assert_eq!(
+            with_notice.glyphs_in(Layer::Text).len(),
+            plain.glyphs_in(Layer::Text).len()
+        );
     }
 }

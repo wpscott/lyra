@@ -421,6 +421,26 @@ fn runtime(shared: Arc<Shared>) {
     shared.emit(LYR_EVENT_STOPPED, serde_json::json!({}));
 }
 
+/// What the overlay should say while it has nothing to show.
+#[derive(Clone, Copy, PartialEq)]
+enum Lookup {
+    Idle,
+    Looking,
+    Missing,
+    Found,
+}
+
+impl Lookup {
+    fn notice(self) -> Option<&'static str> {
+        match self {
+            Lookup::Idle => Some("waiting for a media session"),
+            Lookup::Looking => Some("looking up lyrics"),
+            Lookup::Missing => Some("no synced lyrics found"),
+            Lookup::Found => None,
+        }
+    }
+}
+
 fn run(shared: &Arc<Shared>) -> Result<(), String> {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
@@ -490,7 +510,9 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
     let mut current: Option<Arc<Lyrics>> = None;
     let mut last_line: Option<usize> = None;
     let mut last_key: Option<lyr_resolve::TrackKey> = None;
+    let mut lookup = Lookup::Idle;
     let mut applied_offset = i64::MIN;
+    let mut pending_art: Option<Vec<u8>> = None;
 
     while !shared.stop.load(Ordering::SeqCst) {
         if let Some((_, events)) = &watcher {
@@ -517,6 +539,7 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                             if key.is_usable() && last_key.as_ref() != Some(&key) {
                                 last_key = Some(key.clone());
                                 let _ = request_tx.send(key);
+                            lookup = Lookup::Looking;
                             }
                         }
                     }
@@ -524,7 +547,11 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                         let age_us = lyr_smtc::age_us_from(updated_filetime, lyr_smtc::filetime_now());
                         clock.observe_age(position_ms, age_us, playing, rate);
                     }
-                    Ok(lyr_smtc::Event::Closed) => shared.emit(LYR_EVENT_CLOSED, serde_json::json!({})),
+                    Ok(lyr_smtc::Event::Artwork { bytes, .. }) => pending_art = Some(bytes),
+                    Ok(lyr_smtc::Event::Closed) => {
+                        lookup = Lookup::Idle;
+                        shared.emit(LYR_EVENT_CLOSED, serde_json::json!({}));
+                    }
                     Ok(lyr_smtc::Event::Error(message)) => {
                         shared.emit(LYR_EVENT_ERROR, serde_json::json!({ "message": message }))
                     }
@@ -546,9 +573,11 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                             }),
                         );
                         *shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(found.lyrics));
+                        lookup = Lookup::Found;
                     }
                     None => {
                         shared.emit(LYR_EVENT_LYRICS, serde_json::json!({ "source": null, "lines": 0 }));
+                        lookup = Lookup::Missing;
                     }
                 }
             }
@@ -598,13 +627,24 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
             if !overlay.pump() {
                 break;
             }
+
+            if let Some(bytes) = pending_art.take() {
+                if !renderer.set_artwork(Some(&bytes)) {
+                    shared.emit(
+                        LYR_EVENT_ERROR,
+                        serde_json::json!({ "message": "artwork did not decode" }),
+                    );
+                }
+            }
             let scene = {
                 // Bind the fallback first: unwrap_or_else with a static-lifetime
                 // function would otherwise force the borrow to be static too.
                 let empty = empty_lyrics();
                 let document = current.as_deref().unwrap_or(empty);
                 let metrics = renderer.metrics();
-                let builder = Builder::new(document, &theme, &metrics, opts.width, opts.height);
+                let notice = if current.is_some() { None } else { lookup.notice() };
+                let builder = Builder::new(document, &theme, &metrics, opts.width, opts.height)
+                    .with_notice(notice);
                 builder.build(now, &mut cursor)
             };
             renderer.render(&scene);

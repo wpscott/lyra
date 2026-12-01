@@ -31,7 +31,7 @@ The model, parsers, matcher and clock are pure `std`.
 ## Quick start
 
 ```powershell
-cargo test --workspace                            # 148 tests
+cargo test --workspace                            # 160 tests
 cargo run -p lyr-host -- --seconds 30              # DLL overlay through the C ABI
 cargo build -p lyr-abi                            # produces lyric_overlay.dll
 cargo run -p lyr-host -- --seconds 30              # drives the DLL through the C ABI
@@ -104,11 +104,12 @@ session at all, which is why the fixture exists.
   that draws, a halo so text survives a bright desktop.
 - A layered window with per-pixel alpha, click-through, always on top.
 - Lyric lookup: local files, cache, LRCLIB with duration-weighted matching.
+- Album art from the media session or a file, composed into a blurred,
+  desaturated backdrop once per track.
+- A notice when there is nothing to show: waiting, looking up, or no match.
 
 ## What does not work yet
 
-- Artwork. The watcher reports whether a session has a thumbnail but does not
-  fetch the bytes.
 - A GPU backend. Presentation is CPU rasterisation into a DIB: fine at 1280x300,
   not at 4K with a blurred background.
 - TTML is detected and rejected with an explicit error rather than misparsed.
@@ -121,6 +122,12 @@ extrapolates with the playback rate, and applies corrections as a decaying
 offset so the displayed position is continuous at the sample instant.
 `observe_age` projects forward rather than backdating, because a report's age can
 exceed the clock's own uptime.
+
+**A soak test found the clock bug.** Forty-five simulated minutes with jittered
+reports, a seek, a pause and two rate changes. The first run drifted 142 seconds:
+`raw_us` scales the whole segment by the current rate, so a rate change swapped
+the multiplier without moving the anchor and rewrote the elapsed time. The fix
+re-anchors at the current instant before adopting a new rate.
 
 **Scenes are flat command lists.** `lyr-scene` never touches a device, so the same
 output goes to the CPU rasteriser, to a text digest in a test, and later to a
@@ -206,14 +213,18 @@ Four things had to be right, and each was wrong at least once:
   declares plain `OBS_SOURCE_VIDEO`, binds its texture to the default effect's
   `image` parameter and calls `gs_draw_sprite`.
 
+Properties: width, height, font size, sung and unsung colours (OBS colour
+values are `0xBBGGRR`), a lyric offset in milliseconds, and an artwork file
+used when the player publishes none. The offset goes straight to the clock,
+so it shifts the timeline rather than the text.
 The frame is uploaded as one `GS_DYNAMIC` BGRA texture. libobs blends straight
 alpha, so the premultiplied canvas is un-premultiplied on the way in.
 
 ## Next
 
-1. Artwork and the background pass.
-2. A D3D11 backend once the visuals need more than text.
-3. Properties for the OBS source beyond width and height: colours, font, offset.
+1. A D3D11 backend once the visuals need more than text at 4K.
+2. Tags inside the OBS source: per-line translation styling, a duet split.
+3. Artwork animation: a slow drift and zoom instead of a still backdrop.
 
 ## License
 

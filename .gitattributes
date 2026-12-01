@@ -1,0 +1,15 @@
+# Normalise line endings so the working tree stays consistent across machines.
+* text=auto
+
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.h text eol=lf
+*.lrc text eol=lf
+*.syl text eol=lf
+*.lines text eol=lf
+*.ps1 text eol=crlf
+
+*.png binary
+*.lib binary
+*.dll binary
