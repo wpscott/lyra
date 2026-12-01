@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod lrc;
+pub mod qrc;
 pub mod ruby;
 pub mod lyricify;
 
@@ -18,6 +19,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Lrc,
+    Qrc,
     LyricifySyllable,
     LyricifyLines,
     Ttml,
@@ -28,6 +30,7 @@ impl Format {
     pub fn as_str(self) -> &'static str {
         match self {
             Format::Lrc => "lrc",
+            Format::Qrc => "qrc",
             Format::LyricifySyllable => "lyricify-syllable",
             Format::LyricifyLines => "lyricify-lines",
             Format::Ttml => "ttml",
@@ -36,7 +39,10 @@ impl Format {
     }
 
     pub fn is_supported(self) -> bool {
-        matches!(self, Format::Lrc | Format::LyricifySyllable | Format::LyricifyLines)
+        matches!(
+            self,
+            Format::Lrc | Format::Qrc | Format::LyricifySyllable | Format::LyricifyLines
+        )
     }
 }
 
@@ -95,6 +101,7 @@ pub fn detect(text: &str) -> Format {
     let mut lrc_lines = 0usize;
     let mut syllable_lines = 0usize;
     let mut range_lines = 0usize;
+    let mut qrc_lines = 0usize;
 
     for line in text.lines().take(200) {
         let line = line.trim();
@@ -105,6 +112,18 @@ pub fn detect(text: &str) -> Format {
             return Format::LyricifyLines;
         }
         if let Some(inner) = bracket_at_start(line) {
+            // QRC prefixes each line with `[start,duration]`, which no other
+            // format here uses.
+            if inner.contains(',') && inner.split_once(',').map(|(a, b)| {
+                !a.trim().is_empty()
+                    && !b.trim().is_empty()
+                    && a.trim().bytes().all(|c| c.is_ascii_digit())
+                    && b.trim().bytes().all(|c| c.is_ascii_digit())
+            }) == Some(true)
+            {
+                qrc_lines += 1;
+                continue;
+            }
             if lyricify::parse_pair(inner).is_some() {
                 range_lines += 1;
                 continue;
@@ -126,7 +145,9 @@ pub fn detect(text: &str) -> Format {
         }
     }
 
-    if range_lines > 0 && range_lines >= lrc_lines {
+    if qrc_lines > 0 && qrc_lines >= lrc_lines {
+        Format::Qrc
+    } else if range_lines > 0 && range_lines >= lrc_lines {
         Format::LyricifyLines
     } else if syllable_lines > 0 && syllable_lines >= lrc_lines {
         Format::LyricifySyllable
@@ -173,6 +194,7 @@ pub fn parse_with(text: &str, format: Format) -> Result<Lyrics> {
 pub fn parse_with_options(text: &str, format: Format, options: ParseOptions) -> Result<Lyrics> {
     let mut lyrics = match format {
         Format::Lrc => lrc::parse_with_options(text, None, options),
+        Format::Qrc => qrc::parse_with(text, options),
         Format::LyricifySyllable => lyricify::parse_syllable_with(text, options),
         Format::LyricifyLines => lyricify::parse_lines_with(text, options),
         Format::Ttml => Err(ParseError::new(0, "TTML parsing is not implemented yet")),
