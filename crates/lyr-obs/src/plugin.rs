@@ -18,6 +18,7 @@ use lyr_parse::Lyrics;
 use lyr_render::{FontSource, Renderer};
 use lyr_scene::{Builder, Theme};
 
+use crate::locale;
 use crate::obs::*;
 
 const ID: &[u8] = b"lyric_overlay_source\0";
@@ -142,15 +143,9 @@ enum Lookup {
 impl Lookup {
     fn notice(self) -> Option<String> {
         match self {
-            Lookup::Idle => Some(unsafe {
-                text_string(b"NoticeWaiting\0", b"waiting for a media session\0")
-            }),
-            Lookup::Looking => {
-                Some(unsafe { text_string(b"NoticeLooking\0", b"looking up lyrics\0") })
-            }
-            Lookup::Missing => Some(unsafe {
-                text_string(b"NoticeMissing\0", b"no synced lyrics found\0")
-            }),
+            Lookup::Idle => Some(locale::string("NoticeWaiting", "waiting for a media session")),
+            Lookup::Looking => Some(locale::string("NoticeLooking", "looking up lyrics")),
+            Lookup::Missing => Some(locale::string("NoticeMissing", "no synced lyrics found")),
             Lookup::Found => None,
         }
     }
@@ -643,7 +638,7 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
     let _ = obs_properties_add_int(
         props,
         KEY_WIDTH.as_ptr() as *const c_char,
-        text(b"Width\0", DESC_WIDTH),
+        locale::label("Width", DESC_WIDTH),
         320,
         3840,
         1,
@@ -651,7 +646,7 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
     let _ = obs_properties_add_int(
         props,
         KEY_HEIGHT.as_ptr() as *const c_char,
-        text(b"Height\0", DESC_HEIGHT),
+        locale::label("Height", DESC_HEIGHT),
         80,
         1080,
         1,
@@ -659,7 +654,7 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
     let _ = obs_properties_add_int(
         props,
         KEY_OFFSET.as_ptr() as *const c_char,
-        text(b"Offset\0", DESC_OFFSET),
+        locale::label("Offset", DESC_OFFSET),
         -5000,
         5000,
         10,
@@ -669,47 +664,47 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
     let _ = obs_properties_add_font(
         props,
         KEY_FONT_SPEC.as_ptr() as *const c_char,
-        text(b"Font\0", DESC_FONT_SPEC),
+        locale::label("Font", DESC_FONT_SPEC),
     );
-    let _ = obs_properties_add_color(props, KEY_SUNG.as_ptr() as *const c_char, text(b"SungColour\0", DESC_SUNG));
-    let _ = obs_properties_add_color(props, KEY_UNSUNG.as_ptr() as *const c_char, text(b"UnsungColour\0", DESC_UNSUNG));
-    let _ = obs_properties_add_color(props, KEY_IDLE.as_ptr() as *const c_char, text(b"IdleColour\0", DESC_IDLE));
+    let _ = obs_properties_add_color(props, KEY_SUNG.as_ptr() as *const c_char, locale::label("SungColour", DESC_SUNG));
+    let _ = obs_properties_add_color(props, KEY_UNSUNG.as_ptr() as *const c_char, locale::label("UnsungColour", DESC_UNSUNG));
+    let _ = obs_properties_add_color(props, KEY_IDLE.as_ptr() as *const c_char, locale::label("IdleColour", DESC_IDLE));
     let _ = obs_properties_add_text(
         props,
         KEY_LIBRARY.as_ptr() as *const c_char,
-        text(b"LocalFolder\0", DESC_LIBRARY),
+        locale::label("LocalFolder", DESC_LIBRARY),
         OBS_TEXT_DEFAULT,
     );
     let _ = obs_properties_add_text(
         props,
         KEY_ART.as_ptr() as *const c_char,
-        text(b"ArtworkFile\0", DESC_ART),
+        locale::label("ArtworkFile", DESC_ART),
         OBS_TEXT_DEFAULT,
     );
-    let _ = obs_properties_add_bool(props, KEY_ACCENT.as_ptr() as *const c_char, text(b"AccentColour\0", DESC_ACCENT));
+    let _ = obs_properties_add_bool(props, KEY_ACCENT.as_ptr() as *const c_char, locale::label("AccentColour", DESC_ACCENT));
     let _ = obs_properties_add_bool(
         props,
         KEY_TRANSPARENT.as_ptr() as *const c_char,
-        text(b"TransparentBackground\0", DESC_TRANSPARENT),
+        locale::label("TransparentBackground", DESC_TRANSPARENT),
     );
     let _ = obs_properties_add_color(
         props,
         KEY_BACKGROUND.as_ptr() as *const c_char,
-        text(b"BackgroundColour\0", DESC_BACKGROUND),
+        locale::label("BackgroundColour", DESC_BACKGROUND),
     );
     // Repair buttons: a wrong match has to be removable from the dialog the
     // user already has open, not from a command line while OBS keeps running.
     let _ = obs_properties_add_button2(
         props,
         KEY_FORGET.as_ptr() as *const c_char,
-        text(b"ForgetCurrent\0", DESC_FORGET),
+        locale::label("ForgetCurrent", DESC_FORGET),
         forget_current,
         data,
     );
     let _ = obs_properties_add_button2(
         props,
         KEY_ALLOW.as_ptr() as *const c_char,
-        text(b"AllowCurrent\0", DESC_ALLOW),
+        locale::label("AllowCurrent", DESC_ALLOW),
         allow_current,
         data,
     );
@@ -838,23 +833,6 @@ fn color_from_bgr(value: i64) -> lyr_scene::Color {
     )
 }
 
-/// A label from the module's locale files, falling back to the English text.
-///
-/// OBS returns the key unchanged when the active language has no entry, which is
-/// how a missing translation is noticed here rather than shown to the user.
-pub(crate) unsafe fn text(key: &[u8], fallback: &'static [u8]) -> *const c_char {
-    match crate::locale::lookup(key) {
-        Some(text) => text.as_ptr(),
-        None => fallback.as_ptr() as *const c_char,
-    }
-}
-unsafe fn text_string(key: &[u8], fallback: &'static [u8]) -> String {
-    let pointer = text(key, fallback);
-    if pointer.is_null() {
-        return String::new();
-    }
-    std::ffi::CStr::from_ptr(pointer).to_string_lossy().into_owned()
-}
 
 unsafe fn read_string(settings: *mut c_void, key: &[u8]) -> String {
     if settings.is_null() {
@@ -952,15 +930,8 @@ pub extern "C" fn obs_module_load() -> bool {
         eprintln!("lyr-obs: lyric overlay and spectrum sources registered");
         // One line at load: which language answered, and an example, so a bug
         // report carries it and a missing translation is obvious.
-        let sample = std::ffi::CStr::from_ptr(text(b"Width\0", b"Width\0"))
-            .to_string_lossy()
-            .into_owned();
-        let missing = std::ffi::CStr::from_ptr(text(
-            b"NoticeMissing\0",
-            b"no synced lyrics found\0",
-        ))
-        .to_string_lossy()
-        .into_owned();
+        let sample = locale::string("Width", "Width");
+        let missing = locale::string("NoticeMissing", "no synced lyrics found");
         log_info(&format!(
             "i18n: language={} Width={sample:?} NoticeMissing={missing:?}",
             crate::locale::language()
@@ -997,7 +968,7 @@ pub extern "C" fn obs_module_unload() {
 /// Must match the running libobs. 30.0.0 encodes as `(30 << 24) | 0`.
 #[no_mangle]
 pub extern "C" fn obs_module_ver() -> u32 {
-    (30 << 24) | 0
+    30 << 24
 }
 
 #[no_mangle]

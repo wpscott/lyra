@@ -105,9 +105,9 @@ pub fn parse_syllable_with(text: &str, options: crate::ParseOptions) -> Result<L
         lines.push(line);
     }
     lines.sort_by_key(|l| l.start_ms);
-    for i in 0..lines.len() {
-        if lines[i].end_ms <= lines[i].start_ms {
-            lines[i].end_ms = lines[i].start_ms + 1;
+    for line in &mut lines {
+        if line.end_ms <= line.start_ms {
+            line.end_ms = line.start_ms + 1;
         }
     }
 

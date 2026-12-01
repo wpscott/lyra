@@ -253,6 +253,30 @@ pub struct Scene {
     pub cmds: Vec<Cmd>,
 }
 
+// The layout of one line and of one plain run, grouped so the helpers take
+// data instead of a long argument list.
+
+/// Where one lyric line sits and how it is timed.
+struct LineSlot<'a> {
+    line: &'a Line,
+    top: f32,
+    time_ms: i64,
+    max_width: f32,
+    karaoke: bool,
+    ruby_top: f32,
+}
+
+/// One piece of plain text, placed and styled.
+struct PlainText<'a> {
+    text: &'a str,
+    top: f32,
+    size: f32,
+    color: Color,
+    layer: Layer,
+    max_width: f32,
+    align: Align,
+}
+
 impl Scene {
     pub fn glyph_count(&self) -> usize {
         self.cmds.iter().filter(|c| matches!(c, Cmd::Glyph { .. })).count()
@@ -371,7 +395,10 @@ impl<'a> Builder<'a> {
         } else {
             self.metrics.line_height_px(ruby_px) + self.theme.line_gap_px * 0.1
         };
-        self.push_line(&mut scene, line, y + ruby_h, time_ms, max_width, true, y);
+        self.push_line(
+            &mut scene,
+            LineSlot { line, top: y + ruby_h, time_ms, max_width, karaoke: true, ruby_top: y },
+        );
         y += ruby_h;
 
         y += line_h;
@@ -381,13 +408,15 @@ impl<'a> Builder<'a> {
             y += self.theme.line_gap_px * 0.35;
             self.push_plain(
                 &mut scene,
-                translation,
-                y,
-                self.theme.translation_px,
-                self.theme.translation,
-                Layer::Translation,
-                max_width,
-                self.align_for(line.role),
+                PlainText {
+                    text: translation,
+                    top: y,
+                    size: self.theme.translation_px,
+                    color: self.theme.translation,
+                    layer: Layer::Translation,
+                    max_width,
+                    align: self.align_for(line.role),
+                },
             );
             y += th;
         }
@@ -400,13 +429,15 @@ impl<'a> Builder<'a> {
             y += self.theme.line_gap_px;
             self.push_plain(
                 &mut scene,
-                &next.text,
-                y,
-                self.theme.font_px,
-                self.theme.idle,
-                Layer::Text,
-                max_width,
-                self.theme.align,
+                PlainText {
+                    text: &next.text,
+                    top: y,
+                    size: self.theme.font_px,
+                    color: self.theme.idle,
+                    layer: Layer::Text,
+                    max_width,
+                    align: self.theme.align,
+                },
             );
             y += line_h;
         }
@@ -414,16 +445,8 @@ impl<'a> Builder<'a> {
         scene
     }
 
-    fn push_line(
-        &self,
-        scene: &mut Scene,
-        line: &Line,
-        top: f32,
-        time_ms: i64,
-        max_width: f32,
-        karaoke: bool,
-        ruby_top: f32,
-    ) {
+    fn push_line(&self, scene: &mut Scene, slot: LineSlot<'_>) {
+        let LineSlot { line, top, time_ms, max_width, karaoke, ruby_top } = slot;
         if line.text.is_empty() {
             return;
         }
@@ -471,7 +494,18 @@ impl<'a> Builder<'a> {
         let margin = self.theme.margin_px.max(0.0);
         let max_width = (self.width as f32 - margin * 2.0).max(1.0);
         let top = self.height as f32 * self.theme.anchor;
-        self.push_plain(scene, text, top, size, self.theme.idle, Layer::Text, max_width, self.theme.align);
+        self.push_plain(
+            scene,
+            PlainText {
+                text,
+                top,
+                size,
+                color: self.theme.idle,
+                layer: Layer::Text,
+                max_width,
+                align: self.theme.align,
+            },
+        );
     }
 
     /// Draw the readings above the animated line, centred over the run each
@@ -500,17 +534,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn push_plain(
-        &self,
-        scene: &mut Scene,
-        text: &str,
-        top: f32,
-        size: f32,
-        color: Color,
-        layer: Layer,
-        max_width: f32,
-        align: Align,
-    ) {
+    fn push_plain(&self, scene: &mut Scene, plain: PlainText<'_>) {
+        let PlainText { text, top, size, color, layer, max_width, align } = plain;
         let h = self.metrics.line_height_px(size);
         let advances: Vec<f32> = text.chars().map(|c| self.metrics.advance_px(c, size)).collect();
         let total: f32 = advances.iter().sum();
@@ -767,7 +792,7 @@ mod tests {
         let lyrics = lyrics_with_two_lines();
         let scene = build_at(&lyrics, &Theme::default(), 0);
         assert!(matches!(scene.cmds.first(), Some(Cmd::Backdrop { .. })));
-        assert!(scene.cmds.iter().any(|c| matches!(c, Cmd::Glyph { .. })) == false);
+        assert!(!scene.cmds.iter().any(|c| matches!(c, Cmd::Glyph { .. })));
     }
 
     #[test]

@@ -375,7 +375,7 @@ mod tests {
             }}
         ]}}}]}"#;
         let ttml = parse_ttml(body).expect("ttml");
-        assert!(ttml.contains("译"));
+        assert!(ttml.contains('译'));
     }
 
     #[test]

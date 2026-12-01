@@ -117,14 +117,13 @@ fn key_schedule(key: &[u8], mode: DesMode) -> Schedule {
 
     let mut c = 0u32;
     let mut d = 0u32;
-    for index in 0..28 {
+    for (index, (&from_c, &from_d)) in KEY_PERM_C.iter().zip(KEY_PERM_D.iter()).enumerate() {
         let target = 31 - index as u32;
-        c |= bitnum(key, KEY_PERM_C[index], target);
-        d |= bitnum(key, KEY_PERM_D[index], target);
+        c |= bitnum(key, from_c, target);
+        d |= bitnum(key, from_d, target);
     }
 
-    for round in 0..16 {
-        let shift = KEY_RND_SHIFT[round];
+    for (round, &shift) in KEY_RND_SHIFT.iter().enumerate() {
         c = ((c << shift) | (c >> (28 - shift))) & 0xffff_fff0;
         d = ((d << shift) | (d >> (28 - shift))) & 0xffff_fff0;
 
@@ -132,14 +131,13 @@ fn key_schedule(key: &[u8], mode: DesMode) -> Schedule {
             DesMode::Decrypt => 15 - round,
             DesMode::Encrypt => round,
         };
+        let round_key = &mut schedule[generate];
 
-        for bit in 0..24 {
-            schedule[generate][bit / 8] |=
-                bitnum_intr(c, KEY_COMPRESSION[bit], 7 - (bit % 8) as u32);
+        for (bit, &position) in KEY_COMPRESSION.iter().enumerate().take(24) {
+            round_key[bit / 8] |= bitnum_intr(c, position, 7 - (bit % 8) as u32);
         }
-        for bit in 24..48 {
-            schedule[generate][bit / 8] |=
-                bitnum_intr(d, KEY_COMPRESSION[bit] - 27, 7 - (bit % 8) as u32);
+        for (bit, &position) in KEY_COMPRESSION.iter().enumerate().skip(24) {
+            round_key[bit / 8] |= bitnum_intr(d, position - 27, 7 - (bit % 8) as u32);
         }
     }
 
@@ -243,12 +241,12 @@ fn feistel(state: u32, key: &[u8; 6]) -> u32 {
 fn crypt(block: &mut [u8; 8], schedule: &Schedule) {
     let mut state = initial_permutation(block);
 
-    for round in 0..15 {
+    for round_key in schedule.iter().take(15) {
         let previous = state[1];
-        state[1] = feistel(state[1], &schedule[round]) ^ state[0];
+        state[1] = feistel(state[1], round_key) ^ state[0];
         state[0] = previous;
     }
-    state[0] = feistel(state[1], &schedule[15]) ^ state[0];
+    state[0] ^= feistel(state[1], &schedule[15]);
 
     inverse_permutation(state, block);
 }
@@ -327,7 +325,11 @@ mod tests {
     }
 
     fn hex(bytes: &[u8; 8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        bytes.iter().fold(String::new(), |mut out, byte| {
+            use std::fmt::Write;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
     }
     #[test]
     fn the_schedules_differ_per_pass() {

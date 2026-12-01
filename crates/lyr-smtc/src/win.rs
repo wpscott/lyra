@@ -449,11 +449,13 @@ pub fn sessions() -> Vec<SessionInfo> {
     };
     for index in 0..sessions.Size().unwrap_or(0) {
         let Ok(session) = sessions.GetAt(index) else { continue };
-        let mut info = SessionInfo::default();
-        info.app = session
-            .SourceAppUserModelId()
-            .map(|h| h.to_string())
-            .unwrap_or_default();
+        let mut info = SessionInfo {
+            app: session
+                .SourceAppUserModelId()
+                .map(|h| h.to_string())
+                .unwrap_or_default(),
+            ..Default::default()
+        };
         if let Ok(playback) = session.GetPlaybackInfo() {
             let status = playback.PlaybackStatus().map(|s| s.0).unwrap_or(0);
             info.playing = status_playing(status).unwrap_or(false);

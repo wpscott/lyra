@@ -26,9 +26,24 @@ static TABLE: OnceLock<HashMap<String, CString>> = OnceLock::new();
 static LANGUAGE: OnceLock<String> = OnceLock::new();
 
 /// The translation for a key, if the active language has one.
-pub(crate) fn lookup(key: &[u8]) -> Option<&'static CString> {
-    let key = std::str::from_utf8(key).ok()?.trim_end_matches('\0');
+pub(crate) fn lookup(key: &str) -> Option<&'static CString> {
     TABLE.get_or_init(load).get(key)
+}
+
+/// A translated label as a C string, or the English fallback.
+pub(crate) fn label(key: &str, fallback: &'static [u8]) -> *const std::ffi::c_char {
+    match lookup(key) {
+        Some(text) => text.as_ptr(),
+        None => fallback.as_ptr() as *const std::ffi::c_char,
+    }
+}
+
+/// A translated string, or the English fallback.
+pub(crate) fn string(key: &str, fallback: &str) -> String {
+    match lookup(key) {
+        Some(text) => text.to_string_lossy().into_owned(),
+        None => fallback.to_string(),
+    }
 }
 
 /// The language the plugin is speaking, as a tag like `zh-CN`.
@@ -213,6 +228,6 @@ mod tests {
     #[test]
     fn an_unknown_key_falls_back_to_the_caller_text() {
         // The table is per-process; an absent key must not panic.
-        assert!(lookup(b"DefinitelyNotAGeneratedKey\0").is_none());
+        assert!(lookup("DefinitelyNotAGeneratedKey").is_none());
     }
 }

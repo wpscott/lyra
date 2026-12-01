@@ -138,7 +138,7 @@ pub fn detect(text: &str) -> Format {
             }
             // KRC prefixes each line with `[start,duration]` and then writes
             // `<offset,duration,0>` groups.
-            if line.contains("<") && inner.contains(',') {
+            if line.contains('<') && inner.contains(',') {
                 krc_lines += 1;
                 continue;
             }
