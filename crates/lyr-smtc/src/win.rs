@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use windows::Media::Control::GlobalSystemMediaTransportControlsSession as Session;
 use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as SessionManager;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
-use crate::model::{status_playing, timespan_ms, Event, MediaInfo, SmtcError};
+use crate::model::{status_playing, timespan_ms, Event, MediaInfo, SessionInfo, SmtcError};
 
 /// How often the timeline and playback state are polled.
 const POLL: Duration = Duration::from_millis(200);
@@ -107,12 +108,29 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
     };
 
     let mut last_info = MediaInfo::default();
+    let mut last_session: Option<String> = None;
+    // When a player reports no timeline, the position is derived from the wall
+    // clock instead: (start instant, offset at that instant).
+    let mut free_run: Option<(Instant, i64)> = None;
     let mut last_report: Option<Report> = None;
     let mut last_meta_poll: Option<Instant> = None;
     let mut open = false;
 
     while !stop.load(Ordering::SeqCst) {
-        let session = manager.GetCurrentSession().ok().filter(|s| s.GetPlaybackInfo().is_ok());
+        let session = pick_session(&manager);
+        let session_id = session
+            .as_ref()
+            .and_then(|s| s.SourceAppUserModelId().ok())
+            .map(|id| id.to_string());
+        if session_id != last_session {
+            // A different player owns the screen: its timeline is unrelated to
+            // the last one, so re-read both metadata and position at once.
+            last_session = session_id;
+            last_meta_poll = None;
+            last_report = None;
+            last_info = MediaInfo::default();
+            free_run = None;
+        }
 
         let Some(session) = session else {
             if open {
@@ -184,6 +202,8 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
                 };
                 let changed = info != last_info;
                 if changed {
+                    // A new track restarts the free-running estimate.
+                    free_run = None;
                     last_info = info.clone();
                     let _ = tx.send(Event::Session(info.clone()));
                 }
@@ -197,6 +217,21 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
                     }
                 }
             }
+        }
+
+        // Sessions that never report a timeline (NetEase and KuGou among them)
+        // claim to be playing while the position stays at zero. Without a
+        // fallback the overlay would sit on the first line forever.
+        let mut position_ms = position_ms;
+        let mut updated_filetime = updated_filetime;
+        if timeline_usable(start_ms, end_ms, position_ms) {
+            free_run = None;
+        } else if playing {
+            let (anchor, offset) = *free_run.get_or_insert((Instant::now(), 0));
+            position_ms = offset + anchor.elapsed().as_millis() as i64;
+            updated_filetime = crate::model::filetime_now();
+        } else {
+            free_run = None;
         }
 
         let report = Report {
@@ -219,10 +254,131 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
     }
 }
 
+/// The session worth showing.
+///
+/// Several players publish at once. Windows nominates one as current, but it
+/// picks by recent interaction rather than by playback, and it returns nothing
+/// at all when every player is idle. Prefer whichever session is actually
+/// playing, then the current one, then the first that answers.
+fn pick_session(manager: &SessionManager) -> Option<Session> {
+    // Debug aid: LYR_SMTC_APP=cloudmusic pins the watcher to one player.
+    let wanted = std::env::var("LYR_SMTC_APP").ok().map(|a| a.to_lowercase());
+    let current = manager.GetCurrentSession().ok();
+    let current_id = current.as_ref().and_then(|s| s.SourceAppUserModelId().ok());
+
+    let mut playing: Option<Session> = None;
+    let mut any: Option<Session> = None;
+    if let Ok(sessions) = manager.GetSessions() {
+        for index in 0..sessions.Size().unwrap_or(0) {
+            let Ok(session) = sessions.GetAt(index) else { continue };
+            let Ok(playback) = session.GetPlaybackInfo() else { continue };
+            let status = playback.PlaybackStatus().map(|s| s.0).unwrap_or(0);
+            if status_playing(status).unwrap_or(false) {
+                let is_current = match (&session.SourceAppUserModelId().ok(), &current_id) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => false,
+                };
+                if playing.is_none() || is_current {
+                    playing = Some(session.clone());
+                }
+            }
+            if let Some(wanted) = &wanted {
+                let app = session
+                    .SourceAppUserModelId()
+                    .map(|h| h.to_string().to_lowercase())
+                    .unwrap_or_default();
+                if app.contains(wanted.as_str()) {
+                    return Some(session);
+                }
+            }
+            if any.is_none() {
+                any = Some(session);
+            }
+        }
+    }
+
+    playing
+        .or_else(|| current.filter(|s| s.GetPlaybackInfo().is_ok()))
+        .or(any)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Report {
     position_ms: i64,
     updated_filetime: i64,
     playing: bool,
     rate_bits: u64,
+}
+
+/// Every session the system knows about, in the order it reports them.
+pub fn sessions() -> Vec<SessionInfo> {
+    let mut out = Vec::new();
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+    let Ok(manager) = SessionManager::RequestAsync().and_then(|op| op.get()) else {
+        return out;
+    };
+    let Ok(sessions) = manager.GetSessions() else {
+        return out;
+    };
+    for index in 0..sessions.Size().unwrap_or(0) {
+        let Ok(session) = sessions.GetAt(index) else { continue };
+        let mut info = SessionInfo::default();
+        info.app = session
+            .SourceAppUserModelId()
+            .map(|h| h.to_string())
+            .unwrap_or_default();
+        if let Ok(playback) = session.GetPlaybackInfo() {
+            let status = playback.PlaybackStatus().map(|s| s.0).unwrap_or(0);
+            info.playing = status_playing(status).unwrap_or(false);
+        }
+        if let Ok(timeline) = session.GetTimelineProperties() {
+            info.position_ms = timeline
+                .Position()
+                .map(|ts| timespan_ms(ts.Duration))
+                .unwrap_or(0);
+            let start = timeline.StartTime().map(|ts| timespan_ms(ts.Duration)).unwrap_or(0);
+            let end = timeline.EndTime().map(|ts| timespan_ms(ts.Duration)).unwrap_or(0);
+            info.duration_ms = Some(end - start).filter(|d| *d > 0);
+        }
+        if let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
+            info.title = props.Title().map(|h| h.to_string()).unwrap_or_default();
+            info.artist = props.Artist().map(|h| h.to_string()).unwrap_or_default();
+            info.album = props.AlbumTitle().map(|h| h.to_string()).unwrap_or_default();
+            if let Ok(genres) = props.Genres() {
+                for index in 0..genres.Size().unwrap_or(0) {
+                    if let Ok(value) = genres.GetAt(index) {
+                        info.genres.push(value.to_string());
+                    }
+                }
+            }
+        }
+        out.push(info);
+    }
+    out
+}
+
+/// Whether a session's own timeline can be trusted.
+///
+/// A session with no end time and a position of zero publishes nothing useful,
+/// which is what the NetEase and KuGou clients do while claiming to play.
+fn timeline_usable(start_ms: i64, end_ms: i64, position_ms: i64) -> bool {
+    end_ms > start_ms && position_ms > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::timeline_usable;
+
+    #[test]
+    fn a_real_timeline_is_usable() {
+        assert!(timeline_usable(0, 260_480, 13_640));
+    }
+
+    #[test]
+    fn a_session_without_a_timeline_is_not() {
+        assert!(!timeline_usable(0, 0, 0));
+        assert!(!timeline_usable(0, 0, 5_000));
+    }
 }

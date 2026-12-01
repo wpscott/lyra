@@ -42,6 +42,22 @@ fn normalize(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
+/// One session as the system reports it, for diagnostics and for choosing
+/// between several players.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionInfo {
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub playing: bool,
+    pub position_ms: i64,
+    pub duration_ms: Option<i64>,
+    /// The genres field, where some bridges publish a track id.
+    pub genres: Vec<String>,
+}
+
+/// Something the host has to react to.
 /// Something the host has to react to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
