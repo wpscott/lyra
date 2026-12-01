@@ -297,8 +297,8 @@ convention and the lifecycle are exercised across the DLL boundary.
 ./scripts/make-obs-lib.ps1      # import library from the installed obs.dll
 cargo build -p lyr-obs --release
 # OBS 33 and later: copy lyric_obs.dll into
-#   <obs>/plugins/lyric-obs/            (portable) or
-#   C:\ProgramData\obs-studio\plugins\lyric-obs\
+#   <obs>/plugins/lyric_obs/            (portable) or
+#   C:\ProgramData\obs-studio\plugins\lyric_obs\
 # OBS 32 and earlier: copy it into <obs>/obs-plugins/64bit/
 # then add a "Lyric Overlay" source to a scene
 ```
@@ -329,6 +329,10 @@ clock, so it shifts the timeline rather than the text. A family name resolves
 through the Windows font registry, so `Segoe UI` or `Impact` work without a
 file path.
 
+The source properties carry the same repair buttons as the cache tool: *Forget
+the current lyric* refuses the document being shown and resolves the track again,
+and *Trust this track again* clears those refusals.
+
 The same DLL registers a second source, `Lyric Spectrum`. It reads the final
 audio mix through `obs_add_raw_audio_callback`, runs the 64-band analyser in
 `lyr-spectrum`, and draws bars in the low-to-high colours. Its properties are
@@ -349,8 +353,10 @@ alpha, so the premultiplied canvas is un-premultiplied on the way in.
 - `lyric-overlay-<version>.zip`: `lyric_overlay.dll`, `lyric_overlay.lib`,
   `include/lyric_overlay.h`, the README and both licence files.
 - `lyric-obs-<version>.zip`: `lyric_obs.dll` in both layouts OBS accepts — the
-  `plugins/lyric-obs/` folder OBS 33 reads first, and the legacy
+  `plugins/lyric_obs/` folder OBS 33 reads first, and the legacy
   `obs-plugins/64bit/` one older versions read — with the same documents.
+  The folder must be named after the module: OBS looks for
+  `plugins/<name>/<name>.dll`.
 
 The OBS plugin is built against the 30.0.0 libobs ABI and loads unchanged on
 later versions: the source struct is registered with its size, so a newer host
