@@ -30,6 +30,7 @@ struct Args {
     library: Option<String>,
     art: Option<String>,
     notice: Option<String>,
+    bench: Option<u32>,
 }
 
 fn main() -> ExitCode {
@@ -133,6 +134,35 @@ fn main() -> ExitCode {
         }
     }
 
+    if let Some(frames) = args.bench {
+        let metrics = renderer.metrics();
+        let builder = Builder::new(&lyrics, &theme, &metrics, args.width, args.height)
+            .with_notice(args.notice.as_deref());
+        let mut cursor = lyrics.cursor();
+        let mut samples = Vec::with_capacity(frames as usize);
+        for frame in 0..frames {
+            let t = args.at + (frame as i64) * 16;
+            let start = std::time::Instant::now();
+            let scene = builder.build(t, &mut cursor);
+            renderer.render(&scene);
+            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mean: f64 = samples.iter().sum::<f64>() / samples.len() as f64;
+        let p95 = samples[((samples.len() as f64 * 0.95) as usize).min(samples.len() - 1)];
+        println!(
+            "bench {}x{}: {:.2} ms mean, {:.2} ms p95, {:.2} ms max, {:.0} fps  ({})",
+            args.width,
+            args.height,
+            mean,
+            p95,
+            samples[samples.len() - 1],
+            1000.0 / mean,
+            if renderer.has_artwork() { "artwork" } else { "no artwork" }
+        );
+        return ExitCode::SUCCESS;
+    }
+
     let metrics = renderer.metrics();
     let builder = Builder::new(&lyrics, &theme, &metrics, args.width, args.height).with_notice(args.notice.as_deref());
     let mut cursor = lyrics.cursor();
@@ -164,8 +194,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         Some(first) if first == "--help" || first == "-h" => {
             println!("usage: lyr-demo [lyrics-file] [--at MS] [--out PNG] [--width N] [--height N] [--font PATH]");
             println!();
-            println!("       [--art PATH] [--backdrop light|dark|none] [--shadow none]");
-            println!("       [--window [--follow [--seconds N]]] [--cache DIR] [--library DIR]");
+            println!("       [--art PATH] [--notice TEXT] [--backdrop light|dark|none] [--shadow none]");
+            println!("       [--window [--follow [--seconds N]]] [--cache DIR] [--library DIR] [--bench N]");
             println!();
             println!("without a file, --window --follow resolves lyrics for the playing track");
             return Ok(None);
@@ -191,6 +221,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         library: None,
         art: None,
         notice: None,
+        bench: None,
     };
     let collected: Vec<String> = args.collect();
     let mut i = 0;
@@ -231,6 +262,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--shadow" => {
                 out.shadow = value()?;
+                i += 2;
+            }
+            "--bench" => {
+                out.bench = Some(value()?.parse::<u32>().map_err(|_| "--bench needs a frame count".to_string())?);
                 i += 2;
             }
             "--notice" => {

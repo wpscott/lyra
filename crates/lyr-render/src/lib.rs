@@ -130,9 +130,76 @@ impl Canvas {
         let y0 = rect.y.floor().max(0.0) as i32;
         let x1 = (rect.right().ceil() as i32).min(self.width as i32);
         let y1 = (rect.bottom().ceil() as i32).min(self.height as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+
+        // `fill_rect` computes the colour once per rect: a full-canvas fill at
+        // 4K is eight million pixels, so per-pixel float work costs more than the
+        // rest of the frame put together.
+        let alpha = (color.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        let src = [
+            (color.b.clamp(0.0, 1.0) * 255.0 + 0.5) as u32,
+            (color.g.clamp(0.0, 1.0) * 255.0 + 0.5) as u32,
+            (color.r.clamp(0.0, 1.0) * 255.0 + 0.5) as u32,
+        ];
+        let stride = self.width as usize;
+
         for y in y0..y1 {
-            for x in x0..x1 {
-                self.blend(x, y, color, 1.0);
+            let start = (y as usize * stride + x0 as usize) * 4;
+            let end = (y as usize * stride + x1 as usize) * 4;
+            let row = &mut self.pixels[start..end];
+            if alpha >= 255 {
+                for px in row.chunks_exact_mut(4) {
+                    px[0] = src[0] as u8;
+                    px[1] = src[1] as u8;
+                    px[2] = src[2] as u8;
+                    px[3] = 255;
+                }
+            } else {
+                let inv = 255 - alpha;
+                for px in row.chunks_exact_mut(4) {
+                    for channel in 0..3 {
+                        px[channel] =
+                            ((src[channel] * alpha + px[channel] as u32 * inv) / 255) as u8;
+                    }
+                    px[3] = ((alpha * 255 + px[3] as u32 * inv) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+
+    /// Fill a rect over an empty (transparent) canvas.
+    ///
+    /// Blending a colour onto transparent black only needs the premultiplied
+    /// value, so this is a constant write rather than a read-modify-write. It
+    /// covers the common first command: a full-frame panel behind the text.
+    pub fn fill_over_empty(&mut self, rect: Rect, color: Color) {
+        if color.a <= 0.0 {
+            return;
+        }
+        let x0 = rect.x.floor().max(0.0) as i32;
+        let y0 = rect.y.floor().max(0.0) as i32;
+        let x1 = (rect.right().ceil() as i32).min(self.width as i32);
+        let y1 = (rect.bottom().ceil() as i32).min(self.height as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+
+        let alpha = (color.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        let pixel = [
+            (color.b.clamp(0.0, 1.0) * alpha as f32 + 0.5) as u8,
+            (color.g.clamp(0.0, 1.0) * alpha as f32 + 0.5) as u8,
+            (color.r.clamp(0.0, 1.0) * alpha as f32 + 0.5) as u8,
+            alpha as u8,
+        ];
+        let stride = self.width as usize;
+
+        for y in y0..y1 {
+            let start = (y as usize * stride + x0 as usize) * 4;
+            let end = (y as usize * stride + x1 as usize) * 4;
+            for px in self.pixels[start..end].chunks_exact_mut(4) {
+                px.copy_from_slice(&pixel);
             }
         }
     }
@@ -309,14 +376,25 @@ impl Renderer {
         let Renderer { font, masks, canvas, backdrop, .. } = self;
         canvas.clear();
 
+        // The renderer writes pixels directly while the canvas is still empty,
+        // which is what makes a full-frame panel cheap at 4K.
+        let mut touched = false;
         for cmd in &scene.cmds {
             match cmd {
                 Cmd::Backdrop { opacity, .. } => {
                     if let Some(background) = backdrop.as_ref() {
                         artwork::blit_opaque(canvas, background, *opacity);
+                        touched = true;
                     }
                 }
-                Cmd::Rect { rect, color } => canvas.fill_rect(*rect, *color),
+                Cmd::Rect { rect, color } => {
+                    if touched {
+                        canvas.fill_rect(*rect, *color);
+                    } else {
+                        canvas.fill_over_empty(*rect, *color);
+                    }
+                    touched = true;
+                }
                 Cmd::Glyph { rect, ch, color, layer, size_px } => {
                     if *layer == Layer::Shadow && color.a <= 0.0 {
                         continue;

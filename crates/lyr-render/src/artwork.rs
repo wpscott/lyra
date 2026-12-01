@@ -237,8 +237,7 @@ pub fn blit_opaque(canvas: &mut Canvas, bg: &[u8], opacity: f32) {
     let len = canvas.pixels.len().min(bg.len());
     for i in (0..len).step_by(4) {
         if alpha >= 1.0 {
-            canvas.pixels[i..i + 3].copy_from_slice(&bg[i..i + 3]);
-            canvas.pixels[i + 3] = 255;
+            canvas.pixels[i..i + 4].copy_from_slice(&bg[i..i + 4]);
         } else {
             for c in 0..3 {
                 canvas.pixels[i + c] = (bg[i + c] as f32 * alpha) as u8;
