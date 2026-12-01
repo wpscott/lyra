@@ -190,6 +190,9 @@ Contract details worth knowing:
   defaults, while a full struct carries the font family, size and colours.
 - A family name is resolved through the Windows font registry, so `font_family`
   takes `Segoe UI` rather than a path; `font_path` still wins when both are set.
+- `font_style` is a bit set: 1 bold, 2 italic. A family without the requested
+  cut falls back to the closest one it ships. Lookup reads the per-user font key
+  first, then the machine key.
 - Errors are negative codes plus a thread-local message from `lyr_last_error`.
 - Events are JSON on the runtime thread: `READY`, `TRACK`, `LYRICS`, `LINE`,
   `CLOSED`, `ERROR`, `STOPPED`. A host that wants to draw its own UI can set no
@@ -232,9 +235,9 @@ Four things had to be right, and each was wrong at least once:
   declares plain `OBS_SOURCE_VIDEO`, binds its texture to the default effect's
   `image` parameter and calls `gs_draw_sprite`.
 
-Properties: width, height, font family, font size, sung, unsung and idle
-colours (OBS colour values are `0xBBGGRR`), a lyric offset in milliseconds, and
-an artwork file used when the player publishes none. The offset goes straight to
+Properties: width, height, font family, weight, style, font size, sung, unsung
+and idle colours (OBS colour values are `0xBBGGRR`), a lyric offset in
+milliseconds, and an artwork file used when the player publishes none. The offset goes straight to
 the clock, so it shifts the timeline rather than the text. A family name
 resolves through the Windows font registry, so `Segoe UI` or `Impact` work
 without a file path.

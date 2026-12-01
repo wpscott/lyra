@@ -22,6 +22,8 @@ struct Args {
     height: u32,
     font: Option<String>,
     font_family: Option<String>,
+    font_bold: bool,
+    font_italic: bool,
     font_px: Option<f32>,
     sung: Option<String>,
     unsung: Option<String>,
@@ -76,7 +78,7 @@ fn main() -> ExitCode {
 
     let source = match (&args.font, &args.font_family) {
         (Some(path), _) => FontSource::new(path),
-        (None, Some(family)) => match FontSource::named(family) {
+        (None, Some(family)) => match FontSource::styled(family, args.font_bold, args.font_italic) {
             Some(source) => source,
             None => {
                 eprintln!("error: no font family {family:?} on this machine");
@@ -259,6 +261,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         height: 720,
         font: None,
         font_family: None,
+        font_bold: false,
+        font_italic: false,
         font_px: None,
         sung: None,
         unsung: None,
@@ -297,6 +301,22 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--font-family" => {
                 out.font_family = Some(value()?);
+                i += 2;
+            }
+            "--font-weight" => {
+                out.font_bold = match value()?.to_ascii_lowercase().as_str() {
+                    "bold" => true,
+                    "normal" => false,
+                    other => return Err(format!("--font-weight expects bold or normal, got {other:?}")),
+                };
+                i += 2;
+            }
+            "--font-style" => {
+                out.font_italic = match value()?.to_ascii_lowercase().as_str() {
+                    "italic" => true,
+                    "normal" => false,
+                    other => return Err(format!("--font-style expects italic or normal, got {other:?}")),
+                };
                 i += 2;
             }
             "--font-size" => {

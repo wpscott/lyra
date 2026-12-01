@@ -76,6 +76,7 @@ typedef struct LyrOptions {
     uint32_t sung;            /* 0xRRGGBB, 0 keeps the default */
     uint32_t unsung;          /* 0xRRGGBB, 0 keeps the default */
     uint32_t idle;            /* 0xRRGGBB, 0 keeps the default */
+    uint32_t font_style;      /* 1 bold, 2 italic, 0 keeps the default */
 } LyrOptions;
 
 uint32_t lyr_abi_version(void);

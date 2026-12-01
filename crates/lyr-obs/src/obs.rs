@@ -101,8 +101,16 @@ extern "C" {
 
     pub fn obs_data_set_default_int(settings: *mut c_void, name: *const c_char, value: i64);
     pub fn obs_data_get_int(settings: *mut c_void, name: *const c_char) -> i64;
+    pub fn obs_data_set_default_bool(settings: *mut c_void, name: *const c_char, value: bool);
+    pub fn obs_data_get_bool(settings: *mut c_void, name: *const c_char) -> bool;
     pub fn obs_data_set_default_string(settings: *mut c_void, name: *const c_char, value: *const c_char);
     pub fn obs_data_get_string(settings: *mut c_void, name: *const c_char) -> *const c_char;
+
+    pub fn obs_properties_add_bool(
+        props: *mut c_void,
+        name: *const c_char,
+        description: *const c_char,
+    ) -> *mut c_void;
 
     pub fn obs_properties_add_color(
         props: *mut c_void,
