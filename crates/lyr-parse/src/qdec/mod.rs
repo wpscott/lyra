@@ -1,10 +1,11 @@
 //! QQ Music's DES, which is not standard DES.
 //!
-//! This file is the Rust port that ships in `amll-lyric` (MIT), itself a port
-//! of `SuJiKiNen/LyricDecoder`'s `QQMusicDES/des.c`, itself derived from Brad
-//! Conte's `des.c`. The warnings at the top of `des.rs` are the authors' own and
-//! they matter: this implementation is deliberately not standard DES, and only
-//! QQ's lyric payloads are supposed to come out of it.
+//! A port of `DESHelper.cs` from `WXRIW/QQMusicDecoder` (MIT), which adapts
+//! Brad Conte's public-domain `des.c` to QQ's S-boxes and bit order. It is
+//! deliberately not standard DES, and only QQ's lyric payloads are supposed to
+//! come out of it. The port is checked against the reference implementation
+//! directly: encrypting `12345678` under QQ's key yields `015ea69c23303cee` in
+//! both.
 //!
 //! It lives here because the standard `des` crate produces garbage on a real
 //! EQRC payload — verified against `lyric_download.fcg`, where the crate's
