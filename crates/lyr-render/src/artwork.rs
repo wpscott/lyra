@@ -228,6 +228,38 @@ pub fn compose(art: &Artwork, width: u32, height: u32, blur_px: f32, scrim: f32)
     out
 }
 
+/// Copy a window out of a larger BGRA image onto the canvas.
+///
+/// The backdrop is composed with an overscan margin so a slow drift can move
+/// the window without exposing an edge.
+pub fn blit_window(canvas: &mut Canvas, bg: &[u8], bg_width: u32, offset_x: u32, offset_y: u32, opacity: f32) {
+    let alpha = opacity.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    let (width, height) = (canvas.width, canvas.height);
+    let row_pixels = width as usize;
+    let bg_stride = bg_width as usize;
+    if bg_width < width || bg.len() < (bg_stride * (offset_y as usize + height as usize) * 4) {
+        return;
+    }
+    for y in 0..height as usize {
+        let source = ((offset_y as usize + y) * bg_stride + offset_x as usize) * 4;
+        let target = y * row_pixels * 4;
+        let row = &bg[source..source + row_pixels * 4];
+        let destination = &mut canvas.pixels[target..target + row_pixels * 4];
+        if alpha >= 1.0 {
+            destination.copy_from_slice(row);
+        } else {
+            for (dst, src) in destination.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+                for channel in 0..4 {
+                    dst[channel] = (src[channel] as f32 * alpha) as u8;
+                }
+            }
+        }
+    }
+}
+
 /// Blit an opaque BGRA image onto a canvas with a constant opacity.
 pub fn blit_opaque(canvas: &mut Canvas, bg: &[u8], opacity: f32) {
     let alpha = opacity.clamp(0.0, 1.0);

@@ -288,6 +288,8 @@ pub struct Renderer {
     backdrop: Option<Vec<u8>>,
     backdrop_key: Option<BackdropKey>,
     artwork_generation: u64,
+    backdrop_margin: u32,
+    backdrop_width: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -313,6 +315,8 @@ impl Renderer {
             backdrop: None,
             backdrop_key: None,
             artwork_generation: 0,
+            backdrop_margin: 0,
+            backdrop_width: 0,
         })
     }
 
@@ -349,11 +353,24 @@ impl Renderer {
         if self.backdrop_key == Some(key) && self.backdrop.is_some() {
             return;
         }
+        // Overscan: the drift moves the visible window inside this margin.
+        let margin = (width / 20).clamp(8, 200);
+        self.backdrop_margin = margin;
+        self.backdrop_width = width + margin * 2;
         self.backdrop = self
             .artwork
             .as_ref()
-            .map(|art| artwork::compose(art, width, height, blur, scrim));
+            .map(|art| artwork::compose(art, width + margin * 2, height + margin * 2, blur, scrim));
         self.backdrop_key = Some(key);
+    }
+
+    /// Offset of the visible window inside the backdrop, as a slow drift.
+    fn backdrop_offset(&self, time_ms: i64) -> (u32, u32) {
+        let t = time_ms as f32 / 1000.0;
+        let margin = self.backdrop_margin as f32;
+        let x = margin * (1.0 + (t * 0.075).sin());
+        let y = margin * (1.0 + (t * 0.051).cos());
+        (x.round() as u32, y.round() as u32)
     }
 
     #[cfg(test)]
@@ -379,6 +396,8 @@ impl Renderer {
 
         // Destructure so the glyph cache, the backdrop and the canvas can be
         // borrowed at the same time; going through `self` twice does not compile.
+        let (drift_x, drift_y) = self.backdrop_offset(scene.time_ms);
+        let backdrop_width = self.backdrop_width;
         let Renderer { font, masks, canvas, backdrop, .. } = self;
         canvas.clear();
 
@@ -389,7 +408,7 @@ impl Renderer {
             match cmd {
                 Cmd::Backdrop { opacity, .. } => {
                     if let Some(background) = backdrop.as_ref() {
-                        artwork::blit_opaque(canvas, background, *opacity);
+                        artwork::blit_window(canvas, background, backdrop_width, drift_x, drift_y, *opacity);
                         touched = true;
                     }
                 }
@@ -559,5 +578,41 @@ mod tests {
         let Some(mut renderer) = renderer() else { return };
         let _ = renderer.mask('\u{10FFFD}', 20.0);
         let _ = renderer.mask('\0', 20.0);
+    }
+    #[test]
+    fn backdrop_drifts_and_stays_opaque() {
+        let source = match FontSource::system() {
+            Some(source) => source,
+            None => return,
+        };
+        let mut renderer = Renderer::new(96, 48, &source).expect("renderer");
+
+        // A gradient cover, so a shifted window samples different pixels.
+        let mut rgba = Vec::new();
+        for y in 0..8u32 {
+            for x in 0..8u32 {
+                rgba.extend_from_slice(&[(x * 31) as u8, (y * 31) as u8, 90, 255]);
+            }
+        }
+        let png = png::encode(8, 8, &rgba);
+        assert!(renderer.set_artwork(Some(&png)));
+
+        let scene_at = |time_ms: i64| Scene {
+            width: 96,
+            height: 48,
+            time_ms,
+            line_index: None,
+            cmds: vec![Cmd::Backdrop { opacity: 1.0, blur: 4.0, scrim: 0.2 }],
+        };
+
+        let first = renderer.render(&scene_at(0)).to_vec();
+        let later = renderer.render(&scene_at(45_000)).to_vec();
+
+        assert_ne!(first, later, "the backdrop moves over time");
+        assert!(
+            first.chunks_exact(4).all(|p| p[3] == 255),
+            "the drift never exposes an unpainted edge"
+        );
+        assert!(later.chunks_exact(4).all(|p| p[3] == 255));
     }
 }
