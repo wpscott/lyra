@@ -114,6 +114,9 @@ session at all, which is why the fixture exists.
   on any monitor by index.
 - Lyric lookup: local files, cache, LRCLIB with duration-weighted matching. A
   filename is scored as "Artist - Title" and as "Title - Artist".
+- Matching rejects a candidate whose duration is more than ten seconds off,
+  compares multi-artist strings one artist at a time, and retries a bracketed
+  title without its suffix.
 - Album art from the media session or a file, composed into a blurred,
   desaturated backdrop once per track and drifting slowly behind the text.
 - The sung colour can come from the cover: the most vivid hue becomes the

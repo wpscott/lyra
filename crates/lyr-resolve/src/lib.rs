@@ -208,19 +208,39 @@ impl Resolver {
             Err(message) => return Err(ResolveError::Network(message)),
         }
 
-        let tracks = client.search(&query).map_err(ResolveError::Network)?;
+        let mut best = self.search(&client, key, &query)?;
+        if best.is_none() {
+            // A title like "Cruel Summer (Live)" is often stored without the
+            // suffix, so retry once with the brackets removed.
+            let simple = matcher::simplify(&query.title);
+            if simple != query.title && !simple.is_empty() {
+                let mut retry = query.clone();
+                retry.title = simple;
+                best = self.search(&client, key, &retry)?;
+            }
+        }
+        Ok(best)
+    }
+
+    /// One fuzzy search, returning the first candidate above the threshold.
+    fn search(
+        &self,
+        client: &lrclib::Client<'_>,
+        key: &TrackKey,
+        query: &lrclib::Query,
+    ) -> Result<Option<Resolved>, ResolveError> {
+        let tracks = client.search(query).map_err(ResolveError::Network)?;
         for track in tracks {
             if !track.is_synced() {
                 continue;
             }
-            if lrclib::score(&query, &track) < self.min_score {
+            if lrclib::score(query, &track) < self.min_score {
                 break; // sorted by score, nothing better follows
             }
             if let Some(found) = self.accept_track(key, &track, Source::LrclibSearch) {
                 return Ok(Some(found));
             }
         }
-
         Ok(None)
     }
 

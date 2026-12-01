@@ -9,6 +9,22 @@
 const DASHES: [&str; 4] = [" - ", " – ", " — ", "-"];
 
 /// Lowercase, drop bracketed asides, keep letters and digits.
+/// Drop bracketed suffixes, keeping the readable casing: a search for
+/// "Cruel Summer (Live)" is worth retrying as "Cruel Summer".
+pub fn simplify(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut depth = 0u32;
+    for ch in input.chars() {
+        match ch {
+            '(' | '[' | '{' | '（' | '【' | '〔' => depth += 1,
+            ')' | ']' | '}' | '）' | '】' | '〕' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ").trim().trim_end_matches('-').trim().to_string()
+}
+
 pub fn normalize(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut depth = 0u32;
@@ -105,23 +121,102 @@ pub fn title_score(a: &str, b: &str) -> f32 {
 }
 
 pub fn artist_score(a: &str, b: &str) -> f32 {
-    let a = normalize(a);
-    let b = normalize(b);
-    if a.is_empty() || b.is_empty() {
+    let na = normalize(a);
+    let nb = normalize(b);
+    if na.is_empty() || nb.is_empty() {
         return 0.0;
     }
-    if a == b {
+    if na == nb {
         return 1.0;
     }
-    if a.contains(&b) || b.contains(&a) {
-        return 0.8;
+
+    // A whole-string containment is a signal, but a component that matches
+    // exactly is stronger, so start from the weaker score.
+    let mut best: f32 = if na.contains(&nb) || nb.contains(&na) { 0.8 } else { 0.0 };
+
+    // Split the raw strings first: normalising drops the separators, and with
+    // them the chance to compare one artist at a time.
+    let left: Vec<String> = components(a)
+        .iter()
+        .map(|part| normalize(part))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let right: Vec<String> = components(b)
+        .iter()
+        .map(|part| normalize(part))
+        .filter(|part| !part.is_empty())
+        .collect();
+    for l in &left {
+        for r in &right {
+            if l == r {
+                best = best.max(1.0);
+            } else if l.contains(r) || r.contains(l) {
+                best = best.max(0.8);
+            } else {
+                best = best.max(overlap(l, r) * 0.9);
+            }
+        }
     }
-    // Multiple artists are often listed in a different order or with separators.
-    let overlap_score = overlap(&a, &b);
-    if overlap_score > 0.0 {
-        overlap_score * 0.9
-    } else {
-        0.0
+    best.max(overlap(&na, &nb) * 0.9)
+}
+
+/// Split an artist string on the separators players and taggers use.
+pub fn components(artist: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut chars = artist.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let split = matches!(ch, '/' | '&' | ',' | '、' | '，' | '×' | '+' | ';' )
+            || (ch == ' ' && matches!(chars.peek(), Some('f') | Some('F')));
+        if split {
+            let piece = current.trim();
+            if !piece.is_empty() {
+                out.push(piece.to_string());
+            }
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    let piece = current.trim();
+    if !piece.is_empty() {
+        out.push(piece.to_string());
+    }
+    out.retain(|part| !is_feature_marker(part));
+    out = out.iter().map(|part| strip_feature_prefix(part)).collect();
+    out.retain(|part| !part.is_empty());
+    if out.is_empty() {
+        out.push(artist.to_string());
+    }
+    out
+}
+/// "feat", "ft" and "featuring" join artists rather than naming one.
+fn is_feature_marker(part: &str) -> bool {
+    let lower = part.trim().to_lowercase();
+    matches!(lower.as_str(), "feat" | "feat." | "ft" | "ft." | "featuring")
+}
+
+/// Drop a leading "feat." or "ft." from a component.
+fn strip_feature_prefix(part: &str) -> String {
+    let lower = part.to_lowercase();
+    for prefix in ["featuring", "feat.", "feat", "ft.", "ft"] {
+        if lower.starts_with(prefix) {
+            return part[prefix.len()..]
+                .trim_start_matches([' ', '.', ':' ])
+                .trim()
+                .to_string();
+        }
+    }
+    part.trim().to_string()
+}
+
+
+/// Two durations that cannot be the same recording. Files and API records are
+/// rarely off by more than ten seconds when they are the same track.
+pub fn duration_rejects(a: Option<i64>, b: Option<i64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() > 10_000,
+        _ => false,
     }
 }
 
@@ -152,14 +247,18 @@ pub fn combined(title: f32, artist: f32, duration: Option<f32>) -> f32 {
 pub fn score_candidate(
     title: &str,
     artist: &str,
+    duration_ms: Option<i64>,
     candidate_title: &str,
     candidate_artist: &str,
     candidate_duration_ms: Option<i64>,
 ) -> f32 {
+    if duration_rejects(duration_ms, candidate_duration_ms) {
+        return 0.0;
+    }
     combined(
         title_score(title, candidate_title),
         artist_score(artist, candidate_artist),
-        duration_score(candidate_duration_ms, candidate_duration_ms),
+        duration_score(duration_ms, candidate_duration_ms),
     )
 }
 
@@ -178,10 +277,7 @@ pub fn score_file(stem: &str, title: &str, artist: &str, duration_ms: Option<i64
     // Files are named both ways round, so score the stem as written and
     // with the halves swapped, then keep the better reading.
     match split_stem(stem) {
-        Some((first, second)) => {
-            let direct = score_of(&first, &second).max(score_of(&second, &first));
-            direct
-        }
+        Some((first, second)) => score_of(&first, &second).max(score_of(&second, &first)),
         None => score_of("", stem),
     }
 }
@@ -269,5 +365,46 @@ mod tests {
     fn a_plain_stem_still_matches_on_the_title() {
         let score = score_file("Cruel Summer", "Cruel Summer", "Taylor Swift", None);
         assert!(score > 0.5, "{score}");
+    }
+
+    #[test]
+    fn artist_components_split_on_the_usual_separators() {
+        assert_eq!(components("A / B"), vec!["A", "B"]);
+        assert_eq!(components("A & B"), vec!["A", "B"]);
+        assert_eq!(components("A、B"), vec!["A", "B"]);
+        assert_eq!(components("A feat. B"), vec!["A", "B"]);
+        assert_eq!(components("A"), vec!["A"]);
+    }
+
+    #[test]
+    fn a_player_that_lists_every_artist_still_matches_one_of_them() {
+        let score = artist_score("Daryl Hall & John Oates", "Daryl Hall");
+        assert!(score > 0.9, "{score}");
+        let score = artist_score("米津玄師 / 菅田将暉", "菅田将暉");
+        assert!(score > 0.9, "{score}");
+    }
+
+    #[test]
+    fn a_duration_far_off_rejects_the_candidate() {
+        let close = score_candidate("Song", "Artist", Some(200_000), "Song", "Artist", Some(201_000));
+        let far = score_candidate("Song", "Artist", Some(200_000), "Song", "Artist", Some(260_000));
+        assert!(close > 0.95, "{close}");
+        assert_eq!(far, 0.0, "{far}");
+    }
+
+    #[test]
+    fn a_right_title_with_the_wrong_artist_scores_lower_than_a_full_match() {
+        let full = score_candidate("Cruel Summer", "Taylor Swift", Some(178_000), "Cruel Summer", "Taylor Swift", Some(178_500));
+        let wrong = score_candidate("Cruel Summer", "Taylor Swift", Some(178_000), "Cruel Summer", "Someone Else", Some(178_500));
+        assert!(full > 0.95, "{full}");
+        assert!(wrong < full - 0.2, "{wrong} against {full}");
+    }
+
+    #[test]
+    fn simplify_keeps_the_title_and_drops_the_suffix() {
+        assert_eq!(simplify("Cruel Summer (Live)"), "Cruel Summer");
+        assert_eq!(simplify("Song - Remastered 2011"), "Song - Remastered 2011");
+        assert_eq!(simplify("Song 【Live】"), "Song");
+        assert_eq!(simplify("Plain"), "Plain");
     }
 }
