@@ -100,9 +100,11 @@ session at all, which is why the fixture exists.
 - Several players at once: every session is enumerated, and the one that is
   playing wins, then the one Windows calls current.
 - Players that publish no timeline (NetEase and KuGou do this) fall back to a
-  wall-clock estimate so the lyrics still advance. `LYR_SMTC_APP=cloudmusic`
-  pins the watcher to one player for testing, and `smtc-probe --list` prints
-  every live session.
+  wall-clock estimate so the lyrics still advance.
+- Testing one player at a time: `smtc-probe --list` prints every live session,
+  `smtc-probe --solo cloudmusic` pauses the others and plays that one, and
+  `LYR_SMTC_APP=cloudmusic` pins the watcher to it. `--play`, `--pause`,
+  `--toggle`, `--next`, `--prev` and `--seek <ms>` address one player too.
 - A clock that survives sparse, sometimes stale reports, with seek detection and
   a decaying correction that never jumps.
 - Karaoke layout for syllable-synced and line-synced files, drawn as one

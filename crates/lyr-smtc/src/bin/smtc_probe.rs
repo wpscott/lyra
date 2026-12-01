@@ -24,6 +24,31 @@ fn main() {
         .and_then(|w| w[1].parse::<u64>().ok())
         .unwrap_or(6);
 
+    // Control mode: smtc-probe --solo kugou, --pause all, --seek 30000 qq
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some(index) = argv.iter().position(|a| a.starts_with("--solo") || a.starts_with("--play") || a.starts_with("--pause") || a.starts_with("--toggle") || a.starts_with("--next") || a.starts_with("--prev") || a.starts_with("--seek")) {
+        let verb = argv[index].trim_start_matches('-').to_string();
+        let target = argv.get(index + 1).cloned().unwrap_or_default();
+        let command = match verb.as_str() {
+            "solo" => lyr_smtc::Command::Solo,
+            "play" => lyr_smtc::Command::Play,
+            "pause" => lyr_smtc::Command::Pause,
+            "toggle" => lyr_smtc::Command::Toggle,
+            "next" => lyr_smtc::Command::Next,
+            "prev" => lyr_smtc::Command::Previous,
+            "seek" => lyr_smtc::Command::Seek(target.parse().unwrap_or(0)),
+            _ => unreachable!(),
+        };
+        let acted = lyr_smtc::command(if verb == "seek" { "" } else { &target }, command);
+        if acted.is_empty() {
+            println!("no session accepted the command");
+        }
+        for app in acted {
+            println!("{verb} -> {app}");
+        }
+        return;
+    }
+
     if std::env::args().any(|a| a == "--list") {
         let sessions = lyr_smtc::sessions();
         if sessions.is_empty() {
