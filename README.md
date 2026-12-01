@@ -108,6 +108,22 @@ session at all, which is why the fixture exists.
   desaturated backdrop once per track.
 - A notice when there is nothing to show: waiting, looking up, or no match.
 
+## Performance
+
+`lyr-demo --bench N` renders N frames and reports the cost. Release build,
+400 frames, 12900KS:
+
+| canvas | solid panel | artwork backdrop |
+| --- | --- | --- |
+| 1280x300 | 0.18 ms | 0.34 ms |
+| 1920x1080 | 1.80 ms | 2.60 ms |
+| 3840x2160 | 5.29 ms | 8.80 ms |
+
+The first frame is slower while the glyph cache fills; the numbers above are
+steady state. `fill_rect` computes its colour once and writes whole rows, and
+the renderer writes a rect premultiplied rather than blended while the canvas is
+still empty. Those two paths keep a 4K panel under six milliseconds.
+
 ## What does not work yet
 
 - A GPU backend. Presentation is CPU rasterisation into a DIB: fine at 1280x300,
