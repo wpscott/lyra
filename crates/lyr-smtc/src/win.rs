@@ -314,7 +314,15 @@ fn pick_session(manager: &SessionManager) -> Option<Session> {
 struct MemoryTimeline {
     app: Option<String>,
     reader: Option<Box<dyn lyr_players::TimelineReader>>,
+    /// When to try attaching again after a failure.
+    retry_at: Option<Instant>,
 }
+
+/// How long to wait before re-attaching to a player that stopped answering.
+const RETRY: Duration = Duration::from_secs(5);
+
+/// A player this crate cannot read at all is not retried for long.
+const UNSOLICITED: Duration = Duration::from_secs(3600);
 
 impl MemoryTimeline {
     /// A plausible reading, or `None` to leave the caller on the wall clock.
@@ -329,8 +337,30 @@ impl MemoryTimeline {
             *self = MemoryTimeline {
                 app: Some(app_id.to_string()),
                 reader: player.and_then(|p| lyr_players::attach(p).ok()),
+                // A player this crate does not read never needs retrying.
+                retry_at: if player.is_some() { None } else { Some(Instant::now() + UNSOLICITED) },
             };
         }
+
+        // A dropped reader is retried on a slow cadence: attaching reads and
+        // scans a module, which is far too much to do every poll.
+        if self.reader.is_none() && self.retry_due() {
+            if let Some(player) = lyr_players::Player::from_app_id(app_id) {
+                match lyr_players::attach(player) {
+                    Ok(reader) => {
+                        self.reader = Some(reader);
+                        self.retry_at = None;
+                    }
+                    Err(message) => {
+                        if last_error.as_deref() != Some(message.as_str()) {
+                            *last_error = Some(message);
+                        }
+                        self.retry_at = Some(Instant::now() + RETRY);
+                    }
+                }
+            }
+        }
+
         let reader = self.reader.as_mut()?;
         match lyr_players::read_validated(reader.as_mut()) {
             Ok(timeline) if timeline.is_plausible() => Some(timeline),
@@ -339,14 +369,19 @@ impl MemoryTimeline {
                 if last_error.as_deref() != Some(message.as_str()) {
                     *last_error = Some(message);
                 }
+                // The player may have restarted: let the next retry re-attach.
                 self.reader = None;
+                self.retry_at = Some(Instant::now() + RETRY);
                 None
             }
         }
     }
+
+    fn retry_due(&self) -> bool {
+        self.retry_at.map(|at| Instant::now() >= at).unwrap_or(true)
+    }
 }
 
-/// Position for a session that never reports one.
 /// Position for a session that never reports one.
 ///
 /// The wall clock stands in, but a pause must not rewind it: the base
