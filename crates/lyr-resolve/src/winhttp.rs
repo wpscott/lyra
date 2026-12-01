@@ -185,6 +185,10 @@ impl HttpGet for WinHttp {
         self.request(w!("GET"), url, None, headers)
     }
 
+    fn can_post(&self) -> bool {
+        true
+    }
+
     fn post_form(&self, url: &str, body: &str) -> Result<Response, String> {
         self.request(w!("POST"), url, Some(body), &[])
     }

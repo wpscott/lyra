@@ -24,6 +24,7 @@
 
 pub mod cache;
 pub mod netease;
+pub mod qq;
 pub mod http;
 pub mod local;
 pub mod lrclib;
@@ -73,6 +74,8 @@ pub enum Source {
     LrclibExact,
     LrclibSearch,
     Netease,
+    Qq,
+    QqQrc,
 }
 
 impl Source {
@@ -83,6 +86,8 @@ impl Source {
             Source::LrclibExact => "lrclib",
             Source::LrclibSearch => "lrclib search",
             Source::Netease => "netease",
+            Source::Qq => "qq music",
+            Source::QqQrc => "qq music qrc",
         }
     }
 }
@@ -229,6 +234,10 @@ impl Resolver {
         if let Some(found) = self.try_netease(key)? {
             return Ok(Some(found));
         }
+
+        if let Some(found) = self.try_qq(key)? {
+            return Ok(Some(found));
+        }
         Ok(None)
     }
 
@@ -269,6 +278,35 @@ impl Resolver {
         };
         let detail = format!("{} - {}", song.artist(), song.name);
         Ok(self.finish(key, lyric.combined(), Source::Netease, detail))
+    }
+
+    /// QQ Music, preferring the word-level QRC over plain LRC.
+    fn try_qq(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
+        let Some(http) = &self.http else { return Ok(None) };
+        if !http.can_post() {
+            return Ok(None);
+        }
+        let client = qq::Client::new(http.as_ref());
+        let Some(song) = client
+            .best_match(&key.title, &key.artist, key.duration_ms, self.min_score)
+            .map_err(ResolveError::Network)?
+        else {
+            return Ok(None);
+        };
+        let detail = format!("{} - {}", song.artist(), song.name);
+
+        // QRC first: it is the only source here with per-character timing.
+        if let Some(text) = client.qrc(&song).map_err(ResolveError::Network)? {
+            if let Some(found) = self.finish(key, text, Source::QqQrc, detail.clone()) {
+                return Ok(Some(found));
+            }
+        }
+        if let Some(text) = client.lrc(&song.mid).map_err(ResolveError::Network)? {
+            if let Some(found) = self.finish(key, text, Source::Qq, detail) {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     fn accept_track(&self, key: &TrackKey, track: &lrclib::Track, source: Source) -> Option<Resolved> {

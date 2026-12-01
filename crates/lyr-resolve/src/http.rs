@@ -16,6 +16,14 @@ pub struct Response {
 pub trait HttpGet: Send {
     fn get(&self, url: &str) -> Result<Response, String>;
 
+    /// Whether [`HttpGet::post_form`] does anything but fail.
+    ///
+    /// A provider that needs POST asks first, so a transport that only does GET
+    /// leaves the chain to the next source instead of failing the lookup.
+    fn can_post(&self) -> bool {
+        false
+    }
+
     /// POST an `application/x-www-form-urlencoded` body.
     ///
     /// The transport that only does GET returns an error rather than silently
