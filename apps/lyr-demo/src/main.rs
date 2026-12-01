@@ -43,6 +43,8 @@ struct Args {
     feather: Option<f32>,
     glow: Option<f32>,
     spectrum: Option<String>,
+    frame: Option<String>,
+    frame_at: u64,
     no_translations: bool,
 }
 
@@ -171,7 +173,7 @@ fn main() -> ExitCode {
     }
 
     if args.window {
-        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref(), args.art.as_deref(), args.monitor, args.accent) {
+        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref(), args.art.as_deref(), args.monitor, args.accent, args.frame.as_deref(), args.frame_at) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
@@ -312,6 +314,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         feather: None,
         glow: None,
         spectrum: None,
+        frame: None,
+        frame_at: 6,
     };
     let collected: Vec<String> = args.collect();
     let mut i = 0;
@@ -388,6 +392,14 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--shadow" => {
                 out.shadow = value()?;
+                i += 2;
+            }
+            "--frame" => {
+                out.frame = Some(value()?);
+                i += 2;
+            }
+            "--frame-at" => {
+                out.frame_at = value()?.parse().map_err(|_| "--frame-at needs seconds".to_string())?;
                 i += 2;
             }
             "--spectrum" => {
@@ -483,6 +495,8 @@ fn run_window(
     art: Option<&str>,
     monitor: u32,
     accent: bool,
+    frame: Option<&str>,
+    frame_at: u64,
 ) -> Result<(), String> {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::{Duration, Instant};
@@ -562,6 +576,7 @@ fn run_window(
 
     let metrics = renderer.metrics();
     let deadline = seconds.map(|s| Instant::now() + Duration::from_secs(s));
+    let started = Instant::now();
     let mut cursor = lyrics.cursor();
     let mut last_key: Option<TrackKey> = None;
 
@@ -645,6 +660,17 @@ fn run_window(
             builder.build(t, &mut cursor)
         };
         renderer.render(&scene);
+
+        // A frame dump makes the live pipeline inspectable: the same scene the
+        // window is showing, written once the lyrics have had time to arrive.
+        if let Some(path) = frame {
+            if started.elapsed() >= Duration::from_secs(frame_at) && lookup == Lookup::Found {
+                let rgba = renderer.canvas().to_rgba();
+                lyr_render::png::write_file(path, width, height, &rgba).map_err(|e| e.to_string())?;
+                println!("wrote {path} at {:.1}s (line {:?})", started.elapsed().as_secs_f32(), scene.line_index);
+                break;
+            }
+        }
         overlay.update(&renderer.canvas().pixels)?;
         std::thread::sleep(Duration::from_millis(16));
     }
