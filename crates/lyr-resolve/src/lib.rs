@@ -24,6 +24,7 @@
 
 pub mod cache;
 pub mod netease;
+pub mod apple;
 pub mod qq;
 pub mod http;
 pub mod local;
@@ -76,6 +77,7 @@ pub enum Source {
     Netease,
     Qq,
     QqQrc,
+    Apple,
 }
 
 impl Source {
@@ -88,6 +90,7 @@ impl Source {
             Source::Netease => "netease",
             Source::Qq => "qq music",
             Source::QqQrc => "qq music qrc",
+            Source::Apple => "apple music",
         }
     }
 }
@@ -238,6 +241,10 @@ impl Resolver {
         if let Some(found) = self.try_qq(key)? {
             return Ok(Some(found));
         }
+
+        if let Some(found) = self.try_apple(key)? {
+            return Ok(Some(found));
+        }
         Ok(None)
     }
 
@@ -307,6 +314,29 @@ impl Resolver {
             }
         }
         Ok(None)
+    }
+
+    /// Apple Music, which serves word-level TTML but needs a scraped token.
+    fn try_apple(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
+        let Some(http) = &self.http else { return Ok(None) };
+        // Apple serves lyrics only to a subscriber, so this source stays out
+        // of the chain unless a token is configured.
+        let media = std::env::var("LYR_APPLE_MEDIA_TOKEN").ok();
+        let client = apple::Client::new(http.as_ref()).with_media_token(media);
+        if !client.can_read_lyrics() {
+            return Ok(None);
+        }
+        let Some(song) = client
+            .best_match(&key.title, &key.artist, key.duration_ms, self.min_score)
+            .map_err(ResolveError::Network)?
+        else {
+            return Ok(None);
+        };
+        let Some(ttml) = client.ttml(&song.id).map_err(ResolveError::Network)? else {
+            return Ok(None);
+        };
+        let detail = format!("{} - {}", song.artist, song.name);
+        Ok(self.finish(key, ttml, Source::Apple, detail))
     }
 
     fn accept_track(&self, key: &TrackKey, track: &lrclib::Track, source: Source) -> Option<Resolved> {
