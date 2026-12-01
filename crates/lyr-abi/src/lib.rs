@@ -87,6 +87,8 @@ pub struct LyrOptions {
     pub unsung: u32,
     /// Colour of the inactive lines as `0xRRGGBB`; `0` keeps the default.
     pub idle: u32,
+    /// Style bits: 1 bold, 2 italic.
+    pub font_style: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +107,8 @@ struct Options {
     sung: Option<u32>,
     unsung: Option<u32>,
     idle: Option<u32>,
+    font_bold: bool,
+    font_italic: bool,
 }
 
 impl Default for Options {
@@ -124,6 +128,8 @@ impl Default for Options {
             sung: None,
             unsung: None,
             idle: None,
+            font_bold: false,
+            font_italic: false,
         }
     }
 }
@@ -362,6 +368,7 @@ struct AppendedOffsets {
     sung: usize,
     unsung: usize,
     idle: usize,
+    font_style: usize,
     /// Size of the fields every host must provide.
     required: usize,
 }
@@ -381,6 +388,7 @@ fn appended_offsets() -> AppendedOffsets {
         sung: 0,
         unsung: 0,
         idle: 0,
+        font_style: 0,
     };
     let base = &probe as *const LyrOptions as usize;
     let offset = |field: usize| field - base;
@@ -391,6 +399,7 @@ fn appended_offsets() -> AppendedOffsets {
         sung: offset(&probe.sung as *const _ as usize),
         unsung: offset(&probe.unsung as *const _ as usize),
         idle: offset(&probe.idle as *const _ as usize),
+        font_style: offset(&probe.font_style as *const _ as usize),
         required: font_family,
     }
 }
@@ -434,6 +443,8 @@ unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
         sung: read_color(read_appended(options, offsets.sung, size, 0u32)),
         unsung: read_color(read_appended(options, offsets.unsung, size, 0u32)),
         idle: read_color(read_appended(options, offsets.idle, size, 0u32)),
+        font_bold: read_appended(options, offsets.font_style, size, 0u32) & 1 != 0,
+        font_italic: read_appended(options, offsets.font_style, size, 0u32) & 2 != 0,
     };
 
     let engine = Box::new(LyrEngine { shared: Arc::new(Shared::new(opts)), thread: Mutex::new(None) });
@@ -589,7 +600,7 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
     let mut view = if opts.window {
         let source = match (&opts.font_path, &opts.font_family) {
             (Some(path), _) => Some(FontSource::new(path.clone())),
-            (None, Some(family)) => FontSource::named(family),
+            (None, Some(family)) => FontSource::styled(family, opts.font_bold, opts.font_italic),
             (None, None) => FontSource::system(),
         }
         .ok_or_else(|| {
@@ -811,6 +822,7 @@ mod tests {
             sung: 0,
             unsung: 0,
             idle: 0,
+            font_style: 0,
         }
     }
 

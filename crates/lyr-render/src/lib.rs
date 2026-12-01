@@ -40,7 +40,14 @@ impl FontSource {
 
     /// Load a family by name, e.g. `Segoe UI` or `Microsoft YaHei`.
     pub fn named(family: &str) -> Option<Self> {
-        fonts::resolve(family).map(|path| Self { path: path.to_string_lossy().into_owned(), index: 0 })
+        Self::styled(family, false, false)
+    }
+
+    /// Load a family in a given style, falling back to the closest face the
+    /// family ships.
+    pub fn styled(family: &str, bold: bool, italic: bool) -> Option<Self> {
+        fonts::resolve_style(family, bold, italic)
+            .map(|path| Self { path: path.to_string_lossy().into_owned(), index: 0 })
     }
 
     /// First font from a candidate list that exists on this machine.

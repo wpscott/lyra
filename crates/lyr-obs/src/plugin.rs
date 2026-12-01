@@ -50,6 +50,10 @@ const DESC_FAMILY: &[u8] = b"Font family (empty uses the system font)\0";
 const DESC_IDLE: &[u8] = b"Colour of the lines that are not active\0";
 /// Idle text is drawn at 55% alpha, so the property carries the hue only.
 const DEFAULT_IDLE: i64 = 0xD1_BF_B8;
+const KEY_BOLD: &[u8] = b"bold\0";
+const KEY_ITALIC: &[u8] = b"italic\0";
+const DESC_BOLD: &[u8] = b"Bold\0";
+const DESC_ITALIC: &[u8] = b"Italic\0";
 
 /// A static holding raw pointers needs an explicit `Sync` promise.
 struct SyncInfo(ObsSourceInfo);
@@ -86,6 +90,8 @@ struct Source {
     texture_size: (u32, u32),
     art_path: String,
     family: String,
+    bold: bool,
+    italic: bool,
     session: Session,
 }
 
@@ -280,6 +286,8 @@ impl Source {
             texture_size: (0, 0),
             art_path: String::new(),
             family: String::new(),
+            bold: false,
+            italic: false,
             session: Session::new(),
         }
     }
@@ -301,24 +309,29 @@ impl Source {
         self.theme.unsung = color_from_bgr(read_int_raw(settings, KEY_UNSUNG, DEFAULT_UNSUNG));
         self.theme.idle = color_from_bgr(read_int_raw(settings, KEY_IDLE, DEFAULT_IDLE))
             .with_alpha(self.theme.idle.a);
-        self.apply_family(&read_string(settings, KEY_FAMILY));
+        let bold = read_bool(settings, KEY_BOLD);
+        let italic = read_bool(settings, KEY_ITALIC);
+        self.apply_family(&read_string(settings, KEY_FAMILY), bold, italic);
     }
 
     /// Rebuild the renderer when the family changes, and keep the artwork.
-    fn apply_family(&mut self, family: &str) {
-        if self.family == family {
+    fn apply_family(&mut self, family: &str, bold: bool, italic: bool) {
+        if self.family == family && self.bold == bold && self.italic == italic {
             return;
         }
         self.family = family.to_string();
+        self.bold = bold;
+        self.italic = italic;
         let source = if family.is_empty() {
             FontSource::system()
         } else {
-            FontSource::named(family)
+            FontSource::styled(family, bold, italic)
         };
         let Some(source) = source else {
             eprintln!("lyr-obs: no font family {family:?}");
             return;
         };
+        eprintln!("lyr-obs: font {}", source.path);
         let Ok(renderer) = Renderer::new(self.width, self.height, &source) else {
             eprintln!("lyr-obs: cannot load font {:?}", source.path);
             return;
@@ -479,6 +492,8 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_int(settings, KEY_UNSUNG.as_ptr() as *const c_char, DEFAULT_UNSUNG);
     obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
     obs_data_set_default_string(settings, KEY_FAMILY.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
+    obs_data_set_default_bool(settings, KEY_BOLD.as_ptr() as *const c_char, false);
+    obs_data_set_default_bool(settings, KEY_ITALIC.as_ptr() as *const c_char, false);
 }
 
 unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
@@ -530,6 +545,8 @@ unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
         DESC_ART.as_ptr() as *const c_char,
         OBS_TEXT_DEFAULT,
     );
+    let _ = obs_properties_add_bool(props, KEY_BOLD.as_ptr() as *const c_char, DESC_BOLD.as_ptr() as *const c_char);
+    let _ = obs_properties_add_bool(props, KEY_ITALIC.as_ptr() as *const c_char, DESC_ITALIC.as_ptr() as *const c_char);
     props
 }
 
@@ -582,6 +599,13 @@ unsafe extern "C" fn source_render(data: *mut c_void, effect: *mut c_void) {
         }
         (*(data as *mut Source)).draw(effect);
     }));
+}
+
+unsafe fn read_bool(settings: *mut c_void, key: &[u8]) -> bool {
+    if settings.is_null() {
+        return false;
+    }
+    obs_data_get_bool(settings, key.as_ptr() as *const c_char)
 }
 
 unsafe fn read_int_raw(settings: *mut c_void, key: &[u8], fallback: i64) -> i64 {

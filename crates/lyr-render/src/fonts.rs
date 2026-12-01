@@ -1,11 +1,10 @@
 #![allow(unsafe_code)]
 
-//! Map a font family name to a file on disk.
+//! Map a font family and style to a file on disk.
 //!
-//! Windows keeps the mapping in the font registry key rather than in the file
-//! names, so "Segoe UI" has to be looked up rather than guessed. The lookup
-//! returns the regular face; style variants live under their own value names
-//! ("Segoe UI Bold") and are not what a lyric overlay wants by default.
+//! Windows keeps the mapping in the font registry keys, because the file names
+//! do not spell out a family. Lookup reads the per-user key first, since a font
+//! installed for one account overrides the same family installed for everyone.
 
 use std::path::PathBuf;
 
@@ -18,17 +17,39 @@ pub fn family_of_value_name(name: &str) -> &str {
     }
 }
 
+/// Value names to try for a family, most specific first.
+///
+/// A missing variant falls back to the next one, so asking for a bold face a
+/// family does not ship still renders text.
+pub fn candidates(family: &str, bold: bool, italic: bool) -> Vec<String> {
+    let family = family.trim();
+    if family.is_empty() {
+        return Vec::new();
+    }
+    let mut names = Vec::with_capacity(4);
+    match (bold, italic) {
+        (true, true) => {
+            names.push(format!("{family} Bold Italic"));
+            names.push(format!("{family} Bold"));
+            names.push(format!("{family} Italic"));
+        }
+        (true, false) => names.push(format!("{family} Bold")),
+        (false, true) => names.push(format!("{family} Italic")),
+        (false, false) => {}
+    }
+    names.push(family.to_string());
+    names
+}
+
 /// Where the font registry keeps its family-to-file table.
 #[cfg(windows)]
 const FONT_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
 
 #[cfg(windows)]
-fn registry_entries() -> Vec<(String, String)> {
+fn registry_entries(hive: windows::Win32::System::Registry::HKEY) -> Vec<(String, String)> {
     use windows::core::{HSTRING, PWSTR};
     use windows::Win32::Foundation::WIN32_ERROR;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-    };
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, KEY_READ};
 
     const ERROR_SUCCESS: WIN32_ERROR = WIN32_ERROR(0);
     const ERROR_NO_MORE_ITEMS: WIN32_ERROR = WIN32_ERROR(259);
@@ -38,7 +59,7 @@ fn registry_entries() -> Vec<(String, String)> {
     let subkey = HSTRING::from(FONT_KEY);
 
     unsafe {
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, &subkey, 0, KEY_READ, &mut key) != ERROR_SUCCESS {
+        if RegOpenKeyExW(hive, &subkey, 0, KEY_READ, &mut key) != ERROR_SUCCESS {
             return entries;
         }
 
@@ -60,10 +81,7 @@ fn registry_entries() -> Vec<(String, String)> {
                 Some(&mut data_len),
             );
 
-            if status == ERROR_NO_MORE_ITEMS {
-                break;
-            }
-            if status != ERROR_SUCCESS {
+            if status == ERROR_NO_MORE_ITEMS || status != ERROR_SUCCESS {
                 break;
             }
 
@@ -82,10 +100,20 @@ fn registry_entries() -> Vec<(String, String)> {
     entries
 }
 
-/// Resolve a family name such as `Segoe UI` to an existing font file.
-pub fn resolve(family: &str) -> Option<PathBuf> {
-    let wanted = family.trim();
-    if wanted.is_empty() {
+/// Every font the machine and the current user know about, per-user first.
+#[cfg(windows)]
+fn all_entries() -> Vec<(String, String)> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    let mut entries = registry_entries(HKEY_CURRENT_USER);
+    entries.extend(registry_entries(HKEY_LOCAL_MACHINE));
+    entries
+}
+
+/// Resolve a family and style to an existing font file.
+pub fn resolve_style(family: &str, bold: bool, italic: bool) -> Option<PathBuf> {
+    let names = candidates(family, bold, italic);
+    if names.is_empty() {
         return None;
     }
 
@@ -95,35 +123,35 @@ pub fn resolve(family: &str) -> Option<PathBuf> {
             .map(|root| PathBuf::from(root).join("Fonts"))
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
 
-        let entries = registry_entries();
-        let mut exact = None;
-        let mut fallback = None;
-        for (display, file) in &entries {
-            let name = family_of_value_name(display);
-            if !name.eq_ignore_ascii_case(wanted) {
-                continue;
-            }
-            let path = if file.contains('\\') || file.contains(':') {
-                PathBuf::from(file)
-            } else {
-                fonts_dir.join(file)
-            };
-            if path.exists() {
-                exact = Some(path);
-                break;
-            }
-            if fallback.is_none() {
-                fallback = Some(path);
+        let entries = all_entries();
+        for wanted in &names {
+            for (display, file) in &entries {
+                if !family_of_value_name(display).eq_ignore_ascii_case(wanted) {
+                    continue;
+                }
+                let path = if file.contains('\\') || file.contains(':') {
+                    PathBuf::from(file)
+                } else {
+                    fonts_dir.join(file)
+                };
+                if path.exists() {
+                    return Some(path);
+                }
             }
         }
-        exact.or(fallback)
+        None
     }
 
     #[cfg(not(windows))]
     {
-        let _ = wanted;
+        let _ = &names;
         None
     }
+}
+
+/// Resolve a family to its regular face.
+pub fn resolve(family: &str) -> Option<PathBuf> {
+    resolve_style(family, false, false)
 }
 
 #[cfg(test)]
@@ -144,12 +172,36 @@ mod tests {
         assert_eq!(family_of_value_name("Nested (A) (TrueType)"), "Nested (A)");
     }
 
+    #[test]
+    fn candidate_order_prefers_the_requested_style() {
+        assert_eq!(candidates("Arial", false, false), vec!["Arial"]);
+        assert_eq!(candidates("Arial", true, false), vec!["Arial Bold", "Arial"]);
+        assert_eq!(candidates("Arial", false, true), vec!["Arial Italic", "Arial"]);
+        assert_eq!(
+            candidates("Arial", true, true),
+            vec!["Arial Bold Italic", "Arial Bold", "Arial Italic", "Arial"]
+        );
+        assert!(candidates("  ", true, true).is_empty());
+    }
+
     #[cfg(windows)]
     #[test]
     fn resolves_a_known_family() {
-        // Present on every Windows install this project targets.
         let path = resolve("Segoe UI").expect("Segoe UI resolves");
         assert!(path.exists(), "{path:?} exists");
         assert!(resolve("Definitely Not A Font 12345").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_style_variants_when_the_family_has_them() {
+        let regular = resolve_style("Arial", false, false).expect("Arial regular");
+        let bold = resolve_style("Arial", true, false).expect("Arial bold");
+        assert_ne!(regular, bold, "bold is a different file");
+        assert!(bold.exists());
+        // A family without the requested face still resolves through the fallback.
+        if let Some(path) = resolve_style("Gabriola", true, false) {
+            assert!(path.exists());
+        }
     }
 }
