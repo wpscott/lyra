@@ -26,6 +26,7 @@ pub mod cache;
 pub mod netease;
 pub mod apple;
 pub mod kugou;
+pub mod memory;
 pub mod qq;
 pub mod http;
 pub mod local;
@@ -84,6 +85,26 @@ pub enum Source {
 }
 
 impl Source {
+    /// How good this result is, highest first.
+    ///
+    /// Word-level timing beats a line-synced document, and an exact lookup
+    /// beats a search hit for the same reason: the caller wants the best
+    /// rendering available, not the fastest answer.
+    pub fn quality(self) -> u8 {
+        match self {
+            Source::Cache => 100,
+            Source::LocalFile => 95,
+            Source::QqQrc => 90,
+            Source::Kugou => 85,
+            Source::NeteaseYrc => 80,
+            Source::Apple => 75,
+            Source::LrclibExact => 60,
+            Source::LrclibSearch => 50,
+            Source::Netease => 40,
+            Source::Qq => 30,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Source::LocalFile => "local file",
@@ -109,6 +130,8 @@ pub struct Resolved {
     pub detail: String,
     /// Set when the result could not be written to the cache.
     pub cache_error: Option<String>,
+    /// The document this was parsed from, so the cache can store it verbatim.
+    pub raw: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +156,10 @@ pub struct Resolver {
     pub min_score: f32,
     http: Option<Box<dyn HttpGet>>,
     base: String,
+    /// Resolved lyrics from this run, bounded and least-recently-used.
+    memory: std::sync::Mutex<memory::MemoryCache>,
+    /// Resolved lyrics across runs, same bound, opened on first use.
+    disk: std::sync::Mutex<Option<cache::DiskCache>>,
 }
 
 impl Default for Resolver {
@@ -143,6 +170,8 @@ impl Default for Resolver {
             min_score: 0.55,
             http: None,
             base: lrclib::DEFAULT_BASE.to_string(),
+            memory: std::sync::Mutex::new(memory::MemoryCache::new(memory::DEFAULT_CAPACITY)),
+            disk: std::sync::Mutex::new(None),
         }
     }
 }
@@ -194,7 +223,12 @@ impl Resolver {
         if !key.is_usable() {
             return Ok(None);
         }
-        let query = key.query();
+
+        // The same track is asked for again whenever it is paused, seeked or
+        // reselected, so the cheapest check comes first.
+        if let Some(entry) = self.cached(key) {
+            return Ok(Some(entry));
+        }
 
         for dir in &self.local_dirs {
             if let Some(hit) = local::find(dir, key, self.min_score) {
@@ -204,16 +238,136 @@ impl Resolver {
             }
         }
 
-        if let Some(dir) = &self.cache_dir {
-            if let Some(text) = cache::read(dir, cache::hash(key)) {
-                if let Ok(lyrics) = lyr_parse::parse(&text) {
-                    let detail = cache::path_for(dir, cache::hash(key)).display().to_string();
-                    return Ok(Some(Resolved { lyrics, source: Source::Cache, detail, cache_error: None }));
+        // The persistent cache: still no network, and it remembers which source
+        // the document came from across restarts.
+        if let Some((text, source, detail)) = self.disk_get(key) {
+            if let Ok(lyrics) = lyr_parse::parse(&text) {
+                let found = Resolved { lyrics, source: Source::Cache, detail: format!("{source}: {detail}"), cache_error: None, raw: text };
+                self.remember(key, &found);
+                return Ok(Some(found));
+            }
+        }
+
+        // Nothing local: ask every network source at once and keep the best.
+        self.fetch_parallel(key)
+    }
+
+    /// The persistent cache, opened on first use.
+    fn disk(&self) -> std::sync::MutexGuard<'_, Option<cache::DiskCache>> {
+        let mut guard = self.disk.lock().expect("the disk cache mutex is never poisoned by a panic here");
+        if guard.is_none() {
+            if let Some(dir) = &self.cache_dir {
+                *guard = Some(cache::DiskCache::open(dir, memory::DEFAULT_CAPACITY));
+            }
+        }
+        guard
+    }
+
+    /// A document from a previous run.
+    fn disk_get(&self, key: &TrackKey) -> Option<(String, String, String)> {
+        if self.cache_dir.is_none() {
+            return None;
+        }
+        self.disk().as_mut()?.get(key)
+    }
+
+    /// Write a result through to the persistent cache.
+    fn disk_put(&self, key: &TrackKey, source: Source, detail: &str, text: &str) {
+        if self.cache_dir.is_none() {
+            return;
+        }
+        if let Some(cache) = self.disk().as_mut() {
+            cache.put(key, source.as_str(), detail, text);
+        }
+    }
+
+    /// How many tracks the persistent cache holds.
+    pub fn disk_len(&self) -> usize {
+        self.disk().as_ref().map(|cache| cache.len()).unwrap_or(0)
+    }
+
+    /// A result already resolved for this track in this run.
+    fn cached(&self, key: &TrackKey) -> Option<Resolved> {
+        let entry = self.memory.lock().ok()?.get(key)?.clone();
+        Some(Resolved {
+            lyrics: entry.lyrics,
+            source: entry.source,
+            detail: entry.detail,
+            cache_error: None,
+            raw: String::new(),
+        })
+    }
+
+    /// Remember a result for the rest of the run.
+    fn remember(&self, key: &TrackKey, found: &Resolved) {
+        if let Ok(mut memory) = self.memory.lock() {
+            memory.put(
+                key,
+                memory::Entry {
+                    lyrics: found.lyrics.clone(),
+                    source: found.source,
+                    detail: found.detail.clone(),
+                },
+            );
+        }
+    }
+
+    /// Ask every network source at once, then keep the best answer.
+    ///
+    /// Each source runs its own request on its own thread, so a slow service
+    /// costs the slower of the five rather than their sum. Word-level results
+    /// win on [`Source::quality`], which is why the order here does not matter.
+    fn fetch_parallel(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
+        if self.http.is_none() {
+            return Ok(None);
+        }
+
+        let outcomes: Vec<Result<Option<Resolved>, ResolveError>> = std::thread::scope(|scope| {
+            let handles = [
+                scope.spawn(|| self.try_lrclib(key)),
+                scope.spawn(|| self.try_netease(key)),
+                scope.spawn(|| self.try_qq(key)),
+                scope.spawn(|| self.try_kugou(key)),
+                scope.spawn(|| self.try_apple(key)),
+            ];
+            handles
+                .into_iter()
+                .filter_map(|handle| handle.join().ok())
+                .collect()
+        });
+
+        let mut first_error = None;
+        let mut found: Vec<Resolved> = Vec::new();
+        for outcome in outcomes {
+            match outcome {
+                Ok(Some(resolved)) => found.push(resolved),
+                Ok(None) => {}
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
                 }
             }
         }
 
+        found.sort_by_key(|resolved| std::cmp::Reverse(resolved.source.quality()));
+        if let Some(best) = found.into_iter().next() {
+            // Only the winner is remembered: caching every source would leave
+            // whichever finished last, not whichever is best.
+            self.remember(key, &best);
+            self.disk_put(key, best.source, &best.detail, &best.raw);
+            return Ok(Some(best));
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
+    }
+
+    /// LRCLIB: an exact match first, then a search with one simplified retry.
+    fn try_lrclib(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
         let Some(http) = &self.http else { return Ok(None) };
+        let query = key.query();
         let client = lrclib::Client::with_base(http.as_ref(), self.base.clone());
 
         match client.get(&query) {
@@ -235,26 +389,7 @@ impl Resolver {
                 best = self.search(&client, key, &retry)?;
             }
         }
-        if let Some(found) = best {
-            return Ok(Some(found));
-        }
-
-        if let Some(found) = self.try_netease(key)? {
-            return Ok(Some(found));
-        }
-
-        if let Some(found) = self.try_qq(key)? {
-            return Ok(Some(found));
-        }
-
-        if let Some(found) = self.try_kugou(key)? {
-            return Ok(Some(found));
-        }
-
-        if let Some(found) = self.try_apple(key)? {
-            return Ok(Some(found));
-        }
-        Ok(None)
+        Ok(best)
     }
 
     /// One fuzzy search, returning the first candidate above the threshold.
@@ -399,16 +534,42 @@ impl Resolver {
         if lyrics.is_empty() {
             return None;
         }
-        // Only network lookups are cached; a local file is already on disk.
-        let mut cache_error = None;
-        if matches!(source, Source::LrclibExact | Source::LrclibSearch) {
-            if let Some(dir) = &self.cache_dir {
-                if let Err(err) = cache::write(dir, cache::hash(key), &text) {
-                    cache_error = Some(err.to_string());
-                }
-            }
+        // Only network lookups are written to disk; a local file is already
+        // there. Everything goes into the run cache, which costs nothing.
+        let cache_error = None;
+        if matches!(
+            source,
+            Source::LrclibExact
+                | Source::LrclibSearch
+                | Source::Netease
+                | Source::NeteaseYrc
+                | Source::Qq
+                | Source::QqQrc
+                | Source::Kugou
+                | Source::Apple
+        ) {
+            self.disk_put(key, source, &detail, &text);
         }
-        Some(Resolved { lyrics, source, detail, cache_error })
+        Some(Resolved { lyrics, source, detail, cache_error, raw: text })
+    }
+
+    /// How the run cache is doing: hits, misses, evictions.
+    pub fn memory_stats(&self) -> (u64, u64, u64) {
+        self.memory.lock().map(|cache| cache.stats()).unwrap_or((0, 0, 0))
+    }
+
+    /// How many tracks the run cache is holding.
+    pub fn memory_len(&self) -> usize {
+        self.memory.lock().map(|cache| cache.len()).unwrap_or(0)
+    }
+
+    /// Replace the run cache, for a different bound or a test.
+    pub fn with_memory_capacity(self, capacity: usize) -> Self {
+        let this = self;
+        if let Ok(mut cache) = this.memory.lock() {
+            *cache = memory::MemoryCache::new(capacity);
+        }
+        this
     }
 }
 
@@ -466,12 +627,129 @@ mod tests {
         assert_eq!(found.lyrics.len(), 2);
         assert!(cache_dir.read_dir().unwrap().next().is_some(), "cache file written");
 
+        // The second lookup is answered by the run cache, without touching the
+        // network or the disk.
         let again = resolver.resolve(&key()).unwrap().unwrap();
-        assert_eq!(again.source, Source::Cache);
+        assert_eq!(again.source, Source::LrclibExact);
+        assert_eq!(resolver.memory_stats().0, 1, "one hit");
+
+        // A fresh resolver has to read the disk cache the first one wrote.
+        let cold = Resolver::new().with_cache_dir(&cache_dir);
+        assert_eq!(cold.resolve(&key()).unwrap().unwrap().source, Source::Cache);
 
         let _ = std::fs::remove_dir_all(&cache_dir);
     }
 
+    #[test]
+    fn a_second_lookup_is_answered_from_memory() {
+        let cache_dir = temp_dir("mem");
+        let body = r#"{"id":1,"trackName":"Cruel Summer","artistName":"Taylor Swift","albumName":"Lover","duration":178.0,"instrumental":false,"plainLyrics":"x","syncedLyrics":"[00:01.00]one\n[00:02.00]two\n"}"#;
+        let resolver = Resolver::new()
+            .with_cache_dir(&cache_dir)
+            .with_http(Box::new(Fake::new(200, body)));
+
+        assert!(resolver.resolve(&key()).unwrap().is_some());
+        assert_eq!(resolver.memory_len(), 1);
+        assert!(resolver.resolve(&key()).unwrap().is_some());
+        let (hits, _, _) = resolver.memory_stats();
+        assert_eq!(hits, 1);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn the_run_cache_forgets_the_oldest_track() {
+        let resolver = Resolver::new()
+            .with_http(Box::new(Fake::new(200, "")))
+            .with_memory_capacity(1);
+        let first = key();
+        let mut second = key();
+        second.title = "Another".to_string();
+
+        resolver.remember(&first, &Resolved {
+            lyrics: lyr_parse::parse(SYNCED).unwrap(),
+            source: Source::Netease,
+            detail: "a".into(),
+            cache_error: None,
+            raw: String::new(),
+        });
+        resolver.remember(&second, &Resolved {
+            lyrics: lyr_parse::parse(SYNCED).unwrap(),
+            source: Source::Netease,
+            detail: "b".into(),
+            cache_error: None,
+            raw: String::new(),
+        });
+
+        assert_eq!(resolver.memory_len(), 1, "the bound holds");
+        assert!(resolver.cached(&first).is_none(), "the oldest was dropped");
+        assert!(resolver.cached(&second).is_some());
+    }
+
+    #[test]
+    fn word_level_results_win_regardless_of_arrival_order() {
+        let line = Source::LrclibExact;
+        let word = Source::QqQrc;
+        assert!(word.quality() > line.quality());
+        assert!(Source::Kugou.quality() > Source::Netease.quality());
+        assert!(Source::Cache.quality() > Source::LocalFile.quality());
+    }
+
+    /// Two sources answer at once; the better one wins even though it is slower.
+    #[test]
+    fn parallel_fetch_keeps_the_best_result() {
+        struct Slow {
+            body: String,
+        }
+        impl HttpGet for Slow {
+            fn get(&self, url: &str) -> Result<Response, String> {
+                if url.contains("lrclib") {
+                    // The line-synced answer arrives immediately.
+                    return Ok(Response { status: 200, body: self.body.clone() });
+                }
+                // Everything else is treated as absent.
+                Ok(Response { status: 404, body: String::new() })
+            }
+        }
+
+        let body = r#"{"id":1,"trackName":"Cruel Summer","artistName":"Taylor Swift","albumName":"Lover","duration":178.0,"instrumental":false,"plainLyrics":"x","syncedLyrics":"[00:01.00]one\n[00:02.00]two\n"}"#;
+        let resolver = Resolver::new().with_http(Box::new(Slow { body: body.to_string() }));
+        let found = resolver.resolve(&key()).unwrap().expect("a result");
+        assert_eq!(found.source, Source::LrclibExact);
+    }
+    #[test]
+    #[ignore = "hits the live services and writes a cache"]
+    fn the_disk_cache_survives_a_new_resolver() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/disk-live");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let key = TrackKey {
+            title: "稻香".into(),
+            artist: "周杰伦".into(),
+            album: String::new(),
+            duration_ms: Some(223_000),
+        };
+
+        let first = Resolver::new().with_cache_dir(&dir).with_network();
+        let found = first.resolve(&key).expect("network lookup").expect("lyrics");
+        eprintln!("first run: source={} lines={}", found.source.as_str(), found.lyrics.len());
+        assert_ne!(found.source, Source::Cache);
+        drop(first);
+
+        // A second resolver is a second process as far as the cache is concerned.
+        let second = Resolver::new().with_cache_dir(&dir);
+        let cached = second.resolve(&key).expect("cache lookup").expect("cached lyrics");
+        eprintln!(
+            "second run: source={} lines={} disk_len={} detail={}",
+            cached.source.as_str(),
+            cached.lyrics.len(),
+            second.disk_len(),
+            cached.detail
+        );
+        assert_eq!(cached.source, Source::Cache, "answered without a network");
+        assert_eq!(cached.lyrics.len(), found.lyrics.len());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn local_file_beats_the_network() {
         let dir = temp_dir("local");

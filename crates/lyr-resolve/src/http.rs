@@ -13,7 +13,7 @@ pub struct Response {
 }
 
 /// Anything that can fetch a URL.
-pub trait HttpGet: Send {
+pub trait HttpGet: Send + Sync {
     fn get(&self, url: &str) -> Result<Response, String>;
 
     /// Whether [`HttpGet::post_form`] does anything but fail.

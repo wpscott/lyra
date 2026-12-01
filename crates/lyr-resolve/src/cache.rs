@@ -122,3 +122,286 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+/// A bounded, persistent cache of resolved lyrics.
+///
+/// The files hold the raw document, so a cached entry parses exactly like a
+/// downloaded one; the index holds the identity, where it came from and when it
+/// was last used, which is what makes the bound least-recently-used rather than
+/// "whatever was written last". Both survive a restart.
+pub struct DiskCache {
+    dir: PathBuf,
+    capacity: usize,
+    index: Index,
+    dirty: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+struct Index {
+    version: u32,
+    /// Monotonic counter rather than a clock, so a timezone or a bad system
+    /// clock cannot reorder the cache.
+    clock: u64,
+    entries: Vec<Meta>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+struct Meta {
+    hash: String,
+    title: String,
+    artist: String,
+    album: String,
+    duration_ms: Option<i64>,
+    source: String,
+    detail: String,
+    used: u64,
+}
+
+impl Default for Index {
+    fn default() -> Self {
+        Self { version: 1, clock: 0, entries: Vec::new() }
+    }
+}
+
+impl DiskCache {
+    /// Open a cache directory, keeping at most `capacity` tracks.
+    ///
+    /// A missing or unreadable index is treated as empty: a corrupt cache costs
+    /// a refetch, never a failed lookup.
+    pub fn open(dir: impl Into<PathBuf>, capacity: usize) -> DiskCache {
+        let dir = dir.into();
+        let index = fs::read_to_string(dir.join("index.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Index>(&text).ok())
+            .filter(|index| index.version == 1)
+            .unwrap_or_default();
+        let mut cache = DiskCache { dir, capacity, index, dirty: false };
+        cache.prune_missing();
+        cache.enforce_capacity();
+        cache
+    }
+
+    pub fn len(&self) -> usize {
+        self.index.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index.entries.is_empty()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// The document and where it came from, bumping its use.
+    pub fn get(&mut self, key: &TrackKey) -> Option<(String, String, String)> {
+        let hash = hash(key).to_string();
+        let position = self.index.entries.iter().position(|meta| meta.hash == hash)?;
+        let text = read(&self.dir, hash_of(key))?;
+
+        self.index.clock += 1;
+        let clock = self.index.clock;
+        let meta = &mut self.index.entries[position];
+        meta.used = clock;
+        let (source, detail) = (meta.source.clone(), meta.detail.clone());
+        self.dirty = true;
+        self.flush();
+        Some((text, source, detail))
+    }
+
+    /// Store a document, evicting the least recently used track if needed.
+    pub fn put(&mut self, key: &TrackKey, source: &str, detail: &str, text: &str) {
+        if self.capacity == 0 {
+            return;
+        }
+        let hash = hash(key).to_string();
+        self.index.clock += 1;
+        let clock = self.index.clock;
+
+        match self.index.entries.iter_mut().find(|meta| meta.hash == hash) {
+            Some(meta) => {
+                meta.used = clock;
+                meta.source = source.to_string();
+                meta.detail = detail.to_string();
+            }
+            None => self.index.entries.push(Meta {
+                hash: hash.clone(),
+                title: key.title.clone(),
+                artist: key.artist.clone(),
+                album: key.album.clone(),
+                duration_ms: key.duration_ms,
+                source: source.to_string(),
+                detail: detail.to_string(),
+                used: clock,
+            }),
+        }
+
+        if let Err(error) = write(&self.dir, hash_of(key), text) {
+            // A failed write costs a refetch, not a failed lookup.
+            let _ = error;
+            self.index.entries.retain(|meta| meta.hash != hash);
+            return;
+        }
+        self.dirty = true;
+        self.enforce_capacity();
+        self.flush();
+    }
+
+    /// Write the index if anything changed.
+    pub fn flush(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        if fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        if let Ok(text) = serde_json::to_string(&self.index) {
+            let path = self.dir.join("index.json");
+            let temp = path.with_extension("tmp");
+            if fs::write(&temp, text).is_ok() {
+                let _ = fs::rename(&temp, &path);
+            }
+        }
+    }
+
+    /// Drop entries whose file vanished, which a user may have deleted.
+    fn prune_missing(&mut self) {
+        let dir = self.dir.clone();
+        let before = self.index.entries.len();
+        self.index.entries.retain(|meta| {
+            meta.hash.parse::<u64>().map(|hash| path_for(&dir, hash).exists()).unwrap_or(false)
+        });
+        if self.index.entries.len() != before {
+            self.dirty = true;
+            self.flush();
+        }
+    }
+
+    /// Evict the least recently used tracks until the bound holds.
+    fn enforce_capacity(&mut self) {
+        while self.index.entries.len() > self.capacity {
+            let Some((position, _)) = self
+                .index
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, meta)| meta.used)
+            else {
+                break;
+            };
+            let meta = self.index.entries.remove(position);
+            if let Ok(hash) = meta.hash.parse::<u64>() {
+                let _ = fs::remove_file(path_for(&self.dir, hash));
+            }
+            self.dirty = true;
+        }
+    }
+}
+
+fn hash_of(key: &TrackKey) -> u64 {
+    hash(key)
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::*;
+
+    /// The repository's own target directory: the system temp folder is not
+    /// writable in every configuration these tests run under.
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("cache-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn key(title: &str) -> TrackKey {
+        TrackKey {
+            title: title.to_string(),
+            artist: "artist".to_string(),
+            album: String::new(),
+            duration_ms: Some(200_000),
+        }
+    }
+
+    #[test]
+    fn a_stored_track_survives_a_restart() {
+        let dir = temp_dir("restart");
+        {
+            let mut cache = DiskCache::open(&dir, 10);
+            cache.put(&key("one"), "qq music qrc", "detail", "[00:01.00]one\n");
+            assert_eq!(cache.len(), 1);
+        }
+        // A fresh process opens the same directory.
+        let mut cache = DiskCache::open(&dir, 10);
+        let (text, source, detail) = cache.get(&key("one")).expect("still cached");
+        assert_eq!(text, "[00:01.00]one\n");
+        assert_eq!(source, "qq music qrc");
+        assert_eq!(detail, "detail");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_bound_evicts_the_least_recently_used_file() {
+        let dir = temp_dir("bound");
+        let mut cache = DiskCache::open(&dir, 2);
+        cache.put(&key("a"), "s", "d", "[00:01.00]a\n");
+        cache.put(&key("b"), "s", "d", "[00:01.00]b\n");
+        // Touch a, so b is the oldest.
+        assert!(cache.get(&key("a")).is_some());
+        cache.put(&key("c"), "s", "d", "[00:01.00]c\n");
+
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&key("a")).is_some(), "recently used survived");
+        assert!(cache.get(&key("b")).is_none(), "oldest was dropped");
+        assert!(!path_for(&dir, hash(&key("b"))).exists(), "its file is gone too");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrupt_index_costs_a_refetch_not_a_failure() {
+        let dir = temp_dir("corrupt");
+        fs::write(dir.join("index.json"), "{not json").unwrap();
+        let cache = DiskCache::open(&dir, 10);
+        assert!(cache.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_whose_file_vanished_is_dropped() {
+        let dir = temp_dir("prune");
+        {
+            let mut cache = DiskCache::open(&dir, 10);
+            cache.put(&key("gone"), "s", "d", "[00:01.00]x\n");
+        }
+        fs::remove_file(path_for(&dir, hash(&key("gone")))).unwrap();
+        let cache = DiskCache::open(&dir, 10);
+        assert!(cache.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storing_the_same_track_twice_keeps_one_entry() {
+        let dir = temp_dir("twice");
+        let mut cache = DiskCache::open(&dir, 10);
+        cache.put(&key("a"), "s1", "d1", "[00:01.00]a\n");
+        cache.put(&key("a"), "s2", "d2", "[00:02.00]b\n");
+        assert_eq!(cache.len(), 1);
+        let (text, source, _) = cache.get(&key("a")).expect("cached");
+        assert_eq!(text, "[00:02.00]b\n", "the newer document wins");
+        assert_eq!(source, "s2");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_zero_capacity_cache_stores_nothing() {
+        let dir = temp_dir("zero");
+        let mut cache = DiskCache::open(&dir, 0);
+        cache.put(&key("a"), "s", "d", "x");
+        assert!(cache.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
