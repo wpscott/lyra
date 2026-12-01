@@ -76,6 +76,7 @@ pub enum Source {
     LrclibExact,
     LrclibSearch,
     Netease,
+    NeteaseYrc,
     Qq,
     QqQrc,
     Apple,
@@ -90,6 +91,7 @@ impl Source {
             Source::LrclibExact => "lrclib",
             Source::LrclibSearch => "lrclib search",
             Source::Netease => "netease",
+            Source::NeteaseYrc => "netease yrc",
             Source::Qq => "qq music",
             Source::QqQrc => "qq music qrc",
             Source::Apple => "apple music",
@@ -287,10 +289,19 @@ impl Resolver {
         else {
             return Ok(None);
         };
+        let detail = format!("{} - {}", song.artist(), song.name);
+
+        // Word-level first: only some songs have YRC, and it is strictly better
+        // than the line-synced document when it exists.
+        if let Some(text) = netease::eapi::yrc(http.as_ref(), song.id).map_err(ResolveError::Network)? {
+            if let Some(found) = self.finish(key, text, Source::NeteaseYrc, detail.clone()) {
+                return Ok(Some(found));
+            }
+        }
+
         let Some(lyric) = client.lyric(song.id).map_err(ResolveError::Network)? else {
             return Ok(None);
         };
-        let detail = format!("{} - {}", song.artist(), song.name);
         Ok(self.finish(key, lyric.combined(), Source::Netease, detail))
     }
 

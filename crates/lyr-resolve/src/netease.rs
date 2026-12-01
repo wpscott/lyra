@@ -339,3 +339,149 @@ mod tests {
         assert!(lyric.lrc.lines().count() > 5);
     }
 }
+
+/// eapi: the signed transport the client uses, and the only one that carries
+/// NetEase's word-level YRC.
+///
+/// ```text
+/// message = "nobody" + path + "use" + json + "md5forencrypt"
+/// digest  = md5(message)
+/// data    = path + "-36cd479b6b5-" + json + "-36cd479b6b5-" + digest
+/// params  = AES-128-ECB(data, "e82ckenh8dichen8") as uppercase hex
+/// ```
+pub mod eapi {
+    use aes::cipher::{BlockEncrypt, KeyInit};
+    use aes::Aes128;
+    use md5::{Digest, Md5};
+    use serde::Deserialize;
+
+    use crate::http::HttpGet;
+
+    const KEY: &[u8; 16] = b"e82ckenh8dichen8";
+    const SEPARATOR: &str = "-36cd479b6b5-";
+
+    /// The host the client posts to.
+    const HOST: &str = "https://interface.music.163.com/eapi";
+
+    /// The user agent the mobile client sends; the server varies its answer.
+    const HEADERS: &[(&str, &str)] = &[
+        (
+            "User-Agent",
+            "NeteaseMusic/9.1.65.240927161425(9001065);Dalvik/2.1.0 (Linux; U; Android 14)",
+        ),
+        ("Cookie", "os=android; appver=9.1.65; osver=14"),
+        ("Content-Type", "application/x-www-form-urlencoded"),
+    ];
+
+    /// Hex-encode uppercase, which is what the flag expects.
+    fn hex_upper(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            out.push_str(&format!("{byte:02X}"));
+        }
+        out
+    }
+
+    /// Sign a request body for one eapi path.
+    pub fn sign(path: &str, json: &str) -> String {
+        let mut hasher = Md5::new();
+        hasher.update(format!("nobody{path}use{json}md5forencrypt").as_bytes());
+        let digest = hex_upper(&hasher.finalize());
+        let data = format!("{path}{SEPARATOR}{json}{SEPARATOR}{digest}");
+
+        let cipher = Aes128::new(KEY.into());
+        let mut padded = data.into_bytes();
+        let padding = 16 - padded.len() % 16;
+        padded.extend(std::iter::repeat(padding as u8).take(padding));
+        for chunk in padded.chunks_mut(16) {
+            let block: &mut [u8; 16] = chunk.try_into().expect("a whole block");
+            cipher.encrypt_block(block.into());
+        }
+        hex_upper(&padded)
+    }
+
+    #[derive(Deserialize)]
+    struct LyricResponse {
+        yrc: Option<Track>,
+        lrc: Option<Track>,
+    }
+
+    #[derive(Deserialize)]
+    struct Track {
+        lyric: Option<String>,
+    }
+
+    /// Ask for the word-level track of one song.
+    ///
+    /// Returns `None` when the song has no YRC, which is the common case: the
+    /// field is per-song coverage, not an entitlement.
+    pub fn yrc(http: &dyn HttpGet, id: i64) -> Result<Option<String>, String> {
+        let path = "/api/song/lyric/v1";
+        let json = format!(
+            r#"{{"id":{id},"cp":false,"lv":0,"tv":0,"rv":0,"kv":0,"yv":0,"ytv":0,"yrv":0}}"#
+        );
+        let body = format!("params={}", sign(path, &json));
+        let url = format!("{HOST}/song/lyric/v1");
+        let response = http.post_form_with(&url, &body, HEADERS)?;
+        if response.status != 200 {
+            return Err(format!("NetEase eapi answered {}", response.status));
+        }
+        let parsed: LyricResponse = serde_json::from_str(&response.body)
+            .map_err(|e| format!("NetEase eapi is not JSON: {e}"))?;
+        let text = parsed.yrc.and_then(|t| t.lyric).unwrap_or_default();
+        let _ = parsed.lrc;
+        Ok(if text.trim().is_empty() { None } else { Some(text) })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn signing_is_deterministic_and_uppercase() {
+            let signed = sign("/api/song/lyric/v1", r#"{"id":1}"#);
+            assert_eq!(signed, sign("/api/song/lyric/v1", r#"{"id":1}"#));
+            assert!(signed.chars().all(|c| c.is_ascii_hexdigit()));
+            assert_eq!(signed, signed.to_uppercase());
+            assert_eq!(signed.len() % 32, 0, "AES blocks are 32 hex characters");
+        }
+
+        #[test]
+        fn a_different_body_signs_differently() {
+            assert_ne!(
+                sign("/api/song/lyric/v1", r#"{"id":1}"#),
+                sign("/api/song/lyric/v1", r#"{"id":2}"#)
+            );
+        }
+    }
+}
+#[cfg(test)]
+mod live_eapi {
+    use crate::winhttp::WinHttp;
+
+    #[test]
+    #[ignore = "hits interface.music.163.com"]
+    fn a_song_with_word_timing_yields_syllables() {
+        let yrc = super::eapi::yrc(&WinHttp, 1901371647).expect("request");
+        let text = yrc.expect("孤勇者 has a word-level track");
+        eprintln!("yrc chars: {}", text.len());
+        assert!(lyr_parse::yrc::looks_like_yrc(&text));
+
+        let lyrics = lyr_parse::parse(&text).expect("parses");
+        let with_words = lyrics.lines.iter().filter(|l| !l.syllables.is_empty()).count();
+        eprintln!(
+            "{} lines, sync={:?}, word-level lines={with_words}",
+            lyrics.lines.len(),
+            lyrics.sync
+        );
+        assert_eq!(lyrics.sync, lyr_parse::SyncKind::Syllable);
+        assert!(with_words > 10);
+    }
+
+    #[test]
+    #[ignore = "hits interface.music.163.com"]
+    fn a_song_without_word_timing_reports_none() {
+        let yrc = super::eapi::yrc(&WinHttp, 186016).expect("request");
+        assert!(yrc.is_none(), "晴天 has no word-level track");
+    }
+}
