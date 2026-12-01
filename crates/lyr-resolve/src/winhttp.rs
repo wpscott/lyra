@@ -76,8 +76,14 @@ fn parse_url(url: &str) -> Result<Url, String> {
     Ok(Url { secure, host, port, path: path.to_string() })
 }
 
-impl HttpGet for WinHttp {
-    fn get(&self, url: &str) -> Result<Response, String> {
+impl WinHttp {
+    fn request(
+        &self,
+        method: PCWSTR,
+        url: &str,
+        body: Option<&str>,
+        extra: &[(&str, &str)],
+    ) -> Result<Response, String> {
         let url = parse_url(url)?;
         unsafe {
             let agent = HSTRING::from(AGENT);
@@ -103,7 +109,7 @@ impl HttpGet for WinHttp {
             let flags = if url.secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
             let request = Handle(WinHttpOpenRequest(
                 connect.0,
-                w!("GET"),
+                method,
                 PCWSTR(path.as_ptr()),
                 PCWSTR::null(),
                 PCWSTR::null(),
@@ -113,8 +119,23 @@ impl HttpGet for WinHttp {
             if request.is_null() {
                 return Err("WinHttpOpenRequest failed".to_string());
             }
+            let body_bytes = body.map(|b| b.as_bytes()).unwrap_or(&[]);
 
-            WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| e.to_string())?;
+            let mut header_text = String::from("Content-Type: application/x-www-form-urlencoded");
+            for (name, value) in extra {
+                header_text.push_str(&format!("\r\n{name}: {value}"));
+            }
+            header_text.push('\0');
+            let header: Vec<u16> = header_text.encode_utf16().collect();
+            WinHttpSendRequest(
+                request.0,
+                Some(&header[..header.len() - 1]),
+                if body.is_some() { Some(body_bytes.as_ptr() as *const c_void) } else { None },
+                body_bytes.len() as u32,
+                body_bytes.len() as u32,
+                0,
+            )
+            .map_err(|e| e.to_string())?;
             WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| e.to_string())?;
 
             let mut status: u32 = 0;
@@ -152,6 +173,24 @@ impl HttpGet for WinHttp {
 
             Ok(Response { status: status as u16, body: String::from_utf8_lossy(&body).into_owned() })
         }
+    }
+}
+
+impl HttpGet for WinHttp {
+    fn get(&self, url: &str) -> Result<Response, String> {
+        self.request(w!("GET"), url, None, &[])
+    }
+
+    fn get_with(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
+        self.request(w!("GET"), url, None, headers)
+    }
+
+    fn post_form(&self, url: &str, body: &str) -> Result<Response, String> {
+        self.request(w!("POST"), url, Some(body), &[])
+    }
+
+    fn post_form_with(&self, url: &str, body: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
+        self.request(w!("POST"), url, Some(body), headers)
     }
 }
 
