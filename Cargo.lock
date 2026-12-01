@@ -192,6 +192,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lyr-players"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "lyr-render"
 version = "0.1.0"
 dependencies = [
@@ -226,6 +233,7 @@ version = "0.1.0"
 dependencies = [
  "lyr-clock",
  "lyr-model",
+ "lyr-players",
  "windows",
 ]
 

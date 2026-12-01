@@ -99,9 +99,9 @@ session at all, which is why the fixture exists.
 - SMTC discovery: metadata, duration, playback state, rate, timeline.
 - Several players at once: every session is enumerated, and the one that is
   playing wins, then the one Windows calls current.
-- Players that publish no timeline (NetEase and KuGou do this) fall back to a
-  wall-clock estimate so the lyrics still advance.
-- Testing one player at a time: `smtc-probe --list` prints every live session,
+Players that publish no timeline (NetEase and KuGou do this) are read from
+  the player's own process memory when the build is known, and fall back to
+  a wall-clock estimate otherwise; see [docs/player-memory.md](docs/player-memory.md).
   `smtc-probe --solo cloudmusic` pauses the others and plays that one, and
   `LYR_SMTC_APP=cloudmusic` pins the watcher to it. `--play`, `--pause`,
   `--toggle`, `--next`, `--prev` and `--seek <ms>` address one player too.
