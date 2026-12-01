@@ -275,11 +275,18 @@ Four things had to be right, and each was wrong at least once:
 
 Properties: width, height, font family, weight, style, font size, sung, unsung
 and idle colours (OBS colour values are `0xBBGGRR`), a lyric offset in
-milliseconds, and an artwork file used when the player publishes none, and a local lyric folder
-searched before the network. The offset goes straight to the clock, so it shifts
-the timeline rather than the text. A family name
-resolves through the Windows font registry, so `Segoe UI` or `Impact` work
-without a file path.
+milliseconds, an artwork file used when the player publishes none, and a local
+lyric folder searched before the network. The offset goes straight to the
+clock, so it shifts the timeline rather than the text. A family name resolves
+through the Windows font registry, so `Segoe UI` or `Impact` work without a
+file path.
+
+The same DLL registers a second source, `Lyric Spectrum`. It reads the final
+audio mix through `obs_add_raw_audio_callback`, runs the 64-band analyser in
+`lyr-spectrum`, and draws bars in the low-to-high colours. Its properties are
+width, height, style (bars or mirrored), band count, sensitivity, the two
+colours and a background toggle. `LYR_SPECTRUM_DEBUG=1` logs the peak band
+twice a second to stderr.
 
 The frame is uploaded as one `GS_DYNAMIC` BGRA texture. libobs blends straight
 alpha, so the premultiplied canvas is un-premultiplied on the way in.

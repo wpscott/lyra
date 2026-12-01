@@ -75,6 +75,21 @@ impl Analyzer {
         }
     }
 
+    /// Push planar stereo frames, the layout libobs delivers.
+    pub fn push_planar(&mut self, left: &[f32], right: &[f32]) {
+        let frames = left.len().min(right.len());
+        if frames == 0 {
+            return;
+        }
+        for i in 0..frames {
+            self.ring[self.position] = (left[i] + right[i]) * 0.5;
+            self.position = (self.position + 1) % self.size;
+            self.filled = (self.filled + 1).min(self.size);
+        }
+        self.pending = true;
+    }
+
+    /// Analyse the window and update the bands. Safe to call at the frame rate
     /// Analyse the window and update the bands. Safe to call at the frame rate
     /// even when no audio arrived: the levels decay instead of sticking.
     pub fn tick(&mut self) {
@@ -307,5 +322,20 @@ mod tests {
         analyzer.push(&sine(440.0, 64, 48_000.0), 1);
         analyzer.tick();
         assert_eq!(analyzer.peak(), 0.0);
+    }
+
+    #[test]
+    fn planar_stereo_matches_the_interleaved_path() {
+        let mono = sine(440.0, 8192, 48_000.0);
+        let mut planar = Analyzer::new(48_000.0, 2048, 64);
+        planar.push_planar(&mono, &mono);
+        planar.tick();
+
+        let mut interleaved = Analyzer::new(48_000.0, 2048, 64);
+        interleaved.push(&mono, 1);
+        interleaved.tick();
+
+        let (a, b) = (planar.peak(), interleaved.peak());
+        assert!((a - b).abs() < 0.01, "{a} against {b}");
     }
 }

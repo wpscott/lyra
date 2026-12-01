@@ -15,6 +15,9 @@ mod obs;
 #[cfg(has_obs)]
 mod plugin;
 
+#[cfg(has_obs)]
+mod spectrum;
+
 /// Present so the crate is never empty.
 #[cfg(not(has_obs))]
 #[no_mangle]

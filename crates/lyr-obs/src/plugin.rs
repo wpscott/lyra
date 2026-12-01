@@ -768,6 +768,9 @@ unsafe fn report_host_version() {
 #[no_mangle]
 pub extern "C" fn obs_module_load() -> bool {
     unsafe {
+        crate::spectrum::register();
+        crate::spectrum::register_audio();
+        eprintln!("lyr-obs: lyric overlay and spectrum sources registered");
         obs_register_source_s(&INFO.0, SOURCE_INFO_SIZE);
         report_host_version();
     }
@@ -775,7 +778,11 @@ pub extern "C" fn obs_module_load() -> bool {
 }
 
 #[no_mangle]
-pub extern "C" fn obs_module_unload() {}
+pub extern "C" fn obs_module_unload() {
+    unsafe {
+        crate::spectrum::unregister_audio();
+    }
+}
 
 /// Must match the running libobs. 30.0.0 encodes as `(30 << 24) | 0`.
 #[no_mangle]

@@ -125,3 +125,42 @@ extern "C" {
         type_: u32,
     ) -> *mut c_void;
 }
+
+/// `enum audio_format`: AUDIO_FORMAT_FLOAT_PLANAR, which libobs converts for us.
+pub const AUDIO_FORMAT_FLOAT_PLANAR: u32 = 8;
+
+/// `enum speaker_layout`: SPEAKERS_STEREO.
+pub const SPEAKERS_STEREO: u32 = 2;
+
+/// `struct audio_convert_info`
+#[repr(C)]
+pub struct AudioConvertInfo {
+    pub samples_per_sec: u32,
+    pub format: u32,
+    pub speakers: u32,
+    pub allow_clipping: bool,
+}
+
+/// `struct audio_data`
+#[repr(C)]
+pub struct AudioData {
+    pub data: [*mut u8; 8],
+    pub frames: u32,
+    pub timestamp: u64,
+}
+
+pub type AudioOutputCallback = unsafe extern "C" fn(*mut c_void, usize, *mut AudioData);
+
+extern "C" {
+    pub fn obs_add_raw_audio_callback(
+        mix_idx: usize,
+        conversion: *const AudioConvertInfo,
+        callback: AudioOutputCallback,
+        param: *mut c_void,
+    );
+    pub fn obs_remove_raw_audio_callback(
+        mix_idx: usize,
+        callback: AudioOutputCallback,
+        param: *mut c_void,
+    );
+}
