@@ -18,7 +18,13 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let text = match lyr_parse::qrc::decrypt(&hex) {
+    let is_krc = args.iter().any(|a| a == "--krc");
+    let decrypted = if is_krc {
+        lyr_parse::krc::decrypt(&hex)
+    } else {
+        lyr_parse::qrc::decrypt(&hex)
+    };
+    let text = match decrypted {
         Ok(text) => text,
         Err(message) => {
             eprintln!("decrypt failed: {message}");
@@ -27,7 +33,12 @@ fn main() {
     };
 
     if args.iter().any(|a| a == "-q") {
-        match lyr_parse::qrc::parse_with(&text, lyr_parse::ParseOptions::default()) {
+        let parsed = if is_krc {
+            lyr_parse::krc::parse_with(&text, lyr_parse::ParseOptions::default())
+        } else {
+            lyr_parse::qrc::parse_with(&text, lyr_parse::ParseOptions::default())
+        };
+        match parsed {
             Ok(lyrics) => {
                 println!("{} lines, sync={:?}", lyrics.lines.len(), lyrics.sync);
                 for line in lyrics.lines.iter().take(5) {

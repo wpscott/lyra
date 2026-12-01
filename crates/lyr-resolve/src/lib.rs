@@ -25,6 +25,7 @@
 pub mod cache;
 pub mod netease;
 pub mod apple;
+pub mod kugou;
 pub mod qq;
 pub mod http;
 pub mod local;
@@ -78,6 +79,7 @@ pub enum Source {
     Qq,
     QqQrc,
     Apple,
+    Kugou,
 }
 
 impl Source {
@@ -91,6 +93,7 @@ impl Source {
             Source::Qq => "qq music",
             Source::QqQrc => "qq music qrc",
             Source::Apple => "apple music",
+            Source::Kugou => "kugou",
         }
     }
 }
@@ -242,6 +245,10 @@ impl Resolver {
             return Ok(Some(found));
         }
 
+        if let Some(found) = self.try_kugou(key)? {
+            return Ok(Some(found));
+        }
+
         if let Some(found) = self.try_apple(key)? {
             return Ok(Some(found));
         }
@@ -317,6 +324,23 @@ impl Resolver {
             }
         }
         Ok(None)
+    }
+
+    /// KuGou, which serves KRC — word-level, and no account needed.
+    fn try_kugou(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
+        let Some(http) = &self.http else { return Ok(None) };
+        let client = kugou::Client::new(http.as_ref());
+        let Some(candidate) = client
+            .best_match(&key.title, &key.artist, key.duration_ms)
+            .map_err(ResolveError::Network)?
+        else {
+            return Ok(None);
+        };
+        let Some(text) = client.krc(&candidate).map_err(ResolveError::Network)? else {
+            return Ok(None);
+        };
+        let detail = format!("{} - {}", candidate.singer, candidate.song);
+        Ok(self.finish(key, text, Source::Kugou, detail))
     }
 
     /// Apple Music, which serves word-level TTML but needs a scraped token.
