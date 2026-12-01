@@ -56,11 +56,34 @@ impl Song {
 
 pub struct Client<'a> {
     http: &'a dyn HttpGet,
+    /// A logged-in session. QRC is not served without one, so the encrypted
+    /// route is skipped entirely when this is absent.
+    cookie: Option<String>,
 }
 
 impl<'a> Client<'a> {
     pub fn new(http: &'a dyn HttpGet) -> Self {
-        Self { http }
+        Self { http, cookie: None }
+    }
+
+    /// Use a logged-in session, which is what QRC needs.
+    pub fn with_cookie(mut self, cookie: Option<String>) -> Self {
+        self.cookie = cookie.filter(|c| !c.trim().is_empty());
+        self
+    }
+
+    /// Whether the caller has a session that could receive QRC.
+    pub fn can_read_qrc(&self) -> bool {
+        self.cookie.is_some()
+    }
+
+    /// The headers to send, with the cookie when there is one.
+    fn headers(&self) -> Vec<(&str, &str)> {
+        let mut headers = HEADERS.to_vec();
+        if let Some(cookie) = self.cookie.as_deref() {
+            headers.push(("Cookie", cookie));
+        }
+        headers
     }
 
     /// Search by free text.
@@ -72,7 +95,8 @@ impl<'a> Client<'a> {
         );
         let mut attempt = 0;
         loop {
-            let response = self.http.post_form_with(SEARCH_URL, &body, HEADERS)?;
+            let headers = self.headers();
+            let response = self.http.post_form_with(SEARCH_URL, &body, &headers)?;
             if response.status != 200 {
                 return Err(format!("QQ search answered {}", response.status));
             }
@@ -130,7 +154,8 @@ impl<'a> Client<'a> {
             "version=15&miniversion=82&lrctype=4&musicid={}",
             encode_component(&id)
         );
-        let response = self.http.post_form_with(LYRIC_URL, &body, HEADERS)?;
+        let headers = self.headers();
+        let response = self.http.post_form_with(LYRIC_URL, &body, &headers)?;
         if response.status != 200 {
             return Err(format!("QQ lyric answered {}", response.status));
         }
@@ -172,7 +197,8 @@ impl<'a> Client<'a> {
             "format=jsonp&callback=MusicJsonCallback_lrc&g_tk=5381&jsonpCallback=MusicJsonCallback_lrc&loginUin=0&hostUin=0&inCharset=utf8&outCharset=utf8&notice=0&platform=yqq&needNewCode=0&songmid={}",
             encode_component(mid)
         );
-        let response = self.http.post_form_with(LRC_URL, &body, HEADERS)?;
+        let headers = self.headers();
+        let response = self.http.post_form_with(LRC_URL, &body, &headers)?;
         if response.status != 200 {
             return Err(format!("QQ lrc answered {}", response.status));
         }
