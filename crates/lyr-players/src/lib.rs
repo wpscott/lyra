@@ -57,6 +57,11 @@ impl Player {
 pub trait TimelineReader {
     /// Read once. The caller decides whether to trust it, so this is cheap.
     fn read(&mut self) -> Result<Timeline, String>;
+
+    /// How the addresses were found, for diagnostics.
+    fn describe(&self) -> String {
+        String::new()
+    }
 }
 
 /// Diagnostic: how many processes this binary can see, and which look like
@@ -105,6 +110,9 @@ pub fn attach(player: Player) -> Result<Box<dyn TimelineReader>, String> {
     }
 }
 
+/// The description of the last attached reader.
+static LAST_DESCRIPTION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 /// The message from the last failed read, shared by the two entry points.
 static LAST_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -128,7 +136,11 @@ pub extern "C" fn lyr_players_read(
             return -1;
         }
     };
-    match attach(which).and_then(|mut reader| reader.read()) {
+    let attached = attach(which).map(|reader| {
+        *LAST_DESCRIPTION.lock().unwrap() = reader.describe();
+        reader
+    });
+    match attached.and_then(|mut reader| reader.read()) {
         Ok(timeline) => {
             unsafe {
                 if !position_ms.is_null() {
@@ -154,6 +166,20 @@ pub extern "C" fn lyr_players_read(
 #[no_mangle]
 pub extern "C" fn lyr_players_error(buffer: *mut u8, size: usize) -> usize {
     let text = LAST_ERROR.lock().map(|s| s.clone()).unwrap_or_default();
+    let bytes = text.as_bytes();
+    let count = bytes.len().min(size.saturating_sub(1));
+    unsafe {
+        if !buffer.is_null() && size > 0 {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, count);
+            *buffer.add(count) = 0;
+        }
+    }
+    count
+}
+/// Describe how the last attached reader found its addresses.
+#[no_mangle]
+pub extern "C" fn lyr_players_describe(buffer: *mut u8, size: usize) -> usize {
+    let text = LAST_DESCRIPTION.lock().map(|s| s.clone()).unwrap_or_default();
     let bytes = text.as_bytes();
     let count = bytes.len().min(size.saturating_sub(1));
     unsafe {
