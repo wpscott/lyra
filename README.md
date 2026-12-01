@@ -374,6 +374,7 @@ both versions.
 | [docs/lyric-caching.md](docs/lyric-caching.md) | The two LRU caches, the parallel lookup, and how to repair a wrong match |
 | [docs/lyric-effects.md](docs/lyric-effects.md) | What the wipe and the glow are made of |
 | [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) | The effect milestones, including the vertical layout spec |
+
 ## Credits
 
 This project is a consumer of other people's work, and several parts exist only
