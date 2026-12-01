@@ -350,6 +350,9 @@ impl Resolver {
             }
         }
 
+        // A document the user marked wrong is dropped here, which lets the
+        // next-best source answer instead of repeating the same mistake.
+        found.retain(|resolved| !self.is_rejected(key, resolved.source, &resolved.detail));
         found.sort_by_key(|resolved| std::cmp::Reverse(resolved.source.quality()));
         if let Some(best) = found.into_iter().next() {
             // Only the winner is remembered: caching every source would leave
@@ -558,6 +561,48 @@ impl Resolver {
         self.memory.lock().map(|cache| cache.stats()).unwrap_or((0, 0, 0))
     }
 
+    /// Forget a track because its lyrics were the wrong song.
+    ///
+    /// Both caches lose the entry, and the document that was served is recorded
+    /// as wrong, so the next lookup cannot hand back the same one. Without that
+    /// record, forgetting alone would fetch the same wrong match again.
+    pub fn forget(&self, key: &TrackKey) -> Vec<(String, String)> {
+        let blocked = self
+            .disk()
+            .as_ref()
+            .map(|cache| cache.blocked_for(key))
+            .unwrap_or_default();
+
+        let rejected = self.cached(key).map(|found| (found.source, found.detail));
+
+        if let Ok(mut memory) = self.memory.lock() {
+            memory.remove(key);
+        }
+        if let Some(cache) = self.disk().as_mut() {
+            cache.remove(key);
+        }
+
+        let mut result = blocked;
+        if let Some((source, detail)) = rejected {
+            if self.cache_dir.is_some() {
+                if let Some(cache) = self.disk().as_mut() {
+                    cache.block(key, source.as_str(), &detail);
+                }
+            }
+            result.push((source.as_str().to_string(), detail));
+        }
+
+        result
+    }
+
+    /// Whether a document was already marked wrong for this track.
+    pub fn is_rejected(&self, key: &TrackKey, source: Source, detail: &str) -> bool {
+        self.disk()
+            .as_ref()
+            .map(|cache| cache.is_blocked(key, source.as_str(), detail))
+            .unwrap_or(false)
+    }
+
     /// How many tracks the run cache is holding.
     pub fn memory_len(&self) -> usize {
         self.memory.lock().map(|cache| cache.len()).unwrap_or(0)
@@ -719,7 +764,7 @@ mod tests {
     #[test]
     #[ignore = "hits the live services and writes a cache"]
     fn the_disk_cache_survives_a_new_resolver() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/disk-live");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/cache-tool-demo");
         let _ = std::fs::remove_dir_all(&dir);
 
         let key = TrackKey {
@@ -747,6 +792,79 @@ mod tests {
         );
         assert_eq!(cached.source, Source::Cache, "answered without a network");
         assert_eq!(cached.lyrics.len(), found.lyrics.len());
+
+        if std::env::var_os("LYR_KEEP_CACHE").is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    #[test]
+    fn forgetting_a_track_drops_it_from_both_caches() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/forget");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let resolver = Resolver::new().with_cache_dir(&dir);
+        let found = Resolved {
+            lyrics: lyr_parse::parse(SYNCED).unwrap(),
+            source: Source::QqQrc,
+            detail: "wrong - song".into(),
+            cache_error: None,
+            raw: SYNCED.into(),
+        };
+        resolver.remember(&key(), &found);
+        resolver.disk_put(&key(), found.source, &found.detail, SYNCED);
+        assert_eq!(resolver.memory_len(), 1);
+        assert_eq!(resolver.disk_len(), 1);
+
+        let blocked = resolver.forget(&key());
+        assert!(!blocked.is_empty(), "the served document is remembered as wrong");
+        assert_eq!(resolver.memory_len(), 0);
+        assert_eq!(resolver.disk_len(), 0);
+        assert!(resolver.is_rejected(&key(), Source::QqQrc, "wrong - song"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rejection_survives_a_new_resolver() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/rejection");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        {
+            let resolver = Resolver::new().with_cache_dir(&dir);
+            resolver.remember(&key(), &Resolved {
+                lyrics: lyr_parse::parse(SYNCED).unwrap(),
+                source: Source::Netease,
+                detail: "wrong artist - right title".into(),
+                cache_error: None,
+                raw: SYNCED.into(),
+            });
+            resolver.disk_put(&key(), Source::Netease, "wrong artist - right title", SYNCED);
+            resolver.forget(&key());
+        }
+
+        let fresh = Resolver::new().with_cache_dir(&dir);
+        assert!(fresh.is_rejected(&key(), Source::Netease, "wrong artist - right title"));
+        assert_eq!(fresh.disk_len(), 0, "the lyric itself is gone");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_rejected_document_is_not_served_again() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/reject-serve");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let body = r#"{"id":1,"trackName":"Cruel Summer","artistName":"Taylor Swift","albumName":"Lover","duration":178.0,"instrumental":false,"plainLyrics":"x","syncedLyrics":"[00:01.00]one\n[00:02.00]two\n"}"#;
+        let resolver = Resolver::new()
+            .with_cache_dir(&dir)
+            .with_http(Box::new(Fake::new(200, body)));
+
+        let found = resolver.resolve(&key()).unwrap().expect("first lookup");
+        assert_eq!(found.source, Source::LrclibExact);
+
+        // Mark that document wrong, then ask again.
+        resolver.forget(&key());
+        let again = resolver.resolve(&key()).unwrap();
+        assert!(again.is_none(), "the rejected document was not served again");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
