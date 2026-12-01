@@ -8,6 +8,7 @@
 //! lyr-cache --list                 one line per cached track
 //! lyr-cache --forget "稻香"        forget a track and refuse that document again
 //! lyr-cache --rejected             what has been refused
+//! lyr-cache --allow "稻香"         trust that track's sources again
 //! ```
 //!
 //! `--dir` points at another cache directory, which is useful when the plugin
@@ -39,6 +40,14 @@ fn main() {
             "--rejected" => {
                 mode = Mode::Rejected;
                 index += 1;
+            }
+            "--allow" => {
+                let Some(text) = args.get(index + 1) else {
+                    fail("--allow needs a title, an artist or both");
+                };
+                needle = Some(text.clone());
+                mode = Mode::Allow;
+                index += 2;
             }
             "--forget" => {
                 let Some(text) = args.get(index + 1) else {
@@ -76,6 +85,16 @@ fn main() {
                 println!("{title} - {artist}\t{source}\t{detail}");
             }
         }
+        Mode::Allow => {
+            let Some(needle) = needle else { fail("nothing to allow") };
+            let allowed = cache.allow_matching(&needle);
+            if allowed.is_empty() {
+                println!("nothing was refused for {needle:?}");
+            }
+            for (title, artist) in allowed {
+                println!("allowing {title} - {artist} again");
+            }
+        }
         Mode::Forget => {
             let Some(needle) = needle else { fail("nothing to forget") };
             let removed = cache.remove_matching(&needle);
@@ -95,6 +114,7 @@ enum Mode {
     List,
     Rejected,
     Forget,
+    Allow,
 }
 
 fn fail(message: &str) -> ! {

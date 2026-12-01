@@ -158,6 +158,20 @@ struct Block {
     artist: String,
     source: String,
     detail: String,
+    /// The refused document itself, so a corrected one is not refused too.
+    /// Empty on entries written before the field existed.
+    #[serde(default)]
+    digest: String,
+}
+
+/// A short fingerprint of a document: enough to tell one revision from another.
+pub fn digest(text: &str) -> String {
+    let mut value: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        value ^= u64::from(*byte);
+        value = value.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{value:016x}")
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
@@ -338,7 +352,10 @@ impl DiskCache {
     }
 
     /// Remember that a document was the wrong match for this track.
-    pub fn block(&mut self, key: &TrackKey, source: &str, detail: &str) {
+    ///
+    /// The digest is what makes the refusal narrow: if the source later fixes
+    /// the lyric the document changes, so the block stops applying on its own.
+    pub fn block(&mut self, key: &TrackKey, source: &str, detail: &str, document: &str) {
         let hash = hash(key).to_string();
         let block = Block {
             hash: hash.clone(),
@@ -346,6 +363,7 @@ impl DiskCache {
             artist: key.artist.clone(),
             source: source.to_string(),
             detail: detail.to_string(),
+            digest: if document.is_empty() { String::new() } else { digest(document) },
         };
         if self.index.blocked.contains(&block) {
             return;
@@ -355,13 +373,43 @@ impl DiskCache {
         self.flush();
     }
 
-    /// Whether this document was marked wrong for this track.
-    pub fn is_blocked(&self, key: &TrackKey, source: &str, detail: &str) -> bool {
+    /// Whether this exact document was marked wrong for this track.
+    ///
+    /// A document with different bytes is not refused: that is a revision, and
+    /// revisions are exactly what a refusal should not outlive.
+    pub fn is_blocked(&self, key: &TrackKey, source: &str, detail: &str, document: &str) -> bool {
         let hash = hash(key).to_string();
-        self.index
-            .blocked
-            .iter()
-            .any(|block| block.hash == hash && block.source == source && block.detail == detail)
+        let current = if document.is_empty() { String::new() } else { digest(document) };
+        self.index.blocked.iter().any(|block| {
+            block.hash == hash
+                && block.source == source
+                && block.detail == detail
+                && (block.digest.is_empty() || current.is_empty() || block.digest == current)
+        })
+    }
+
+    /// Clear every refusal for this track, so its sources are trusted again.
+    pub fn allow_matching(&mut self, needle: &str) -> Vec<(String, String)> {
+        let needle = needle.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let before = self.index.blocked.len();
+        let mut allowed = Vec::new();
+        self.index.blocked.retain(|block| {
+            let identity = format!("{} - {}", block.title, block.artist).to_lowercase();
+            let swapped = format!("{} - {}", block.artist, block.title).to_lowercase();
+            let matches = identity.contains(&needle) || swapped.contains(&needle);
+            if matches {
+                allowed.push((block.title.clone(), block.artist.clone()));
+            }
+            !matches
+        });
+        if self.index.blocked.len() != before {
+            self.dirty = true;
+            self.flush();
+        }
+        allowed
     }
 
     /// Every track currently blocked, as `(source, detail)`.
@@ -429,6 +477,7 @@ impl DiskCache {
                     artist: meta.artist.clone(),
                     source: meta.source.clone(),
                     detail: meta.detail.clone(),
+                    digest: String::new(),
                 };
                 if !self.index.blocked.contains(&block) {
                     self.index.blocked.push(block);
@@ -564,7 +613,7 @@ mod disk_tests {
         assert!(cache.is_empty(), "the entry is gone");
         assert!(!path_for(&dir, hash(&key)).exists(), "its file is gone");
         assert!(
-            cache.is_blocked(&key, "kugou", "周杰伦 - 稻香"),
+            cache.is_blocked(&key, "kugou", "周杰伦 - 稻香", "[00:01.00]x\n"),
             "and the document is refused next time"
         );
         let rejected = cache.rejected();
@@ -590,6 +639,37 @@ mod disk_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_corrected_revision_is_not_refused() {
+        let dir = temp_dir("revised");
+        let mut cache = DiskCache::open(&dir, 10);
+        let key = key("revised");
+
+        let wrong = "[00:01.00]wrong words\n";
+        cache.block(&key, "kugou", "artist - revised", wrong);
+        assert!(cache.is_blocked(&key, "kugou", "artist - revised", wrong));
+        assert!(
+            !cache.is_blocked(&key, "kugou", "artist - revised", "[00:01.00]right words\n"),
+            "a revision with different bytes is allowed through"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allowing_a_track_clears_its_refusals() {
+        let dir = temp_dir("allow");
+        let mut cache = DiskCache::open(&dir, 10);
+        let key = key("allowed");
+        cache.block(&key, "kugou", "artist - allowed", "x");
+        cache.block(&key, "qq", "artist - allowed", "y");
+        assert_eq!(cache.rejected().len(), 2);
+
+        let allowed = cache.allow_matching("allowed");
+        assert_eq!(allowed.len(), 2);
+        assert!(cache.rejected().is_empty());
+        assert!(!cache.is_blocked(&key, "kugou", "artist - allowed", "x"));
+        let _ = fs::remove_dir_all(&dir);
+    }
     #[test]
     fn forgetting_something_absent_changes_nothing() {
         let dir = temp_dir("absent");
