@@ -10,6 +10,11 @@ name = "lyric_obs"
 crate-type = ["cdylib"]
 
 [dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_Globalization",
+] }
 lyr-model = { path = "../lyr-model" }
 lyr-clock = { path = "../lyr-clock" }
 lyr-parse = { path = "../lyr-parse" }

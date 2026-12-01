@@ -50,6 +50,13 @@ try {
     Copy-Item "target\release\lyric_obs.dll" "$obs\plugins\lyric_obs\" -Force
     # OBS 32 and earlier, still honoured until 34.
     Copy-Item "target\release\lyric_obs.dll" "$obs\obs-plugins\64bit\" -Force
+
+    # Locale files travel with the plugin: the new layout reads them from the
+    # plugin folder, the legacy one from data\obs-plugins\<module>\locale.
+    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyric_obs\data\locale" | Out-Null
+    Copy-Item "crates\lyr-obs\data\locale\*.ini" "$obs\plugins\lyric_obs\data\locale\" -Force
+    New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyric_obs\locale" | Out-Null
+    Copy-Item "crates\lyr-obs\data\locale\*.ini" "$obs\data\obs-plugins\lyric_obs\locale\" -Force
     Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" $obs -Force
 
     $overlayZip = Join-Path $dist "lyric-overlay-$Version.zip"
@@ -57,7 +64,7 @@ try {
     Remove-Item $overlayZip, $obsZip -ErrorAction SilentlyContinue
     Compress-Archive -Path "$overlay\*" -DestinationPath $overlayZip
     # Both folders must sit at the archive root.
-    Compress-Archive -Path "$obs\plugins", "$obs\obs-plugins" -DestinationPath $obsZip
+    Compress-Archive -Path "$obs\plugins", "$obs\obs-plugins", "$obs\data" -DestinationPath $obsZip
     Compress-Archive -Path "$obs\README.md", "$obs\LICENSE-MIT", "$obs\LICENSE-APACHE" -DestinationPath $obsZip -Update
 
     Get-ChildItem $dist -Filter "*.zip" | Select-Object Name, Length | Format-Table -AutoSize

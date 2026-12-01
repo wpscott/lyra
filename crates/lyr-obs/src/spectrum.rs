@@ -236,14 +236,14 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
 
 unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
     let props = obs_properties_create();
-    let _ = obs_properties_add_int(props, KEY_WIDTH.as_ptr() as *const c_char, DESC_WIDTH.as_ptr() as *const c_char, 160, 7680, 10);
-    let _ = obs_properties_add_int(props, KEY_HEIGHT.as_ptr() as *const c_char, DESC_HEIGHT.as_ptr() as *const c_char, 40, 2160, 10);
-    let _ = obs_properties_add_int(props, KEY_STYLE.as_ptr() as *const c_char, DESC_STYLE.as_ptr() as *const c_char, 0, 1, 1);
-    let _ = obs_properties_add_int(props, KEY_SENSITIVITY.as_ptr() as *const c_char, DESC_SENSITIVITY.as_ptr() as *const c_char, 10, 300, 5);
-    let _ = obs_properties_add_color(props, KEY_LOW.as_ptr() as *const c_char, DESC_LOW.as_ptr() as *const c_char);
-    let _ = obs_properties_add_color(props, KEY_HIGH.as_ptr() as *const c_char, DESC_HIGH.as_ptr() as *const c_char);
-    let _ = obs_properties_add_bool(props, KEY_BACKGROUND.as_ptr() as *const c_char, DESC_BACKGROUND.as_ptr() as *const c_char);
-    let _ = obs_properties_add_int(props, KEY_BANDS.as_ptr() as *const c_char, DESC_BANDS.as_ptr() as *const c_char, 8, 128, 1);
+    let _ = obs_properties_add_int(props, KEY_WIDTH.as_ptr() as *const c_char, crate::plugin::text(b"SpectrumWidth\0", DESC_WIDTH), 160, 7680, 10);
+    let _ = obs_properties_add_int(props, KEY_HEIGHT.as_ptr() as *const c_char, crate::plugin::text(b"SpectrumHeight\0", DESC_HEIGHT), 40, 2160, 10);
+    let _ = obs_properties_add_int(props, KEY_STYLE.as_ptr() as *const c_char, crate::plugin::text(b"SpectrumStyle\0", DESC_STYLE), 0, 1, 1);
+    let _ = obs_properties_add_int(props, KEY_SENSITIVITY.as_ptr() as *const c_char, crate::plugin::text(b"SpectrumSensitivity\0", DESC_SENSITIVITY), 10, 300, 5);
+    let _ = obs_properties_add_color(props, KEY_LOW.as_ptr() as *const c_char, crate::plugin::text(b"SpectrumLow\0", DESC_LOW));
+    let _ = obs_properties_add_color(props, KEY_HIGH.as_ptr() as *const c_char, crate::plugin::text(b"SpectrumHigh\0", DESC_HIGH));
+    let _ = obs_properties_add_bool(props, KEY_BACKGROUND.as_ptr() as *const c_char, crate::plugin::text(b"SpectrumBackground\0", DESC_BACKGROUND));
+    let _ = obs_properties_add_int(props, KEY_BANDS.as_ptr() as *const c_char, crate::plugin::text(b"SpectrumBands\0", DESC_BANDS), 8, 128, 1);
     props
 }
 
