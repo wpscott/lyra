@@ -14,7 +14,7 @@ use crate::TrackKey;
 const MAX_DEPTH: u32 = 3;
 const MAX_FILES: usize = 5_000;
 
-const EXTENSIONS: [&str; 4] = ["lrc", "syl", "lines", "txt"];
+const EXTENSIONS: [&str; 5] = ["lrc", "syl", "lines", "ttml", "txt"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
