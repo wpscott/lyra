@@ -165,17 +165,25 @@ pub fn score_candidate(
 
 /// Score a local file name against the track.
 pub fn score_file(stem: &str, title: &str, artist: &str, duration_ms: Option<i64>) -> f32 {
-    let (file_artist, file_title) = match split_stem(stem) {
-        Some(pair) => pair,
-        None => (String::new(), stem.to_string()),
+    let score_of = |file_artist: &str, file_title: &str| {
+        let title_part = title_score(title, file_title);
+        let artist_part = if file_artist.is_empty() {
+            0.5
+        } else {
+            artist_score(artist, file_artist)
+        };
+        combined(title_part, artist_part, duration_ms.map(|_| 0.5))
     };
-    let title_part = title_score(title, &file_title);
-    let artist_part = if file_artist.is_empty() {
-        0.5
-    } else {
-        artist_score(artist, &file_artist)
-    };
-    combined(title_part, artist_part, duration_ms.map(|_| 0.5))
+
+    // Files are named both ways round, so score the stem as written and
+    // with the halves swapped, then keep the better reading.
+    match split_stem(stem) {
+        Some((first, second)) => {
+            let direct = score_of(&first, &second).max(score_of(&second, &first));
+            direct
+        }
+        None => score_of("", stem),
+    }
 }
 
 #[cfg(test)]
@@ -247,5 +255,19 @@ mod tests {
         let bad = score_file("Someone Else - Other Song", "Cruel Summer", "Taylor Swift", None);
         assert!(good > 0.9, "{good}");
         assert!(bad < 0.4, "{bad}");
+    }
+
+    #[test]
+    fn scores_a_stem_either_way_round() {
+        let normal = score_file("Taylor Swift - Cruel Summer", "Cruel Summer", "Taylor Swift", None);
+        let swapped = score_file("Cruel Summer - Taylor Swift", "Cruel Summer", "Taylor Swift", None);
+        assert!(normal > 0.8, "{normal}");
+        assert!(swapped > 0.8, "{swapped}");
+    }
+
+    #[test]
+    fn a_plain_stem_still_matches_on_the_title() {
+        let score = score_file("Cruel Summer", "Cruel Summer", "Taylor Swift", None);
+        assert!(score > 0.5, "{score}");
     }
 }

@@ -108,7 +108,8 @@ session at all, which is why the fixture exists.
   that draws, a halo so text survives a bright desktop.
 - A layered window with per-pixel alpha, click-through, always on top, placed
   on any monitor by index.
-- Lyric lookup: local files, cache, LRCLIB with duration-weighted matching.
+- Lyric lookup: local files, cache, LRCLIB with duration-weighted matching. A
+  filename is scored as "Artist - Title" and as "Title - Artist".
 - Album art from the media session or a file, composed into a blurred,
   desaturated backdrop once per track and drifting slowly behind the text.
 - A notice when there is nothing to show: waiting, looking up, or no match.
@@ -249,8 +250,9 @@ Four things had to be right, and each was wrong at least once:
 
 Properties: width, height, font family, weight, style, font size, sung, unsung
 and idle colours (OBS colour values are `0xBBGGRR`), a lyric offset in
-milliseconds, and an artwork file used when the player publishes none. The offset goes straight to
-the clock, so it shifts the timeline rather than the text. A family name
+milliseconds, and an artwork file used when the player publishes none, and a local lyric folder
+searched before the network. The offset goes straight to the clock, so it shifts
+the timeline rather than the text. A family name
 resolves through the Windows font registry, so `Segoe UI` or `Impact` work
 without a file path.
 

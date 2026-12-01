@@ -54,6 +54,8 @@ const KEY_BOLD: &[u8] = b"bold\0";
 const KEY_ITALIC: &[u8] = b"italic\0";
 const DESC_BOLD: &[u8] = b"Bold\0";
 const DESC_ITALIC: &[u8] = b"Italic\0";
+const KEY_LIBRARY: &[u8] = b"library\0";
+const DESC_LIBRARY: &[u8] = b"Local lyric folder (LRC files, used before the network)\0";
 
 /// A static holding raw pointers needs an explicit `Sync` promise.
 struct SyncInfo(ObsSourceInfo);
@@ -97,6 +99,7 @@ struct Inner {
     texture_size: (u32, u32),
     art_path: String,
     family: String,
+    library_dir: String,
     bold: bool,
     italic: bool,
     session: Session,
@@ -143,6 +146,7 @@ struct Session {
     cursor: Cursor,
     last_key: Option<lyr_resolve::TrackKey>,
     lookup: Lookup,
+    library_dir: String,
     started: bool,
 }
 
@@ -157,23 +161,31 @@ impl Session {
             cursor: Cursor::new(),
             last_key: None,
             lookup: Lookup::Idle,
+            library_dir: String::new(),
             started: false,
         }
     }
 
-    /// Start the watcher and the resolver worker on first use, so `create` stays
-    /// cheap and a source that is never shown costs nothing.
-    fn start(&mut self) {
-        self.started = true;
-        match lyr_smtc::Watcher::start() {
-            Ok((watcher, events)) => self.watcher = Some((watcher, events)),
-            Err(err) => eprintln!("lyr-obs: watcher failed: {err}"),
+    /// Point the resolver at a folder of LRC files. A change restarts the
+    /// worker so the next track sees the new folder.
+    fn set_library(&mut self, path: String) {
+        self.library_dir = path;
+        if self.started {
+            self.request_tx = None;
+            self.result_rx = None;
+            self.spawn_resolver();
         }
+    }
 
+    fn spawn_resolver(&mut self) {
         let (request_tx, request_rx) = mpsc::channel::<lyr_resolve::TrackKey>();
         let (result_tx, result_rx) = mpsc::channel::<Option<lyr_resolve::Resolved>>();
+        let library = self.library_dir.clone();
         let spawned = std::thread::Builder::new().name("lyr-obs-resolve".into()).spawn(move || {
-            let resolver = lyr_resolve::Resolver::new().with_network();
+            let mut resolver = lyr_resolve::Resolver::new().with_network();
+            if !library.is_empty() {
+                resolver = resolver.with_local_dir(&library);
+            }
             while let Ok(key) = request_rx.recv() {
                 let found = resolver.resolve(&key).ok().flatten();
                 if result_tx.send(found).is_err() {
@@ -185,6 +197,17 @@ impl Session {
             self.request_tx = Some(request_tx);
             self.result_rx = Some(result_rx);
         }
+    }
+    /// Start the watcher and the resolver worker on first use, so `create` stays
+    /// cheap and a source that is never shown costs nothing.
+    fn start(&mut self) {
+        self.started = true;
+        match lyr_smtc::Watcher::start() {
+            Ok((watcher, events)) => self.watcher = Some((watcher, events)),
+            Err(err) => eprintln!("lyr-obs: watcher failed: {err}"),
+        }
+
+        self.spawn_resolver();
     }
 
     fn tick(&mut self) -> TickOutput {
@@ -292,6 +315,7 @@ impl Inner {
             texture_size: (0, 0),
             art_path: String::new(),
             family: String::new(),
+            library_dir: String::new(),
             bold: false,
             italic: false,
             session: Session::new(),
@@ -318,6 +342,11 @@ impl Inner {
         let bold = read_bool(settings, KEY_BOLD);
         let italic = read_bool(settings, KEY_ITALIC);
         self.apply_family(&read_string(settings, KEY_FAMILY), bold, italic);
+        let library = read_string(settings, KEY_LIBRARY);
+        if library != self.library_dir {
+            self.library_dir = library.clone();
+            self.session.set_library(library);
+        }
     }
 
     /// Rebuild the renderer when the family changes, and keep the artwork.
@@ -511,6 +540,7 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_int(settings, KEY_UNSUNG.as_ptr() as *const c_char, DEFAULT_UNSUNG);
     obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
     obs_data_set_default_string(settings, KEY_FAMILY.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
+    obs_data_set_default_string(settings, KEY_LIBRARY.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
     obs_data_set_default_bool(settings, KEY_BOLD.as_ptr() as *const c_char, false);
     obs_data_set_default_bool(settings, KEY_ITALIC.as_ptr() as *const c_char, false);
 }
@@ -556,6 +586,12 @@ unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
         props,
         KEY_FAMILY.as_ptr() as *const c_char,
         DESC_FAMILY.as_ptr() as *const c_char,
+        OBS_TEXT_DEFAULT,
+    );
+    let _ = obs_properties_add_text(
+        props,
+        KEY_LIBRARY.as_ptr() as *const c_char,
+        DESC_LIBRARY.as_ptr() as *const c_char,
         OBS_TEXT_DEFAULT,
     );
     let _ = obs_properties_add_text(
