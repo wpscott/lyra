@@ -31,9 +31,25 @@ pub fn hash(key: &TrackKey) -> u64 {
 /// goes `LOCALAPPDATA` -> `APPDATA` -> `TEMP`. Returns `None` when none can be
 /// created, which disables caching instead of failing the lookup.
 pub fn default_dir() -> Option<PathBuf> {
+    default_dir_in(&["lyrics"])
+}
+
+/// The OBS plugin's own cache, beside the standalone one but separate.
+///
+/// The plugin and the desktop overlay are different programs with different
+/// lifetimes, and a lyric repaired in one should not silently change the other,
+/// so each keeps its own 1000-track cache.
+pub fn obs_dir() -> Option<PathBuf> {
+    default_dir_in(&["obs", "lyrics"])
+}
+
+fn default_dir_in(sub: &[&str]) -> Option<PathBuf> {
     for variable in ["LOCALAPPDATA", "APPDATA", "TEMP"] {
         let Some(base) = std::env::var_os(variable) else { continue };
-        let dir = PathBuf::from(base).join("lyric-overlay").join("lyrics");
+        let mut dir = PathBuf::from(base).join("lyric-overlay");
+        for part in sub {
+            dir = dir.join(part);
+        }
         if fs::create_dir_all(&dir).is_ok() {
             return Some(dir);
         }
@@ -678,6 +694,27 @@ mod disk_tests {
         assert!(cache.remove_matching("nothing like this").is_empty());
         assert_eq!(cache.len(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn the_plugin_cache_is_separate_from_the_standalone_one() {
+        let Some(standalone) = default_dir() else {
+            eprintln!("no writable app data directory, skipping");
+            return;
+        };
+        let Some(obs) = obs_dir() else {
+            eprintln!("no writable app data directory, skipping");
+            return;
+        };
+        assert_ne!(standalone, obs, "the two programs keep their own cache");
+        let tail: Vec<_> = obs
+            .components()
+            .rev()
+            .take(3)
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(tail, ["lyrics", "obs", "lyric-overlay"]);
+        assert_eq!(standalone.file_name().unwrap(), "lyrics");
+        assert!(obs.is_dir(), "the directory is created on demand");
     }
     #[test]
     fn a_zero_capacity_cache_stores_nothing() {

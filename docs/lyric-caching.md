@@ -167,3 +167,30 @@ One limit: the buttons repair the *cache*, not the memory of the running source.
 If a lyric is already on screen when the dialog opens, the forgotten track is
 re-resolved by the button itself, which is why the source blanks its line and
 shows the lookup notice until the new answer arrives.
+
+## Two programs, two caches
+
+The plugin and the standalone overlay are separate programs with separate
+lifetimes, so each keeps its own cache and nothing needs configuring:
+
+```text
+standalone   %LOCALAPPDATA%\lyric-overlay\lyrics
+OBS plugin   %LOCALAPPDATA%\lyric-overlay\obs\lyrics
+```
+
+Both are created on first use, both hold a thousand tracks, and both fall back to
+`%APPDATA%` then `%TEMP%` when the profile is locked down. The plugin writes the
+path it chose to the OBS log once at load:
+
+```text
+lyrics cached under C:\Users\zysco\AppData\Local\lyric-overlay\obs\lyrics
+```
+
+Repairing a lyric in one does not touch the other, which is the point: a wrong
+match fixed while streaming should not silently change what the desktop overlay
+shows, and vice versa. The tool reaches either:
+
+```text
+lyr-cache --obs --forget "稻香"    the plugin's cache
+lyr-cache --forget "稻香"          the standalone one
+```

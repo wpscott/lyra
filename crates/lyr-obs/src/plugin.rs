@@ -205,9 +205,16 @@ impl Session {
         let library = self.library_dir.clone();
         let spawned = std::thread::Builder::new().name("lyr-obs-resolve".into()).spawn(move || {
             let mut resolver = lyr_resolve::Resolver::new().with_network();
-            // Share the on-disk cache with the CLI and the cache tool, so a
-            // lyric forgotten outside OBS is forgotten here too.
-            if let Some(dir) = lyr_resolve::cache::default_dir() {
+            // The plugin keeps its own cache, so repairing a lyric in OBS leaves
+            // the desktop overlay alone and vice versa. The path needs no
+            // configuration: it sits beside the standalone cache.
+            if let Some(dir) = lyr_resolve::cache::obs_dir() {
+                let message = format!("lyrics cached under {}", dir.display());
+                if let Ok(text) = std::ffi::CString::new(message) {
+                    unsafe {
+                        blog(LOG_INFO, b"%s\0".as_ptr() as *const c_char, text.as_ptr());
+                    }
+                }
                 resolver = resolver.with_cache_dir(dir);
             }
             if !library.is_empty() {
@@ -917,6 +924,11 @@ pub extern "C" fn obs_module_load() -> bool {
         crate::spectrum::register();
         crate::spectrum::register_audio();
         eprintln!("lyr-obs: lyric overlay and spectrum sources registered");
+        if let Some(dir) = lyr_resolve::cache::obs_dir() {
+            // Said once at load so the path is discoverable without a playing
+            // track; the resolver worker uses the same directory.
+            log_info(&format!("lyrics cached under {}", dir.display()));
+        }
         if std::env::var_os("LYR_OBS_PROPS_SELFTEST").is_some() {
             // Builds the dialog without a user, so the property code and the
             // button registration are exercised by a normal load.

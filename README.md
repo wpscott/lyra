@@ -338,6 +338,10 @@ The background is transparent by default: the canvas keeps zero alpha around the
 text, so the source composites over the scene instead of painting a panel. Turn
 *Transparent background* off and pick a colour to get a solid strip instead.
 
+Its cache lives at `%LOCALAPPDATA%\lyric-overlay\obs\lyrics`, apart from the
+standalone overlay's as the two are separate programs; the path needs no
+configuration and is written to the OBS log at load. `lyr-cache --obs` reaches it.
+
 The source properties carry the same repair buttons as the cache tool: *Forget
 the current lyric* refuses the document being shown and resolves the track again,
 and *Trust this track again* clears those refusals.
