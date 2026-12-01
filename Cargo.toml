@@ -11,6 +11,7 @@ members = [
     "crates/lyr-abi",
     "crates/lyr-obs",
     "crates/lyr-spectrum",
+    "crates/lyr-players",
     "apps/lyr-demo",
     "apps/lyr-host",
     "apps/lyr-cli",

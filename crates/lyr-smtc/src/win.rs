@@ -113,6 +113,8 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
     // clock instead.
     let mut free_run = FreeRun::default();
     let mut last_report: Option<Report> = None;
+    let mut memory = MemoryTimeline::default();
+    let mut last_memory_error: Option<String> = None;
     let mut last_meta_poll: Option<Instant> = None;
     let mut open = false;
 
@@ -122,6 +124,7 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
             .as_ref()
             .and_then(|s| s.SourceAppUserModelId().ok())
             .map(|id| id.to_string());
+        let app_id_for_memory = session_id.clone();
         if session_id != last_session {
             // A different player owns the screen: its timeline is unrelated to
             // the last one, so re-read both metadata and position at once.
@@ -225,6 +228,11 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
         let mut updated_filetime = updated_filetime;
         if timeline_usable(start_ms, end_ms, position_ms) {
             free_run.forget();
+            memory.reader = None;
+        } else if let Some(read) = memory.timeline(app_id_for_memory.as_deref(), &mut last_memory_error) {
+            // The player publishes no playhead, but its own memory has one.
+            position_ms = read.position_ms;
+            updated_filetime = crate::model::filetime_now();
         } else {
             position_ms = free_run.observe(playing, Instant::now());
             updated_filetime = crate::model::filetime_now();
@@ -298,6 +306,47 @@ fn pick_session(manager: &SessionManager) -> Option<Session> {
         .or(any)
 }
 
+/// A reader attached to one player's process.
+///
+/// Attaching costs a module scan, so it happens once per app and is dropped
+/// when the player ends or a read fails.
+#[derive(Default)]
+struct MemoryTimeline {
+    app: Option<String>,
+    reader: Option<Box<dyn lyr_players::TimelineReader>>,
+}
+
+impl MemoryTimeline {
+    /// A plausible reading, or `None` to leave the caller on the wall clock.
+    fn timeline(
+        &mut self,
+        app_id: Option<&str>,
+        last_error: &mut Option<String>,
+    ) -> Option<lyr_players::Timeline> {
+        let app_id = app_id?;
+        if self.app.as_deref() != Some(app_id) {
+            let player = lyr_players::Player::from_app_id(app_id);
+            *self = MemoryTimeline {
+                app: Some(app_id.to_string()),
+                reader: player.and_then(|p| lyr_players::attach(p).ok()),
+            };
+        }
+        let reader = self.reader.as_mut()?;
+        match lyr_players::read_validated(reader.as_mut()) {
+            Ok(timeline) if timeline.is_plausible() => Some(timeline),
+            Ok(_) => None,
+            Err(message) => {
+                if last_error.as_deref() != Some(message.as_str()) {
+                    *last_error = Some(message);
+                }
+                self.reader = None;
+                None
+            }
+        }
+    }
+}
+
+/// Position for a session that never reports one.
 /// Position for a session that never reports one.
 ///
 /// The wall clock stands in, but a pause must not rewind it: the base
