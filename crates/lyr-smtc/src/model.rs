@@ -55,6 +55,12 @@ pub enum Event {
         playing: bool,
         rate: f64,
     },
+    /// Album art for `id`, fetched once per track.
+    Artwork {
+        /// Title and artist the image belongs to.
+        id: String,
+        bytes: Vec<u8>,
+    },
     /// No session is active any more.
     Closed,
     /// The watcher hit an error but is still running.

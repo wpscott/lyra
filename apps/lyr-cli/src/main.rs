@@ -305,6 +305,9 @@ fn follow(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
                 let age_us = age_us_from(updated_filetime, filetime_now());
                 clock.observe_age(position_ms, age_us, playing, rate);
             }
+            Ok(Event::Artwork { id, bytes }) => {
+                println!("artwork: {id} ({} bytes)", bytes.len());
+            }
             Ok(Event::Closed) => {
                 println!("session closed");
                 break;

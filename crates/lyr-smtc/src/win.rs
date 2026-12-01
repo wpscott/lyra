@@ -58,6 +58,39 @@ impl Drop for Watcher {
     }
 }
 
+/// Upper bound on the thumbnail size we are willing to read.
+const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Read the session thumbnail into memory. Returns `None` on any failure, which
+/// is normal: many players publish no art at all.
+fn read_thumbnail(
+    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> Option<Vec<u8>> {
+    use windows::core::Interface;
+    use windows::Storage::Streams::{DataReader, IRandomAccessStream};
+
+    let reference = props.Thumbnail().ok()?;
+    let with_type = reference.OpenReadAsync().ok()?.get().ok()?;
+    let stream: IRandomAccessStream = with_type.cast().ok()?;
+
+    let size = stream.Size().ok()?;
+    if size == 0 || size > MAX_ART_BYTES {
+        return None;
+    }
+
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    reader.LoadAsync(size as u32).ok()?.get().ok()?;
+
+    let mut buffer = vec![0u8; size as usize];
+    if reader.ReadBytes(&mut buffer).is_err() {
+        return None;
+    }
+    let _ = reader.Close();
+    let _ = stream.Close();
+    Some(buffer)
+}
+
 fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
     // A failed RoInitialize is not fatal: the apartment may already be set up by
     // the host process, and every COM call below reports its own error.
@@ -149,9 +182,19 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
                     app: session.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default(),
                     has_art: props.Thumbnail().is_ok(),
                 };
-                if info != last_info {
+                let changed = info != last_info;
+                if changed {
                     last_info = info.clone();
-                    let _ = tx.send(Event::Session(info));
+                    let _ = tx.send(Event::Session(info.clone()));
+                }
+
+                // Fetch the art once per track: the stream read blocks this
+                // thread for a few milliseconds, which a 1 Hz poll can absorb.
+                if info.has_art && changed {
+                    if let Some(bytes) = read_thumbnail(&props) {
+                        let id = format!("{}|{}", info.title, info.artist);
+                        let _ = tx.send(Event::Artwork { id, bytes });
+                    }
                 }
             }
         }

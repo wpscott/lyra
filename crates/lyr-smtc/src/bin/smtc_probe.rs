@@ -39,6 +39,7 @@ fn main() {
     let deadline = started + Duration::from_secs(seconds);
 
     let mut positions = 0usize;
+    let mut arts = 0usize;
     let mut sessions = 0usize;
     let mut saw_session = false;
     let mut last: Option<(i64, i64, bool)> = None;
@@ -61,6 +62,15 @@ fn main() {
                     info.duration_ms.map(|d| format!("{:.1}s", d as f64 / 1000.0)).unwrap_or_else(|| "-".into()),
                     if info.app.is_empty() { "-" } else { &info.app },
                     if info.has_art { "yes" } else { "no" }
+                );
+            }
+            Ok(Event::Artwork { id, bytes }) => {
+                arts += 1;
+                println!(
+                    "[{:>6.2}s] artwork  {}  {} bytes",
+                    started.elapsed().as_secs_f32(),
+                    id,
+                    bytes.len()
                 );
             }
             Ok(Event::Position { position_ms, updated_filetime, playing, rate }) => {
@@ -110,7 +120,7 @@ fn main() {
 
     let snapshot = clock.snapshot();
     println!();
-    println!("sessions={sessions} positions={positions} resyncs={} samples={}",
+    println!("sessions={sessions} positions={positions} artworks={arts} resyncs={} samples={}",
         snapshot.resyncs, snapshot.samples);
     if !saw_session {
         println!("no media session was active (start something and run again)");

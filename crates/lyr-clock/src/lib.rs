@@ -22,7 +22,7 @@
 #![forbid(unsafe_code)]
 
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// How long a correction takes to be absorbed, in microseconds.
@@ -61,14 +61,14 @@ impl TimeSource for SystemTimeSource {
 }
 
 /// Manually advanced time source, for tests and for synthetic playback.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ManualTimeSource {
-    now_us: AtomicI64,
+    now_us: Arc<AtomicI64>,
 }
 
 impl ManualTimeSource {
     pub fn new(start_us: i64) -> Self {
-        Self { now_us: AtomicI64::new(start_us) }
+        Self { now_us: Arc::new(AtomicI64::new(start_us)) }
     }
 
     pub fn set(&self, us: i64) {
@@ -263,6 +263,17 @@ impl MediaClock {
 
         let actual_us = self.raw_us(&inner, wall);
         let err_ms = (expected_us - actual_us) / 1000;
+
+        // A rate change has to re-anchor. `raw_us` scales the whole segment by
+        // the current rate, so swapping the rate in place would rewrite the
+        // time already elapsed at the old one.
+        if (rate - inner.rate).abs() > f64::EPSILON {
+            let corr_now = inner.corr_us * fade(wall, inner.corr_set_us);
+            inner.base_pos_us = actual_us;
+            inner.base_wall_us = wall;
+            inner.corr_us = corr_now;
+            inner.corr_set_us = wall;
+        }
 
         // Resuming after a pause: the paused interval must not be counted as
         // playback, so re-anchor at the current instant instead of letting the
@@ -616,5 +627,92 @@ mod tests {
         let (clock, _) = clock();
         assert!(!clock.is_ready());
         assert_eq!(clock.position_ms(), 0);
+    }
+    /// A 45 minute simulated session: a timeline report every six seconds with
+    /// jitter, one seek, one pause, one resume and two rate changes. The clock
+    /// must track the true playhead through all of it.
+    #[test]
+    fn soak_forty_five_minutes_stays_locked() {
+        let time = ManualTimeSource::new(0);
+        let clock = MediaClock::with_source(Box::new(time.clone()));
+
+        let step_ms = 100.0f64;
+        let total_ms = 45.0 * 60_000.0;
+        let mut elapsed = 0.0f64;
+        let mut true_ms = 0.0f64;
+        let mut playing = true;
+        let mut rate = 1.0f64;
+        let mut next_report = 0.0f64;
+        let mut events = [false; 5];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut since_event = 10_000.0f64;
+
+        let mut max_err = 0i64;
+        let mut steady_max = 0i64;
+        let mut sum_err = 0i64;
+        let mut measured = 0i64;
+
+        while elapsed < total_ms {
+            time.advance_ms(step_ms as i64);
+            elapsed += step_ms;
+            if playing {
+                true_ms += step_ms * rate;
+            }
+
+            let mut changed = false;
+            if elapsed >= 300_000.0 && !events[0] {
+                events[0] = true;
+                true_ms = 30_000.0; // the user scrubbed back five minutes
+                changed = true;
+            }
+            if elapsed >= 600_000.0 && !events[1] {
+                events[1] = true;
+                playing = false;
+                changed = true;
+            }
+            if elapsed >= 630_000.0 && !events[2] {
+                events[2] = true;
+                playing = true;
+                changed = true;
+            }
+            if elapsed >= 1_200_000.0 && !events[3] {
+                events[3] = true;
+                rate = 1.25;
+                changed = true;
+            }
+            if elapsed >= 1_500_000.0 && !events[4] {
+                events[4] = true;
+                rate = 1.0;
+                changed = true;
+            }
+            since_event = if changed { 0.0 } else { since_event + step_ms };
+
+            if elapsed >= next_report || changed {
+                next_report = elapsed + 6_000.0;
+                // The report describes a playhead sampled shortly before we read it.
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let jitter_ms = ((seed >> 33) % 51) as f64 - 25.0;
+                let age_ms = 150.0;
+                let reported = true_ms - if playing { age_ms * rate } else { 0.0 } + jitter_ms;
+                clock.observe_age(reported.round() as i64, (age_ms * 1000.0) as i64, playing, rate);
+            }
+
+            let error = (clock.position_ms() as f64 - true_ms).abs() as i64;
+            max_err = max_err.max(error);
+            if since_event > 2_000.0 {
+                steady_max = steady_max.max(error);
+            }
+            sum_err += error;
+            measured += 1;
+        }
+
+        let mean = sum_err as f64 / measured as f64;
+        println!(
+            "soak: max {max_err} ms, steady {steady_max} ms, mean {mean:.1} ms over {measured} steps"
+        );
+        assert!(max_err < 150, "worst case was {max_err} ms");
+        assert!(steady_max < 60, "steady state was {steady_max} ms");
+        assert!(mean < 20.0, "mean error was {mean:.1} ms");
+        assert!(clock.snapshot().samples > 400, "too few reports applied");
     }
 }

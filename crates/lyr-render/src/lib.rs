@@ -12,6 +12,8 @@
 
 #![deny(unsafe_code)]
 
+pub mod artwork;
+
 #[cfg(windows)]
 pub mod window;
 
@@ -208,6 +210,20 @@ pub struct Renderer {
     font: Arc<FontVec>,
     masks: HashMap<MaskKey, Option<GlyphMask>>,
     canvas: Canvas,
+    artwork: Option<artwork::Artwork>,
+    /// Composed backdrop, valid for `backdrop_key`.
+    backdrop: Option<Vec<u8>>,
+    backdrop_key: Option<BackdropKey>,
+    artwork_generation: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BackdropKey {
+    generation: u64,
+    width: u32,
+    height: u32,
+    blur: f32,
+    scrim: f32,
 }
 
 impl Renderer {
@@ -216,7 +232,15 @@ impl Renderer {
             .map_err(|e| format!("cannot read font {}: {e}", source.path))?;
         let font = FontVec::try_from_vec_and_index(data, source.index)
             .map_err(|e| format!("cannot parse font {}: {e}", source.path))?;
-        Ok(Self { font: Arc::new(font), masks: HashMap::new(), canvas: Canvas::new(width, height) })
+        Ok(Self {
+            font: Arc::new(font),
+            masks: HashMap::new(),
+            canvas: Canvas::new(width, height),
+            artwork: None,
+            backdrop: None,
+            backdrop_key: None,
+            artwork_generation: 0,
+        })
     }
 
     pub fn canvas(&self) -> &Canvas {
@@ -229,6 +253,34 @@ impl Renderer {
 
     pub fn resize(&mut self, width: u32, height: u32) {
         self.canvas.resize(width, height);
+        self.backdrop_key = None;
+    }
+
+    /// Replace the album art. Passing `None` or undecodable bytes clears it.
+    ///
+    /// Returns whether the artwork was accepted, so callers can log a decode
+    /// failure instead of silently showing a blank backdrop.
+    pub fn set_artwork(&mut self, bytes: Option<&[u8]>) -> bool {
+        self.artwork = bytes.and_then(artwork::decode);
+        self.artwork_generation = self.artwork_generation.wrapping_add(1);
+        self.backdrop_key = None;
+        self.artwork.is_some()
+    }
+
+    pub fn has_artwork(&self) -> bool {
+        self.artwork.is_some()
+    }
+
+    fn ensure_backdrop(&mut self, width: u32, height: u32, blur: f32, scrim: f32) {
+        let key = BackdropKey { generation: self.artwork_generation, width, height, blur, scrim };
+        if self.backdrop_key == Some(key) && self.backdrop.is_some() {
+            return;
+        }
+        self.backdrop = self
+            .artwork
+            .as_ref()
+            .map(|art| artwork::compose(art, width, height, blur, scrim));
+        self.backdrop_key = Some(key);
     }
 
     #[cfg(test)]
@@ -241,14 +293,29 @@ impl Renderer {
     pub fn render(&mut self, scene: &Scene) -> &[u8] {
         if self.canvas.width != scene.width || self.canvas.height != scene.height {
             self.canvas.resize(scene.width, scene.height);
+            self.backdrop_key = None;
         }
-        // Destructure so the glyph cache and the canvas can be borrowed at the
-        // same time; going through `self` twice does not compile.
-        let Renderer { font, masks, canvas } = self;
+
+        // Compose before the canvas is borrowed.
+        for cmd in &scene.cmds {
+            if let Cmd::Backdrop { blur, scrim, .. } = cmd {
+                self.ensure_backdrop(scene.width, scene.height, *blur, *scrim);
+                break;
+            }
+        }
+
+        // Destructure so the glyph cache, the backdrop and the canvas can be
+        // borrowed at the same time; going through `self` twice does not compile.
+        let Renderer { font, masks, canvas, backdrop, .. } = self;
         canvas.clear();
 
         for cmd in &scene.cmds {
             match cmd {
+                Cmd::Backdrop { opacity, .. } => {
+                    if let Some(background) = backdrop.as_ref() {
+                        artwork::blit_opaque(canvas, background, *opacity);
+                    }
+                }
                 Cmd::Rect { rect, color } => canvas.fill_rect(*rect, *color),
                 Cmd::Glyph { rect, ch, color, layer, size_px } => {
                     if *layer == Layer::Shadow && color.a <= 0.0 {

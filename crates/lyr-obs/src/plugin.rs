@@ -29,6 +29,21 @@ const DESC_HEIGHT: &[u8] = b"Height\0";
 const AUTHOR: &[u8] = b"lyric-overlay\0";
 const DESCRIPTION: &[u8] = b"Renders synced lyrics for the system media session\0";
 const IMAGE_PARAM: &[u8] = b"image\0";
+const EMPTY: &[u8] = b"\0";
+const KEY_ART: &[u8] = b"art\0";
+const DESC_ART: &[u8] = b"Artwork file (PNG or JPEG, used when the player publishes none)\0";
+const KEY_OFFSET: &[u8] = b"offset\0";
+const KEY_FONT: &[u8] = b"font\0";
+const KEY_SUNG: &[u8] = b"sung\0";
+const KEY_UNSUNG: &[u8] = b"unsung\0";
+const DESC_OFFSET: &[u8] = b"Lyric offset in milliseconds\0";
+const DESC_FONT: &[u8] = b"Font size in pixels (0 picks one from the height)\0";
+const DESC_SUNG: &[u8] = b"Sung colour\0";
+const DESC_UNSUNG: &[u8] = b"Unsung colour\0";
+
+/// OBS stores colours as 0xBBGGRR.
+const DEFAULT_SUNG: i64 = 0x3D_D6_FF;
+const DEFAULT_UNSUNG: i64 = 0xF5_ED_EB;
 
 /// A static holding raw pointers needs an explicit `Sync` promise.
 struct SyncInfo(ObsSourceInfo);
@@ -63,12 +78,42 @@ struct Source {
     bgra: Vec<u8>,
     texture: *mut c_void,
     texture_size: (u32, u32),
+    art_path: String,
     session: Session,
 }
 
 // libobs calls the callbacks from its video thread; the raw texture handle is
 // only touched there.
 unsafe impl Send for Source {}
+
+/// What the source should say while it has nothing to show.
+#[derive(Clone, Copy, PartialEq)]
+enum Lookup {
+    Idle,
+    Looking,
+    Missing,
+    Found,
+}
+
+impl Lookup {
+    fn notice(self) -> Option<&'static str> {
+        match self {
+            Lookup::Idle => Some("waiting for a media session"),
+            Lookup::Looking => Some("looking up lyrics"),
+            Lookup::Missing => Some("no synced lyrics found"),
+            Lookup::Found => None,
+        }
+    }
+}
+
+/// What a tick produced for the renderer.
+#[derive(Default)]
+struct TickOutput {
+    /// Fresh artwork bytes from the media session.
+    artwork: Option<Vec<u8>>,
+    /// The track changed, so any previously applied art is stale.
+    new_track: bool,
+}
 
 struct Session {
     watcher: Option<(lyr_smtc::Watcher, Receiver<lyr_smtc::Event>)>,
@@ -78,6 +123,7 @@ struct Session {
     lyrics: Option<Arc<Lyrics>>,
     cursor: Cursor,
     last_key: Option<lyr_resolve::TrackKey>,
+    lookup: Lookup,
     started: bool,
 }
 
@@ -91,6 +137,7 @@ impl Session {
             lyrics: None,
             cursor: Cursor::new(),
             last_key: None,
+            lookup: Lookup::Idle,
             started: false,
         }
     }
@@ -121,15 +168,19 @@ impl Session {
         }
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self) -> TickOutput {
         if !self.started {
             self.start();
         }
+
+        let mut out = TickOutput::default();
 
         if let Some((_, events)) = &self.watcher {
             loop {
                 match events.try_recv() {
                     Ok(lyr_smtc::Event::Session(info)) => {
+                        out.new_track = true;
+                        self.lookup = Lookup::Looking;
                         eprintln!("lyr-obs: session {:?} - {:?}", info.title, info.artist);
                         if let Some(request_tx) = &self.request_tx {
                             let key = lyr_resolve::TrackKey {
@@ -148,7 +199,9 @@ impl Session {
                         let age_us = lyr_smtc::age_us_from(updated_filetime, lyr_smtc::filetime_now());
                         self.clock.observe_age(position_ms, age_us, playing, rate);
                     }
+                    Ok(lyr_smtc::Event::Artwork { bytes, .. }) => out.artwork = Some(bytes),
                     Ok(lyr_smtc::Event::Closed) => {
+                        self.lookup = Lookup::Idle;
                         self.lyrics = None;
                         self.last_key = None;
                     }
@@ -163,15 +216,33 @@ impl Session {
                 match found {
                     Some(found) => {
                         eprintln!("lyr-obs: resolved {} lines from {}", found.lyrics.len(), found.source.as_str());
+                        self.lookup = Lookup::Found;
                         self.lyrics = Some(Arc::new(found.lyrics));
                         self.cursor = Cursor::new();
                     }
                     None => {
                         eprintln!("lyr-obs: no lyrics found");
+                        self.lookup = Lookup::Missing;
                         self.lyrics = None;
                     }
                 }
             }
+        }
+
+        out
+    }
+
+    /// What to draw when there is no line to show.
+    /// Shift the lyric timeline without touching the player.
+    fn set_offset(&mut self, offset_ms: i64) {
+        self.clock.set_user_offset_ms(offset_ms);
+    }
+
+    fn notice(&self) -> Option<&'static str> {
+        if self.lyrics.is_some() {
+            None
+        } else {
+            self.lookup.notice()
         }
     }
 
@@ -200,7 +271,47 @@ impl Source {
             bgra: Vec::new(),
             texture: std::ptr::null_mut(),
             texture_size: (0, 0),
+            art_path: String::new(),
             session: Session::new(),
+        }
+    }
+
+    /// Read the settings into the theme and the clock.
+    unsafe fn apply_settings(&mut self, settings: *mut c_void) {
+        if settings.is_null() {
+            return;
+        }
+        self.session.set_offset(read_int_raw(settings, KEY_OFFSET, 0));
+
+        let font = read_int_raw(settings, KEY_FONT, 0);
+        self.theme.font_px = if font > 0 {
+            font as f32
+        } else {
+            (self.height as f32 * 0.11).clamp(16.0, 160.0)
+        };
+        self.theme.sung = color_from_bgr(read_int_raw(settings, KEY_SUNG, DEFAULT_SUNG));
+        self.theme.unsung = color_from_bgr(read_int_raw(settings, KEY_UNSUNG, DEFAULT_UNSUNG));
+    }
+
+    /// Apply a fixed artwork file. Loading is skipped when the path is unchanged.
+    fn apply_art(&mut self, path: &str) {
+        if self.art_path == path {
+            return;
+        }
+        self.art_path = path.to_string();
+        if let Some(renderer) = &mut self.renderer {
+            if path.is_empty() {
+                renderer.set_artwork(None);
+                return;
+            }
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    if !renderer.set_artwork(Some(&bytes)) {
+                        eprintln!("lyr-obs: cannot decode artwork {path}");
+                    }
+                }
+                Err(err) => eprintln!("lyr-obs: cannot read artwork {path}: {err}"),
+            }
         }
     }
 
@@ -213,7 +324,8 @@ impl Source {
             let empty = Lyrics::new();
             let document = self.session.lyrics.as_deref().unwrap_or(&empty);
             let metrics = renderer.metrics();
-            let builder = Builder::new(document, &self.theme, &metrics, self.width, self.height);
+            let builder = Builder::new(document, &self.theme, &metrics, self.width, self.height)
+                .with_notice(self.session.notice());
             builder.build(now, &mut self.session.cursor)
         };
         renderer.render(&scene);
@@ -278,7 +390,10 @@ unsafe extern "C" fn source_create(settings: *mut c_void, _source: *mut c_void) 
     let result = catch_unwind(AssertUnwindSafe(|| {
         let width = read_int(settings, KEY_WIDTH, 1280) as u32;
         let height = read_int(settings, KEY_HEIGHT, 300) as u32;
-        Box::into_raw(Box::new(Source::new(width.clamp(64, 7680), height.clamp(64, 4320)))) as *mut c_void
+        let mut source = Source::new(width.clamp(64, 7680), height.clamp(64, 4320));
+        source.apply_settings(settings);
+        source.apply_art(&read_string(settings, KEY_ART));
+        Box::into_raw(Box::new(source)) as *mut c_void
     }));
     result.unwrap_or(std::ptr::null_mut())
 }
@@ -317,6 +432,11 @@ unsafe extern "C" fn source_height(data: *mut c_void) -> u32 {
 unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_int(settings, KEY_WIDTH.as_ptr() as *const c_char, 1280);
     obs_data_set_default_int(settings, KEY_HEIGHT.as_ptr() as *const c_char, 300);
+    obs_data_set_default_string(settings, KEY_ART.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
+    obs_data_set_default_int(settings, KEY_OFFSET.as_ptr() as *const c_char, 0);
+    obs_data_set_default_int(settings, KEY_FONT.as_ptr() as *const c_char, 0);
+    obs_data_set_default_int(settings, KEY_SUNG.as_ptr() as *const c_char, DEFAULT_SUNG);
+    obs_data_set_default_int(settings, KEY_UNSUNG.as_ptr() as *const c_char, DEFAULT_UNSUNG);
 }
 
 unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
@@ -337,6 +457,30 @@ unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
         1080,
         1,
     );
+    let _ = obs_properties_add_int(
+        props,
+        KEY_OFFSET.as_ptr() as *const c_char,
+        DESC_OFFSET.as_ptr() as *const c_char,
+        -5000,
+        5000,
+        10,
+    );
+    let _ = obs_properties_add_int(
+        props,
+        KEY_FONT.as_ptr() as *const c_char,
+        DESC_FONT.as_ptr() as *const c_char,
+        0,
+        200,
+        1,
+    );
+    let _ = obs_properties_add_color(props, KEY_SUNG.as_ptr() as *const c_char, DESC_SUNG.as_ptr() as *const c_char);
+    let _ = obs_properties_add_color(props, KEY_UNSUNG.as_ptr() as *const c_char, DESC_UNSUNG.as_ptr() as *const c_char);
+    let _ = obs_properties_add_text(
+        props,
+        KEY_ART.as_ptr() as *const c_char,
+        DESC_ART.as_ptr() as *const c_char,
+        OBS_TEXT_DEFAULT,
+    );
     props
 }
 
@@ -350,10 +494,12 @@ unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
         let height = read_int(settings, KEY_HEIGHT, source.height as i64) as u32;
         source.width = width.clamp(64, 7680);
         source.height = height.clamp(64, 4320);
-        source.theme.font_px = (source.height as f32 * 0.11).clamp(16.0, 160.0);
+        source.apply_settings(settings);
+
         if let Some(renderer) = &mut source.renderer {
             renderer.resize(source.width, source.height);
         }
+        source.apply_art(&read_string(settings, KEY_ART));
     }));
 }
 
@@ -362,7 +508,21 @@ unsafe extern "C" fn source_tick(data: *mut c_void, _seconds: f32) {
         if data.is_null() {
             return;
         }
-        (*(data as *mut Source)).session.tick();
+        let source = &mut *(data as *mut Source);
+        let out = source.session.tick();
+        if out.new_track {
+            // Drop the art for the previous track, then fall back to the configured file.
+            let path = source.art_path.clone();
+            source.art_path.clear();
+            source.apply_art(&path);
+        }
+        if let Some(bytes) = out.artwork {
+            if let Some(renderer) = &mut source.renderer {
+                if !renderer.set_artwork(Some(&bytes)) {
+                    eprintln!("lyr-obs: artwork did not decode ({} bytes)", bytes.len());
+                }
+            }
+        }
     }));
 }
 
@@ -373,6 +533,34 @@ unsafe extern "C" fn source_render(data: *mut c_void, effect: *mut c_void) {
         }
         (*(data as *mut Source)).draw(effect);
     }));
+}
+
+unsafe fn read_int_raw(settings: *mut c_void, key: &[u8], fallback: i64) -> i64 {
+    if settings.is_null() {
+        return fallback;
+    }
+    obs_data_get_int(settings, key.as_ptr() as *const c_char)
+}
+
+/// OBS colour properties hold 0xBBGGRR.
+fn color_from_bgr(value: i64) -> lyr_scene::Color {
+    let raw = value as u32;
+    lyr_scene::Color::rgb(
+        (raw & 0xFF) as f32 / 255.0,
+        ((raw >> 8) & 0xFF) as f32 / 255.0,
+        ((raw >> 16) & 0xFF) as f32 / 255.0,
+    )
+}
+
+unsafe fn read_string(settings: *mut c_void, key: &[u8]) -> String {
+    if settings.is_null() {
+        return String::new();
+    }
+    let text = obs_data_get_string(settings, key.as_ptr() as *const c_char);
+    if text.is_null() {
+        return String::new();
+    }
+    std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
 }
 
 unsafe fn read_int(settings: *mut c_void, key: &[u8], fallback: i64) -> i64 {
