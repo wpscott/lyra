@@ -90,6 +90,17 @@ impl Syllable {
     }
 }
 
+/// A reading drawn above a run of characters, as Japanese lyrics need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ruby {
+    /// Character index into [`Line::text`].
+    pub start: usize,
+    /// Number of characters annotated.
+    pub len: usize,
+    /// The reading, usually kana.
+    pub reading: String,
+}
+
 /// One lyric line.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Line {
@@ -99,6 +110,7 @@ pub struct Line {
     pub translation: Option<String>,
     pub syllables: Vec<Syllable>,
     pub role: Role,
+    pub ruby: Vec<Ruby>,
 }
 
 impl Line {
@@ -111,6 +123,7 @@ impl Line {
             translation: None,
             syllables: Vec::new(),
             role: Role::Lead,
+            ruby: Vec::new(),
         }
     }
 
@@ -120,7 +133,7 @@ impl Line {
         let start_ms = syllables.first().map(|s| s.start_ms).unwrap_or(0);
         let end_ms = syllables.iter().map(|s| s.end_ms()).max().unwrap_or(start_ms);
         let text = syllables.iter().map(|s| s.text.as_str()).collect::<String>();
-        Self { start_ms, end_ms, text, translation: None, syllables, role }
+        Self { start_ms, end_ms, text, translation: None, syllables, role, ruby: Vec::new() }
     }
 
     pub fn is_syllable_synced(&self) -> bool {

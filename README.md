@@ -104,6 +104,9 @@ session at all, which is why the fixture exists.
 - Bilingual documents collapse into a line plus its translation: a same-timestamp
   pair in LRC or Lyricify Lines, and a text-only line after a timed one in
   Lyricify Syllable.
+- Japanese furigana: `東京《とうきょう》`, `東京(とうきょう)` and `{東京|とうきょう}`
+  become readings drawn above the active line. The parenthesised form only
+  counts when the contents are kana and a kanji precedes it, so `(yeah)` stays.
 - Rasterisation with real system fonts, per-character advances from the same font
   that draws, a halo so text survives a bright desktop.
 - A layered window with per-pixel alpha, click-through, always on top, placed
@@ -206,6 +209,8 @@ Contract details worth knowing:
   defaults, while a full struct carries the font family, size and colours.
 - A family name is resolved through the Windows font registry, so `font_family`
   takes `Segoe UI` rather than a path; `font_path` still wins when both are set.
+  One registry value can name several families, as in `Microsoft YaHei &
+  Microsoft YaHei UI`, and either name reaches the same file.
 - `font_style` is a bit set: 1 bold, 2 italic. A family without the requested
   cut falls back to the closest one it ships. Lookup reads the per-user font key
   first, then the machine key.
