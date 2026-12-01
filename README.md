@@ -233,9 +233,21 @@ Properties: width, height, font size, sung and unsung colours (OBS colour
 values are `0xBBGGRR`), a lyric offset in milliseconds, and an artwork file
 used when the player publishes none. The offset goes straight to the clock,
 so it shifts the timeline rather than the text.
+
 The frame is uploaded as one `GS_DYNAMIC` BGRA texture. libobs blends straight
 alpha, so the premultiplied canvas is un-premultiplied on the way in.
 
+## Releasing
+
+`scripts/release.ps1` builds the workspace and writes two archives to `dist/`:
+
+- `lyric-overlay-<version>.zip`: `lyric_overlay.dll`, `lyric_overlay.lib`,
+  `include/lyric_overlay.h`, the README and both licence files.
+- `lyric-obs-<version>.zip`: `obs-plugins/64bit/lyric_obs.dll` with the same
+  documents, laid out to unpack over an OBS install.
+
+The OBS plugin targets the 30.0.0 libobs ABI. On another major version it writes
+`lyric_obs targets OBS 30, host reports ...` to the OBS log.
 ## Next
 
 1. A D3D11 backend once the visuals need more than text at 4K.
