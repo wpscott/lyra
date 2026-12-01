@@ -96,3 +96,77 @@ of the players, so `players_probe` reports "not running" there. The same crate,
 built as a DLL and called from the unsandboxed host process, reads both players
 correctly — which is how the numbers above were taken. A normal run of the demo
 or the OBS plugin is not sandboxed and needs no such workaround.
+
+## How permanent can an address be?
+
+Measured on the installed modules — `kgplayer.dll` and `kugou.dll` from
+`20.1.61.28014`, `cloudmusic.dll` from the NetEase install — with `llvm-objdump`:
+
+- **No exports.** Neither module has an export table, so there is no symbol to
+  call; both are internal modules that only import.
+- **ASLR is on.** Both set `DYNAMIC_BASE`, and `kgplayer.dll` declares
+  `ImageBase 0x180000000` but was mapped at `0x7FFC9C8D0000` when running. The
+  absolute address therefore changes on every launch.
+- **A PDB exists but is not shipped.** The debug directory names
+  `D:\buildbot\build1\mmcore\build\Release\x64\kgplayer.pdb` and
+  `D:\jenkins\workspace\...\cloudmusicdll.pdb`; those live on the vendors' build
+  machines, and the GUID in the directory is only useful if a symbol server
+  ever publishes the matching file.
+- **The same variable moved between builds.** AF Media Bar carries
+  `0x3949F8` for the current build and `0x3929D8` for an older one — same
+  `double`, different address, because the linker re-laid the data section.
+
+So the four candidate anchors rank like this:
+
+| Anchor | Survives a launch | Survives a rebuild | In use here |
+| --- | --- | --- | --- |
+| Absolute address | no | no | no |
+| Module-relative data slot | yes | no | KuGou |
+| Pointer chain from a data slot | yes | no | KuGou's duration |
+| Signature on code that references it | yes | usually | NetEase |
+| Exported function | — | — | none exists |
+| COM object in the Running Object Table | yes | yes | not tried |
+| SMTC | yes | yes | yes, but no position |
+
+A permanent *address* does not exist. The durable anchors are the ones that are
+not addresses: a signature that recomputes the address, or an interface that
+hands it over.
+
+## Finding a signature with a disassembler
+
+The shape of the work, for a module like `kgplayer.dll`:
+
+1. Load the DLL in IDA at its declared `ImageBase`, then go to the known data
+   slot (`0x3949F8`) and list the cross-references.
+2. One of them is the getter that copies the `double` out; the other is the
+   writer, where the audio clock updates it. The writer is the valuable one: it
+   sits next to a call into the timer the player uses, which is imported from
+   `WINMM.dll` here, so the surrounding instructions change far less than the
+   data address does.
+3. Build a masked pattern from that instruction sequence — fixed opcodes, `?` on
+   every displacement and register field — and resolve the RIP-relative operand
+   at runtime the way the NetEase reader already does.
+4. Require the pattern to match exactly once, then validate the value against the
+   duration, the bounds and a second read, as the readers already do.
+
+That turns "add a table row for every release" into "add a row only when the
+surrounding code changes", which is the difference between maintaining KuGou and
+not.
+
+## The one anchor that could replace both readers
+
+KuGou's transport state comes from a DirectShow filter — the reader hopscotches
+to a filter object and checks its vtable against `quartz.dll`. That means the
+player hosts a filter graph. If it registers that graph in the Running Object
+Table, any process can enumerate the table, bind to the moniker and call
+`IMediaSeeking::GetCurrentPosition`, with no memory access, no offsets and no
+per-build work.
+
+That is worth testing the next time KuGou runs: enumerate the ROT, look for a
+moniker whose display name carries the player's process id, and try
+`IMediaSeeking` on it. Most players never register, but the ones that do get a
+permanent interface for free, and KuGou's use of `quartz.dll` makes it plausible.
+
+NetEase shows no such path — its audio path is its own, and its UI is a
+Chromium view whose state is only reachable by injecting into it, which this
+project does not do.
