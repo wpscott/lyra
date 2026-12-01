@@ -19,7 +19,7 @@ the same scene; only the presentation differs.
 | `lyr-scene` | Layout and a backend-neutral draw list | `lyr-model` |
 | `lyr-resolve` | Local files, cache, LRCLIB lookup and matching | `serde_json`, `windows` |
 | `lyr-smtc` | Session manager watcher, event stream, filetime age | `windows` |
-| `lyr-render` | Glyph rasteriser, PNG writer, layered-window presenter | `ab_glyph`, `windows` |
+| `lyr-render` | Glyph rasteriser, font lookup, PNG writer, layered window | `ab_glyph`, `image`, `windows` |
 | `lyr-abi` | C ABI, engine lifecycle and the `lyric_overlay.dll` cdylib | all |
 | `lyr-cli` | Preview tool: dump, seek, digest, playback, live follow | all |
 | `lyr-demo` | Frame to PNG, or a live overlay window | all |
@@ -185,8 +185,11 @@ Contract details worth knowing:
 
 - Every entry point is wrapped in `catch_unwind`; a panic becomes
   `LYR_E_INTERNAL` instead of unwinding into the host.
-- `struct_size` is checked on create, so a caller built against an older header is
-  rejected instead of reading garbage.
+- `struct_size` is checked on create. The fields after `library_dir` are optional:
+  a caller built against the shorter header passes that size and gets the
+  defaults, while a full struct carries the font family, size and colours.
+- A family name is resolved through the Windows font registry, so `font_family`
+  takes `Segoe UI` rather than a path; `font_path` still wins when both are set.
 - Errors are negative codes plus a thread-local message from `lyr_last_error`.
 - Events are JSON on the runtime thread: `READY`, `TRACK`, `LYRICS`, `LINE`,
   `CLOSED`, `ERROR`, `STOPPED`. A host that wants to draw its own UI can set no
@@ -229,10 +232,12 @@ Four things had to be right, and each was wrong at least once:
   declares plain `OBS_SOURCE_VIDEO`, binds its texture to the default effect's
   `image` parameter and calls `gs_draw_sprite`.
 
-Properties: width, height, font size, sung and unsung colours (OBS colour
-values are `0xBBGGRR`), a lyric offset in milliseconds, and an artwork file
-used when the player publishes none. The offset goes straight to the clock,
-so it shifts the timeline rather than the text.
+Properties: width, height, font family, font size, sung, unsung and idle
+colours (OBS colour values are `0xBBGGRR`), a lyric offset in milliseconds, and
+an artwork file used when the player publishes none. The offset goes straight to
+the clock, so it shifts the timeline rather than the text. A family name
+resolves through the Windows font registry, so `Segoe UI` or `Impact` work
+without a file path.
 
 The frame is uploaded as one `GS_DYNAMIC` BGRA texture. libobs blends straight
 alpha, so the premultiplied canvas is un-premultiplied on the way in.

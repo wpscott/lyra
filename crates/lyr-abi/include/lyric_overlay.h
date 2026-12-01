@@ -66,6 +66,16 @@ typedef struct LyrOptions {
     const char *font_path;    /* nullable, UTF-8 */
     const char *cache_dir;    /* nullable, UTF-8 */
     const char *library_dir;  /* nullable, UTF-8 */
+
+    /*
+     * Appended after 0.1.0. A caller built against the shorter struct sets
+     * struct_size to the size it knows and these stay at their defaults.
+     */
+    const char *font_family;  /* nullable, UTF-8 family name, e.g. "Segoe UI" */
+    float font_px;            /* 0 picks a size from the height */
+    uint32_t sung;            /* 0xRRGGBB, 0 keeps the default */
+    uint32_t unsung;          /* 0xRRGGBB, 0 keeps the default */
+    uint32_t idle;            /* 0xRRGGBB, 0 keeps the default */
 } LyrOptions;
 
 uint32_t lyr_abi_version(void);
