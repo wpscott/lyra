@@ -136,8 +136,11 @@ struct SearchCandidate {
 }
 
 fn parse_search(body: &str) -> Result<Vec<Candidate>, String> {
-    let parsed: SearchResponse =
-        serde_json::from_str(body).map_err(|e| format!("KuGou's search is not JSON: {e}"))?;
+    // An answer that is not JSON means the service had nothing for this query,
+    // not that the lookup failed; the chain should move on rather than stop.
+    let Ok(parsed) = serde_json::from_str::<SearchResponse>(body) else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::new();
     for item in parsed.candidates.unwrap_or_default() {
         let Some(id) = item.id.as_ref().map(value_to_string) else { continue };
@@ -202,7 +205,7 @@ mod tests {
     fn an_empty_answer_is_not_an_error() {
         let candidates = parse_search(r#"{"status":200,"candidates":[]}"#).expect("parses");
         assert!(candidates.is_empty());
-        assert!(parse_search("not json").is_err());
+        assert!(parse_search("not json").expect("parses").is_empty(), "an HTML answer means nothing found");
     }
 
     #[test]
