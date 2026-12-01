@@ -68,10 +68,13 @@ impl Reader {
     pub fn attach() -> Result<Reader, String> {
         let mut last = String::from("KuGou is not running");
         for name in ["KuGou", "KuGouMusic"] {
-            let Some(pid) = Process::find(name) else { continue };
-            match Reader::attach_pid(pid) {
-                Ok(reader) => return Ok(reader),
-                Err(message) => last = message,
+            for pid in Process::find_all(name) {
+                match Reader::attach_pid(pid) {
+                    Ok(reader) => return Ok(reader),
+                    // Only the process hosting the engine has both modules; the
+                    // rest are UI and helper processes and are skipped.
+                    Err(message) => last = message,
+                }
             }
         }
         Err(last)
@@ -127,8 +130,16 @@ impl Reader {
             duration_base: duration.base,
             quartz,
         };
-        // Attach only when the addresses actually read.
-        reader.read()?;
+        // Only the process hosting the engine resolves both addresses; the
+        // others map the same modules but answer with zeroes. Requiring a
+        // duration and a plausible position is what tells them apart.
+        let first = reader.read()?;
+        if first.duration_ms.is_none() || !first.is_plausible() {
+            return Err(format!(
+                "pid {pid} maps the modules but reports no timeline (position {} ms)",
+                first.position_ms
+            ));
+        }
         Ok(reader)
     }
 

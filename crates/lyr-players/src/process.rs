@@ -41,17 +41,20 @@ impl Drop for Process {
 }
 
 impl Process {
-    /// Find a process by executable name, ignoring case and the extension.
-    pub fn find(name: &str) -> Option<u32> {
+    /// Every process with this executable name, ignoring case and extension.
+    ///
+    /// KuGou and NetEase both run several processes and only one of them is
+    /// the player, so the caller has to try each in turn.
+    pub fn find_all(name: &str) -> Vec<u32> {
         let wanted = name.to_lowercase();
+        let mut found = Vec::new();
         for pid in enum_pids() {
             let Some(path) = exe_name(pid) else { continue };
-            // The full path comes back; the executable name is its last part.
             if file_stem(&path) == wanted {
-                return Some(pid);
+                found.push(pid);
             }
         }
-        None
+        found
     }
 
     /// Open `pid` for reading and snapshot its modules.
