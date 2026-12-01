@@ -105,7 +105,7 @@ session at all, which is why the fixture exists.
 - A layered window with per-pixel alpha, click-through, always on top.
 - Lyric lookup: local files, cache, LRCLIB with duration-weighted matching.
 - Album art from the media session or a file, composed into a blurred,
-  desaturated backdrop once per track.
+  desaturated backdrop once per track and drifting slowly behind the text.
 - A notice when there is nothing to show: waiting, looking up, or no match.
 
 ## Performance
@@ -115,9 +115,9 @@ session at all, which is why the fixture exists.
 
 | canvas | solid panel | artwork backdrop |
 | --- | --- | --- |
-| 1280x300 | 0.18 ms | 0.34 ms |
-| 1920x1080 | 1.80 ms | 2.60 ms |
-| 3840x2160 | 5.29 ms | 8.80 ms |
+| 1280x300 | 0.21 ms | 0.26 ms |
+| 1920x1080 | 1.79 ms | 2.77 ms |
+| 3840x2160 | 5.54 ms | 7.65 ms |
 
 The first frame is slower while the glyph cache fills; the numbers above are
 steady state. `fill_rect` computes its colour once and writes whole rows, and
