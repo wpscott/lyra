@@ -173,7 +173,25 @@ fn main() -> ExitCode {
     }
 
     if args.window {
-        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref(), args.art.as_deref(), args.monitor, args.accent, args.frame.as_deref(), args.frame_at) {
+        return match run_window(
+        lyrics,
+        &source,
+        RunOptions {
+            width: args.width,
+            height: args.height,
+            theme,
+            seconds: args.seconds,
+            follow: args.follow,
+            auto,
+            cache_dir: args.cache.as_deref(),
+            library_dir: args.library.as_deref(),
+            art: args.art.as_deref(),
+            monitor: args.monitor,
+            accent: args.accent,
+            frame: args.frame.as_deref(),
+            frame_at: args.frame_at,
+        },
+    ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
@@ -481,23 +499,43 @@ impl Lookup {
     }
 }
 
-fn run_window(
-    mut lyrics: lyr_parse::Lyrics,
+/// Everything the window run needs beyond the lyrics and the font.
+struct RunOptions<'a> {
     width: u32,
     height: u32,
-    source: &FontSource,
     theme: Theme,
     seconds: Option<u64>,
     follow: bool,
     auto: bool,
-    cache_dir: Option<&str>,
-    library_dir: Option<&str>,
-    art: Option<&str>,
+    cache_dir: Option<&'a str>,
+    library_dir: Option<&'a str>,
+    art: Option<&'a str>,
     monitor: u32,
     accent: bool,
-    frame: Option<&str>,
+    frame: Option<&'a str>,
     frame_at: u64,
+}
+
+fn run_window(
+    mut lyrics: lyr_parse::Lyrics,
+    source: &FontSource,
+    options: RunOptions<'_>,
 ) -> Result<(), String> {
+    let RunOptions {
+        width,
+        height,
+        theme,
+        seconds,
+        follow,
+        auto,
+        cache_dir,
+        library_dir,
+        art,
+        monitor,
+        accent,
+        frame,
+        frame_at,
+    } = options;
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
@@ -680,15 +718,8 @@ fn run_window(
 #[cfg(not(windows))]
 fn run_window(
     _lyrics: lyr_parse::Lyrics,
-    _width: u32,
-    _height: u32,
     _source: &FontSource,
-    _theme: Theme,
-    _seconds: Option<u64>,
-    _follow: bool,
-    _auto: bool,
-    _cache_dir: Option<&str>,
-    _library_dir: Option<&str>,
+    _options: RunOptions<'_>,
 ) -> Result<(), String> {
     Err("window mode needs Windows".to_string())
 }

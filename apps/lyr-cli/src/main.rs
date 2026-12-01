@@ -327,20 +327,23 @@ fn follow(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
 
         let now = clock.position_ms();
         let idx = cursor.active(&lyrics.lines, now);
-        if idx.is_some() && idx != last {
-            last = idx;
-            let line = &lyrics.lines[idx.unwrap()];
-            // Timestamp-only lines mark instrumental gaps; they end the previous
-            // line but have nothing to display.
-            if line.text.trim().is_empty() {
-                continue;
-            }
-            println!("[{:>8.3}s] {}", now as f64 / 1000.0, line.text);
-            if let Some(translation) = &line.translation {
-                println!("            {translation}");
-            }
-            if digest {
-                println!("{}", build_scene(lyrics, now).digest().lines().next().unwrap_or(""));
+        // A steady line falls through to the sleep below; only a new one prints.
+        if idx != last {
+            if let Some(line_index) = idx {
+                last = idx;
+                let line = &lyrics.lines[line_index];
+                // Timestamp-only lines mark instrumental gaps; they end the
+                // previous line but have nothing to display.
+                if line.text.trim().is_empty() {
+                    continue;
+                }
+                println!("[{:>8.3}s] {}", now as f64 / 1000.0, line.text);
+                if let Some(translation) = &line.translation {
+                    println!("            {translation}");
+                }
+                if digest {
+                    println!("{}", build_scene(lyrics, now).digest().lines().next().unwrap_or(""));
+                }
             }
         }
     }

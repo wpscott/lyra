@@ -290,7 +290,7 @@ fn parse_search(body: &str) -> Result<Vec<Song>, String> {
                 singers
                     .iter()
                     .filter_map(|s| s.get("name").and_then(|v| v.as_str()))
-                    .map(|s| unhighlight(s))
+                    .map(unhighlight)
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();

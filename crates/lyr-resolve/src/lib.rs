@@ -105,6 +105,21 @@ impl Source {
         }
     }
 
+    /// Whether the answer had to come over the network.
+    pub fn is_network(self) -> bool {
+        matches!(
+            self,
+            Source::LrclibExact
+                | Source::LrclibSearch
+                | Source::Netease
+                | Source::NeteaseYrc
+                | Source::Qq
+                | Source::QqQrc
+                | Source::Kugou
+                | Source::Apple
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Source::LocalFile => "local file",
@@ -265,9 +280,7 @@ impl Resolver {
 
     /// A document from a previous run.
     fn disk_get(&self, key: &TrackKey) -> Option<(String, String, String)> {
-        if self.cache_dir.is_none() {
-            return None;
-        }
+        self.cache_dir.as_ref()?;
         self.disk().as_mut()?.get(key)
     }
 
@@ -540,17 +553,7 @@ impl Resolver {
         // Only network lookups are written to disk; a local file is already
         // there. Everything goes into the run cache, which costs nothing.
         let cache_error = None;
-        if matches!(
-            source,
-            Source::LrclibExact
-                | Source::LrclibSearch
-                | Source::Netease
-                | Source::NeteaseYrc
-                | Source::Qq
-                | Source::QqQrc
-                | Source::Kugou
-                | Source::Apple
-        ) {
+        if source.is_network() {
             self.disk_put(key, source, &detail, &text);
         }
         Some(Resolved { lyrics, source, detail, cache_error, raw: text })

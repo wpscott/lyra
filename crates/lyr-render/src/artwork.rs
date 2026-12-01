@@ -414,8 +414,8 @@ mod tests {
             let mut total = 0u64;
             for y in 0..60usize {
                 for x in 1..120usize {
-                    let a = ((y * 120 + x) * 4 + 2) as usize;
-                    let b = ((y * 120 + x - 1) * 4 + 2) as usize;
+                    let a = (y * 120 + x) * 4 + 2;
+                    let b = (y * 120 + x - 1) * 4 + 2;
                     total += (data[a] as i32 - data[b] as i32).unsigned_abs() as u64;
                 }
             }

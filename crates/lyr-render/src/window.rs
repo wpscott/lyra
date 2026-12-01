@@ -169,15 +169,17 @@ impl Overlay {
                 return Err("CreateCompatibleDC failed".into());
             }
 
-            let mut info = BITMAPINFO::default();
-            info.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                // Negative height means a top-down DIB, matching our row order.
-                biHeight: -(height as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width as i32,
+                    // Negative height means a top-down DIB, matching our row order.
+                    biHeight: -(height as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let mut bits: *mut c_void = std::ptr::null_mut();
@@ -206,11 +208,11 @@ impl Overlay {
         unsafe {
             std::ptr::copy_nonoverlapping(bgra.as_ptr(), self.bits as *mut u8, expected);
 
-            let mut size = windows::Win32::Foundation::SIZE {
+            let size = windows::Win32::Foundation::SIZE {
                 cx: self.width as i32,
                 cy: self.height as i32,
             };
-            let mut src = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+            let src = windows::Win32::Foundation::POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER,
                 BlendFlags: 0,
@@ -225,9 +227,9 @@ impl Overlay {
                 // A null destination keeps the window where it was created; passing
                 // a POINT here would move it every frame.
                 None,
-                Some(&mut size),
+                Some(&size),
                 self.mem_dc,
-                Some(&mut src),
+                Some(&src),
                 windows::Win32::Foundation::COLORREF(0),
                 Some(&blend),
                 ULW_ALPHA,

@@ -349,7 +349,11 @@ mod tests {
             let block: &mut [u8; 8] = block.try_into().unwrap();
             cipher.crypt(block);
         }
-        let hex: String = encrypted.iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = encrypted.iter().fold(String::new(), |mut out, byte| {
+            use std::fmt::Write;
+            let _ = write!(out, "{byte:02x}");
+            out
+        });
 
         let decrypted = decrypt(&hex).expect("decrypts");
         assert_eq!(decrypted, SAMPLE, "the BOM is stripped and the text survives");

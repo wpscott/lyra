@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn header_carries_dimensions_and_format() {
-        let data = encode(7, 3, &vec![0u8; 7 * 3 * 4]);
+        let data = encode(7, 3, &[0u8; 7 * 3 * 4]);
         let width = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
         let height = u32::from_be_bytes([data[20], data[21], data[22], data[23]]);
         assert_eq!((width, height), (7, 3));
