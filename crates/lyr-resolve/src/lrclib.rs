@@ -125,6 +125,11 @@ impl<'a> Client<'a> {
 
 /// Match quality of one candidate against the query.
 pub fn score(query: &Query, track: &Track) -> f32 {
+    // A candidate that cannot be the same recording is rejected outright, rather
+    // than left to sit just below the threshold.
+    if matcher::duration_rejects(query.duration_ms, track.duration_ms()) {
+        return 0.0;
+    }
     matcher::combined(
         matcher::title_score(&query.title, &track.track_name),
         matcher::artist_score(&query.artist, &track.artist_name),
