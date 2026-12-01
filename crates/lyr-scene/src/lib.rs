@@ -137,6 +137,8 @@ pub struct Theme {
     pub artwork: bool,
     /// Blur radius for the artwork backdrop, in canvas pixels.
     pub artwork_blur: f32,
+    /// Halo strength around the sung text, `0.0` for none.
+    pub glow: f32,
     /// Width of the wipe blend band, as a fraction of the font size.
     pub wipe_feather: f32,
     /// Darkening applied to the artwork, `0.0..=1.0`.
@@ -163,6 +165,7 @@ impl Default for Theme {
             artwork_blur: 32.0,
             artwork_scrim: 0.6,
             wipe_feather: 0.35,
+            glow: 0.0,
         }
     }
 }
@@ -452,7 +455,7 @@ impl<'a> Builder<'a> {
             (vec![self.theme.idle; count], None)
         };
 
-        self.emit_text(scene, &line.text, &advances, x0, top, size, h, &colors, Layer::Text, 1.0, wipe);
+        self.emit_text(scene, &line.text, &advances, x0, top, size, h, &colors, Layer::Text, 1.0, wipe, karaoke);
         if !line.ruby.is_empty() {
             self.push_ruby(scene, line, &advances, x0, ruby_top);
         }
@@ -493,7 +496,7 @@ impl<'a> Builder<'a> {
                 x = x0 + run_start;
             }
             let colours = vec![colour; reading.len()];
-            self.emit_text(scene, &ruby.reading, &radv, x, top, size, h, &colours, Layer::Translation, 1.0, None);
+            self.emit_text(scene, &ruby.reading, &radv, x, top, size, h, &colours, Layer::Translation, 1.0, None, false);
         }
     }
 
@@ -513,7 +516,7 @@ impl<'a> Builder<'a> {
         let total: f32 = advances.iter().sum();
         let x0 = self.start_x(total, max_width, align);
         let colors = vec![color; text.chars().count()];
-        self.emit_text(scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None);
+        self.emit_text(scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None, false);
     }
 
     /// Emit the shadow copies and then the glyph run.
@@ -535,7 +538,40 @@ impl<'a> Builder<'a> {
         layer: Layer,
         shadow_strength: f32,
         wipe: Option<Wipe>,
+        glow: bool,
     ) {
+        // A halo in the sung colour, drawn before the shadow so the shadow
+        // sits over it. Eight copies at a wider radius read as a glow at these
+        // sizes without a real blur pass.
+        if glow && self.theme.glow > 0.0 {
+            let colour = wipe.map(|w| w.sung).unwrap_or(self.theme.sung);
+            let colour = colour.with_alpha((self.theme.glow * 0.25).clamp(0.0, 1.0));
+            let radius = (size * 0.09).max(1.0);
+            // Two rings fade the halo out instead of drawing one band; a real
+            // blur pass would be cheaper, and is what the plan wants next.
+            let rings = [
+                (ring_offsets(radius * 2.0), 0.4),
+                (ring_offsets(radius), 1.0),
+            ];
+            for (offsets, weight) in rings {
+                let tint = colour.with_alpha(colour.a * weight);
+                for (ox, oy) in offsets {
+                    let mut x = x0;
+                    for (ch, adv) in text.chars().zip(advances) {
+                        scene.cmds.push(Cmd::Glyph {
+                            rect: Rect::new(x + ox, top + oy, *adv, h),
+                            ch,
+                            color: tint,
+                            layer: Layer::Shadow,
+                            size_px: size,
+                            wipe: None,
+                        });
+                        x += adv;
+                    }
+                }
+            }
+        }
+
         if let Some(shadow) = self.theme.shadow {
             let color = Color::rgba(shadow.color.r, shadow.color.g, shadow.color.b, shadow.color.a * shadow_strength);
             for (ox, oy) in shadow_offsets(shadow) {
@@ -642,6 +678,21 @@ impl<'a> Builder<'a> {
 ///
 /// With no blur this is a single drop shadow. With a blur radius it becomes a
 /// ring of eight copies, which reads as a soft outline.
+/// Eight points on a ring, used for halos that are not the shadow.
+fn ring_offsets(radius: f32) -> Vec<(f32, f32)> {
+    const RING: [(f32, f32); 8] = [
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (0.0, 1.0),
+        (0.0, -1.0),
+        (0.707, 0.707),
+        (-0.707, 0.707),
+        (0.707, -0.707),
+        (-0.707, -0.707),
+    ];
+    RING.iter().map(|(x, y)| (x * radius, y * radius)).collect()
+}
+
 pub fn shadow_offsets(shadow: Shadow) -> Vec<(f32, f32)> {
     if shadow.blur_px < 0.5 {
         return vec![(shadow.dx, shadow.dy)];
@@ -1001,5 +1052,16 @@ mod tests {
         let theme = Theme { artwork: false, backdrop: None, ..Theme::default() };
         let scene = build_at(&lyrics, &theme, 1500);
         assert!(scene.glyphs_in(Layer::Translation).is_empty());
+    }
+
+    #[test]
+    fn glow_adds_halo_copies_to_the_active_line_only() {
+        let lyrics = lyrics_with_two_lines();
+        let plain = Theme { artwork: false, backdrop: None, ..Theme::default() };
+        let lit = Theme { glow: 0.8, ..plain.clone() };
+        let without = build_at(&lyrics, &plain, 2000).glyphs_in(Layer::Shadow).len();
+        let with = build_at(&lyrics, &lit, 2000).glyphs_in(Layer::Shadow).len();
+        // "hello world" is 11 characters, two rings of eight copies each.
+        assert_eq!(with - without, 11 * 16, "{without} then {with}");
     }
 }

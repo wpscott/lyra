@@ -118,6 +118,9 @@ session at all, which is why the fixture exists.
   desaturated backdrop once per track and drifting slowly behind the text.
 - The sung colour can come from the cover: the most vivid hue becomes the
   karaoke colour, lifted until it reads on a dark backdrop.
+- An optional glow around the active line: two rings of copies in the sung
+  colour, drawn under the shadow. Off by default, because it roughly doubles
+  the frame time and a real blur pass would be cheaper.
 - A notice when there is nothing to show: waiting, looking up, or no match.
 
 ## Performance
@@ -173,10 +176,10 @@ come from the OS.
 
 [docs/lyric-effects.md](docs/lyric-effects.md) surveys six lyric tools: YY 开播,
 Folia, LMP34, dsh-netease-lyrics, and the MoeKoe plugin set. Each idea lands in a
-table against this scene and renderer. The feathered wipe and the gradient fill
-share one per-pixel field on a glyph and are built; glow reuses the shadow
-geometry, glass cards need rounded rects, and particles or a spectrum are
-subsystems of their own.
+table against this scene and renderer. The feathered wipe, the gradient fill
+and the glow are built; glow costs about a doubled frame time because it is a
+ring of copies rather than a blur. Glass cards need rounded rects, and particles
+or a spectrum are subsystems of their own.
 
 Vertical (縦書き) layout is planned for Chinese and Japanese text. It accepts
 Han, kana, CJK punctuation and digits; a document containing Latin or Hangul
