@@ -82,3 +82,37 @@ second run: source=cache lines=47 disk_len=1 detail=kugou: 周杰伦 - 稻香
 The second run is a separate resolver with no network client at all, so the 47
 lines came from disk — and they are the word-level document, not the line-synced
 one NetEase also offered.
+
+## When the match is wrong
+
+A cache makes a wrong match permanent, so there has to be a way out of it.
+Deleting the entry alone is not enough: the next lookup runs the same search and
+picks the same wrong document again. Forgetting therefore does two things —
+remove the lyric, and record the document that was served as refused.
+
+```text
+lyr-cache                    what the cache holds
+lyr-cache --list             one line per cached track
+lyr-cache --forget "稻香"    forget it, and refuse the document it served
+lyr-cache --rejected         what has been refused
+lyr-cache --dir <path>       another profile's cache
+```
+
+`--forget` matches on title or artist in either order, because the hash includes
+the duration and a user who knows only the title cannot address the file.
+
+The refusal is stored per track as `(source, detail)`, which is exactly what the
+resolver reports when it serves a lyric, so the same document cannot come back by
+either name. A later lookup drops refused results before choosing the best one,
+so the next-best source answers instead of nothing.
+
+Measured on 稻香:
+
+```text
+before:  kugou      周杰伦 - 稻香   47 lines
+forget:  forgot 稻香 - 周杰伦
+rejected: 稻香 - 周杰伦   kugou   周杰伦 - 稻香
+after:   qq music qrc 周杰伦 - 稻香   48 lines
+```
+
+The refused KuGou document was skipped and QQ's word-level track took its place.

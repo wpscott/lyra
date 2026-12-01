@@ -138,6 +138,24 @@ impl MemoryCache {
         }
     }
 
+    /// Forget one track, for a match the user says is wrong.
+    pub fn remove(&mut self, key: &TrackKey) {
+        let hash = cache::hash(key);
+        let Some(&slot) = self.index.get(&hash) else { return };
+        if self.slots[slot].key != *key {
+            return;
+        }
+        self.unlink(slot);
+        self.index.remove(&hash);
+        self.slots[slot].key = TrackKey::default();
+        self.slots[slot].entry = Entry {
+            lyrics: lyr_parse::Lyrics::default(),
+            source: crate::Source::Cache,
+            detail: String::new(),
+        };
+        self.free.push(slot);
+    }
+
     /// Drop everything, for a settings change or a test.
     pub fn clear(&mut self) {
         self.slots.clear();

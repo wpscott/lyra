@@ -143,6 +143,21 @@ struct Index {
     /// clock cannot reorder the cache.
     clock: u64,
     entries: Vec<Meta>,
+    /// Tracks whose match was marked wrong, with the exact document to avoid.
+    #[serde(default)]
+    blocked: Vec<Block>,
+}
+
+/// One document the user marked as a wrong match.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+struct Block {
+    hash: String,
+    /// Kept here as well as in the entry, because forgetting the entry removes
+    /// the only other copy of the identity.
+    title: String,
+    artist: String,
+    source: String,
+    detail: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
@@ -159,7 +174,7 @@ struct Meta {
 
 impl Default for Index {
     fn default() -> Self {
-        Self { version: 1, clock: 0, entries: Vec::new() }
+        Self { version: 1, clock: 0, entries: Vec::new(), blocked: Vec::new() }
     }
 }
 
@@ -299,6 +314,147 @@ impl DiskCache {
     }
 }
 
+
+impl DiskCache {
+    /// Forget one track: its entry, its file, and any block recorded for it.
+    pub fn remove(&mut self, key: &TrackKey) -> bool {
+        let hash = hash(key).to_string();
+        let before = self.index.entries.len();
+        self.index.entries.retain(|meta| meta.hash != hash);
+        let removed = self.index.entries.len() != before;
+
+        let blocked_before = self.index.blocked.len();
+        self.index.blocked.retain(|block| block.hash != hash);
+
+        let file = path_for(&self.dir, hash_of(key));
+        if file.exists() {
+            let _ = fs::remove_file(&file);
+        }
+        if removed || self.index.blocked.len() != blocked_before {
+            self.dirty = true;
+            self.flush();
+        }
+        removed
+    }
+
+    /// Remember that a document was the wrong match for this track.
+    pub fn block(&mut self, key: &TrackKey, source: &str, detail: &str) {
+        let hash = hash(key).to_string();
+        let block = Block {
+            hash: hash.clone(),
+            title: key.title.clone(),
+            artist: key.artist.clone(),
+            source: source.to_string(),
+            detail: detail.to_string(),
+        };
+        if self.index.blocked.contains(&block) {
+            return;
+        }
+        self.index.blocked.push(block);
+        self.dirty = true;
+        self.flush();
+    }
+
+    /// Whether this document was marked wrong for this track.
+    pub fn is_blocked(&self, key: &TrackKey, source: &str, detail: &str) -> bool {
+        let hash = hash(key).to_string();
+        self.index
+            .blocked
+            .iter()
+            .any(|block| block.hash == hash && block.source == source && block.detail == detail)
+    }
+
+    /// Every track currently blocked, as `(source, detail)`.
+    pub fn blocked_for(&self, key: &TrackKey) -> Vec<(String, String)> {
+        let hash = hash(key).to_string();
+        self.index
+            .blocked
+            .iter()
+            .filter(|block| block.hash == hash)
+            .map(|block| (block.source.clone(), block.detail.clone()))
+            .collect()
+    }
+}
+
+
+impl DiskCache {
+    /// Every entry, as `(title, artist, source, detail)`.
+    pub fn entries(&self) -> Vec<(String, String, String, String)> {
+        let mut out: Vec<_> = self
+            .index
+            .entries
+            .iter()
+            .map(|meta| {
+                (meta.title.clone(), meta.artist.clone(), meta.source.clone(), meta.detail.clone())
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Forget every track whose title or artist contains `needle`.
+    ///
+    /// The hash includes the duration, so a user who only knows the title
+    /// cannot address a file directly; this matches on the identity the index
+    /// stores and deletes the file behind each hit.
+    pub fn remove_matching(&mut self, needle: &str) -> Vec<(String, String)> {
+        let needle = needle.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let doomed: Vec<Meta> = self
+            .index
+            .entries
+            .iter()
+            .filter(|meta| {
+                let identity = format!("{} - {}", meta.title, meta.artist).to_lowercase();
+                let swapped = format!("{} - {}", meta.artist, meta.title).to_lowercase();
+                identity.contains(&needle) || swapped.contains(&needle)
+            })
+            .cloned()
+            .collect();
+
+        let mut removed = Vec::new();
+        for meta in doomed {
+            self.index.entries.retain(|other| other.hash != meta.hash);
+            if let Ok(hash) = meta.hash.parse::<u64>() {
+                let _ = fs::remove_file(path_for(&self.dir, hash));
+            }
+            // The document that was about to be served is the one to avoid, so
+            // forgetting without this would fetch exactly the same match again.
+            if !meta.source.is_empty() {
+                let block = Block {
+                    hash: meta.hash.clone(),
+                    title: meta.title.clone(),
+                    artist: meta.artist.clone(),
+                    source: meta.source.clone(),
+                    detail: meta.detail.clone(),
+                };
+                if !self.index.blocked.contains(&block) {
+                    self.index.blocked.push(block);
+                }
+            }
+            removed.push((meta.title, meta.artist));
+            self.dirty = true;
+        }
+        if !removed.is_empty() {
+            self.flush();
+        }
+        removed
+    }
+
+    /// Every track marked as a wrong match, as `(title, artist, source, detail)`.
+    pub fn rejected(&self) -> Vec<(String, String, String, String)> {
+        self.index
+            .blocked
+            .iter()
+            .map(|block| {
+                (block.title.clone(), block.artist.clone(), block.source.clone(), block.detail.clone())
+            })
+            .collect()
+    }
+}
+
 fn hash_of(key: &TrackKey) -> u64 {
     hash(key)
 }
@@ -396,6 +552,53 @@ mod disk_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn forgetting_by_name_blocks_the_document_it_served() {
+        let dir = temp_dir("forget");
+        let mut cache = DiskCache::open(&dir, 10);
+        let key = key("稻香");
+        cache.put(&key, "kugou", "周杰伦 - 稻香", "[00:01.00]x\n");
+
+        let removed = cache.remove_matching("稻香");
+        assert_eq!(removed.len(), 1);
+        assert!(cache.is_empty(), "the entry is gone");
+        assert!(!path_for(&dir, hash(&key)).exists(), "its file is gone");
+        assert!(
+            cache.is_blocked(&key, "kugou", "周杰伦 - 稻香"),
+            "and the document is refused next time"
+        );
+        let rejected = cache.rejected();
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].0, "稻香", "the identity survives the entry");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forgetting_by_the_other_name_order_works() {
+        let dir = temp_dir("swapped");
+        let mut cache = DiskCache::open(&dir, 10);
+        let song = TrackKey {
+            title: "一步成诗".into(),
+            artist: "王诗安".into(),
+            album: String::new(),
+            duration_ms: Some(243_000),
+        };
+        cache.put(&song, "qq music qrc", "王诗安 - 一步成诗", "x");
+        // Written artist-first, which is how a user is likely to type it.
+        let removed = cache.remove_matching("王诗安 - 一步成诗");
+        assert_eq!(removed.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forgetting_something_absent_changes_nothing() {
+        let dir = temp_dir("absent");
+        let mut cache = DiskCache::open(&dir, 10);
+        cache.put(&key("a"), "s", "d", "x");
+        assert!(cache.remove_matching("nothing like this").is_empty());
+        assert_eq!(cache.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
     #[test]
     fn a_zero_capacity_cache_stores_nothing() {
         let dir = temp_dir("zero");

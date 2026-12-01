@@ -1,0 +1,103 @@
+//! Inspect and repair the lyric cache.
+//!
+//! A wrong match is worse than no match, so the cache has to be reparable by
+//! hand:
+//!
+//! ```text
+//! lyr-cache                        what the cache holds
+//! lyr-cache --list                 one line per cached track
+//! lyr-cache --forget "稻香"        forget a track and refuse that document again
+//! lyr-cache --rejected             what has been refused
+//! ```
+//!
+//! `--dir` points at another cache directory, which is useful when the plugin
+//! and the demo keep separate profiles.
+
+use lyr_resolve::cache::{self, DiskCache};
+use lyr_resolve::memory::DEFAULT_CAPACITY;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut dir = cache::default_dir();
+    let mut mode = Mode::Summary;
+    let mut needle: Option<String> = None;
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--dir" => {
+                let Some(path) = args.get(index + 1) else {
+                    fail("--dir needs a path");
+                };
+                dir = Some(std::path::PathBuf::from(path));
+                index += 2;
+            }
+            "--list" => {
+                mode = Mode::List;
+                index += 1;
+            }
+            "--rejected" => {
+                mode = Mode::Rejected;
+                index += 1;
+            }
+            "--forget" => {
+                let Some(text) = args.get(index + 1) else {
+                    fail("--forget needs a title, an artist or both");
+                };
+                needle = Some(text.clone());
+                mode = Mode::Forget;
+                index += 2;
+            }
+            other => fail(&format!("unknown argument: {other}")),
+        }
+    }
+
+    let Some(dir) = dir else {
+        fail("no cache directory could be located");
+    };
+    let mut cache = DiskCache::open(&dir, DEFAULT_CAPACITY);
+
+    match mode {
+        Mode::Summary => {
+            println!("cache: {}", dir.display());
+            println!("tracks: {} of {}", cache.len(), cache.capacity());
+            let rejected = cache.rejected();
+            if !rejected.is_empty() {
+                println!("refused documents: {}", rejected.len());
+            }
+        }
+        Mode::List => {
+            for (title, artist, source, detail) in cache.entries() {
+                println!("{title} - {artist}\t{source}\t{detail}");
+            }
+        }
+        Mode::Rejected => {
+            for (title, artist, source, detail) in cache.rejected() {
+                println!("{title} - {artist}\t{source}\t{detail}");
+            }
+        }
+        Mode::Forget => {
+            let Some(needle) = needle else { fail("nothing to forget") };
+            let removed = cache.remove_matching(&needle);
+            if removed.is_empty() {
+                println!("nothing matched {needle:?}");
+            }
+            for (title, artist) in removed {
+                println!("forgot {title} - {artist}");
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Mode {
+    Summary,
+    List,
+    Rejected,
+    Forget,
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(2);
+}
