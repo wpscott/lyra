@@ -11,8 +11,10 @@
 //! lyr-cache --allow "稻香"         trust that track's sources again
 //! ```
 //!
-//! `--dir` points at another cache directory, which is useful when the plugin
-//! and the demo keep separate profiles.
+//! `--obs` acts on the OBS plugin's cache, which is kept apart from the
+//! standalone overlay's so a repair in one does not change the other.
+//!
+//! `--dir` points at another cache directory entirely.
 
 use lyr_resolve::cache::{self, DiskCache};
 use lyr_resolve::memory::DEFAULT_CAPACITY;
@@ -20,12 +22,17 @@ use lyr_resolve::memory::DEFAULT_CAPACITY;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut dir = cache::default_dir();
+    let mut obs = false;
     let mut mode = Mode::Summary;
     let mut needle: Option<String> = None;
 
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--obs" => {
+                obs = true;
+                index += 1;
+            }
             "--dir" => {
                 let Some(path) = args.get(index + 1) else {
                     fail("--dir needs a path");
@@ -61,6 +68,9 @@ fn main() {
         }
     }
 
+    if obs {
+        dir = cache::obs_dir();
+    }
     let Some(dir) = dir else {
         fail("no cache directory could be located");
     };
