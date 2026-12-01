@@ -51,6 +51,9 @@ pub const LYR_EVENT_STOPPED: i32 = 7;
 pub const LYR_FLAG_FOLLOW: u32 = 1;
 pub const LYR_FLAG_RESOLVE: u32 = 2;
 pub const LYR_FLAG_WINDOW: u32 = 4;
+/// Keep bilingual pairs on the timeline instead of merging them into
+/// `translation`.
+pub const LYR_FLAG_KEEP_TRANSLATION_LINES: u32 = 8;
 
 /// Event callback. `json` is UTF-8 and only valid for the duration of the call.
 pub type LyrEventFn = Option<unsafe extern "C" fn(user: *mut c_void, kind: i32, json: *const c_char)>;
@@ -115,6 +118,7 @@ struct Options {
     font_italic: bool,
     art_path: Option<String>,
     monitor: u32,
+    merge_translations: bool,
 }
 
 impl Default for Options {
@@ -138,6 +142,7 @@ impl Default for Options {
             font_italic: false,
             art_path: None,
             monitor: 0,
+            merge_translations: true,
         }
     }
 }
@@ -306,11 +311,14 @@ pub unsafe extern "C" fn lyr_set_lyrics_text(engine: *mut LyrEngine, text: *cons
             set_last_error("lyrics text is not UTF-8");
             return LYR_E_INVALID;
         };
+        let options = lyr_parse::ParseOptions {
+            merge_translations: engine.shared.opts.merge_translations,
+        };
         let parsed = match format {
-            1 => lyr_parse::parse_with(text, lyr_parse::Format::Lrc),
-            2 => lyr_parse::parse_with(text, lyr_parse::Format::LyricifySyllable),
-            3 => lyr_parse::parse_with(text, lyr_parse::Format::LyricifyLines),
-            _ => lyr_parse::parse(text),
+            1 => lyr_parse::parse_with_options(text, lyr_parse::Format::Lrc, options),
+            2 => lyr_parse::parse_with_options(text, lyr_parse::Format::LyricifySyllable, options),
+            3 => lyr_parse::parse_with_options(text, lyr_parse::Format::LyricifyLines, options),
+            _ => lyr_parse::parse_with_options(text, lyr_parse::detect(text), options),
         };
         match parsed {
             Ok(lyrics) => {
@@ -449,6 +457,7 @@ unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
         follow: raw.flags & LYR_FLAG_FOLLOW != 0,
         resolve: raw.flags & LYR_FLAG_RESOLVE != 0,
         window: raw.flags & LYR_FLAG_WINDOW != 0,
+        merge_translations: raw.flags & LYR_FLAG_KEEP_TRANSLATION_LINES == 0,
         font_path: read_string(raw.font_path),
         cache_dir: read_string(raw.cache_dir),
         library_dir: read_string(raw.library_dir),

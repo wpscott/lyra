@@ -101,6 +101,9 @@ session at all, which is why the fixture exists.
   a decaying correction that never jumps.
 - Karaoke layout for syllable-synced and line-synced files.
 - Duet lines align to the singer's side; backing vocals stay centred and dim.
+- Bilingual documents collapse into a line plus its translation: a same-timestamp
+  pair in LRC or Lyricify Lines, and a text-only line after a timed one in
+  Lyricify Syllable.
 - Rasterisation with real system fonts, per-character advances from the same font
   that draws, a halo so text survives a bright desktop.
 - A layered window with per-pixel alpha, click-through, always on top, placed
@@ -199,6 +202,9 @@ Contract details worth knowing:
   waits for the media session thumbnail.
 - `monitor` picks the display for the overlay window; `0` is the primary, and
   an index past the end falls back to it.
+- `LYR_FLAG_KEEP_TRANSLATION_LINES` (8) keeps bilingual pairs on the timeline
+  instead of merging them, for files where the same timestamp means two singers
+  rather than two languages.
 - Errors are negative codes plus a thread-local message from `lyr_last_error`.
 - Events are JSON on the runtime thread: `READY`, `TRACK`, `LYRICS`, `LINE`,
   `CLOSED`, `ERROR`, `STOPPED`. A host that wants to draw its own UI can set no

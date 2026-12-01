@@ -39,6 +39,7 @@ struct Args {
     notice: Option<String>,
     bench: Option<u32>,
     monitor: u32,
+    no_translations: bool,
 }
 
 fn main() -> ExitCode {
@@ -65,7 +66,8 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            match lyr_parse::parse(&text) {
+            let options = lyr_parse::ParseOptions { merge_translations: !args.no_translations };
+            match lyr_parse::parse_with_options(&text, lyr_parse::detect(&text), options) {
                 Ok(lyrics) => lyrics,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -279,6 +281,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         notice: None,
         bench: None,
         monitor: 0,
+        no_translations: false,
     };
     let collected: Vec<String> = args.collect();
     let mut i = 0;
@@ -356,6 +359,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--shadow" => {
                 out.shadow = value()?;
                 i += 2;
+            }
+            "--no-translations" => {
+                out.no_translations = true;
+                i += 1;
             }
             "--monitor" => {
                 out.monitor = value()?.parse::<u32>().map_err(|_| "--monitor needs a number".to_string())?;

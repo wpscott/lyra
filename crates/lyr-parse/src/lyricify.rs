@@ -25,6 +25,9 @@ pub struct ParsedLine {
     pub preset: Option<u32>,
     pub header: Option<(i64, i64)>,
     pub syllables: Vec<Syllable>,
+    /// Text of a line that carries no timing, which is how a translation is
+    /// written.
+    pub text: String,
 }
 
 impl ParsedLine {
@@ -48,6 +51,11 @@ pub fn role_from_preset(preset: u32) -> Role {
 
 /// Parse a full Lyricify Syllable document.
 pub fn parse_syllable(text: &str) -> Result<Lyrics> {
+    parse_syllable_with(text, crate::ParseOptions::default())
+}
+
+/// Parse with explicit options.
+pub fn parse_syllable_with(text: &str, options: crate::ParseOptions) -> Result<Lyrics> {
     let mut parsed: Vec<ParsedLine> = Vec::new();
     let mut meta = Meta::default();
 
@@ -68,22 +76,34 @@ pub fn parse_syllable(text: &str) -> Result<Lyrics> {
         return Err(ParseError::new(0, "no syllable lines found"));
     }
 
-    let mut lines = Vec::with_capacity(parsed.len());
-    for (i, p) in parsed.iter().enumerate() {
+    let mut lines: Vec<Line> = Vec::with_capacity(parsed.len());
+    // A text-only line is a translation of the timed line above it, which is
+    // how a bilingual document is written in this format.
+    let mut last_timed: Option<usize> = None;
+    for p in parsed.iter() {
+        if p.syllables.is_empty() && p.header.is_none() {
+            let text = p.text.trim();
+            if options.merge_translations && !text.is_empty() {
+                if let Some(index) = last_timed {
+                    if lines[index].translation.is_none() && !lines[index].text.trim().is_empty() {
+                        lines[index].translation = Some(text.to_string());
+                        continue;
+                    }
+                }
+            }
+            continue;
+        }
         let role = p.preset.map(role_from_preset).unwrap_or(Role::Lead);
         let line = if !p.syllables.is_empty() {
             Line::from_syllables(p.syllables.clone(), role)
-        } else if let Some((start, dur)) = p.header {
+        } else {
+            let (start, dur) = p.header.unwrap_or((0, DEFAULT_LINE_MS));
             let end = start + dur.max(1);
             Line::plain(String::new(), start, end)
-        } else {
-            let start = p.header.map(|h| h.0).unwrap_or(0);
-            Line::plain(String::new(), start, start + DEFAULT_LINE_MS)
         };
-        lines.push((i, line));
+        last_timed = Some(lines.len());
+        lines.push(line);
     }
-
-    let mut lines: Vec<Line> = lines.into_iter().map(|(_, l)| l).collect();
     lines.sort_by_key(|l| l.start_ms);
     for i in 0..lines.len() {
         if lines[i].end_ms <= lines[i].start_ms {
@@ -101,6 +121,11 @@ pub fn parse_syllable(text: &str) -> Result<Lyrics> {
 
 /// Parse a full Lyricify Lines document: `[start,end]text`.
 pub fn parse_lines(text: &str) -> Result<Lyrics> {
+    parse_lines_with(text, crate::ParseOptions::default())
+}
+
+/// Parse with explicit options.
+pub fn parse_lines_with(text: &str, options: crate::ParseOptions) -> Result<Lyrics> {
     let mut lines = Vec::new();
     let mut meta = Meta::default();
 
@@ -126,9 +151,36 @@ pub fn parse_lines(text: &str) -> Result<Lyrics> {
         return Err(ParseError::new(0, "no [start,end] lines found"));
     }
     lines.sort_by_key(|l| l.start_ms);
+    if options.merge_translations {
+        merge_translations(&mut lines);
+    }
     let mut lyrics = Lyrics { meta, lines, sync: SyncKind::Line };
     lyrics.normalize();
     Ok(lyrics)
+}
+
+/// Attach a line that repeats the start time as the translation of the one
+/// before it, and drop it from the timeline.
+fn merge_translations(lines: &mut Vec<Line>) {
+    let mut merged: Vec<Line> = Vec::with_capacity(lines.len());
+    for line in lines.drain(..) {
+        let attach = match merged.last() {
+            Some(last) => {
+                last.start_ms == line.start_ms
+                    && line.syllables.is_empty()
+                    && !last.text.trim().is_empty()
+                    && !line.text.trim().is_empty()
+                    && last.translation.is_none()
+            }
+            None => false,
+        };
+        if attach {
+            merged.last_mut().unwrap().translation = Some(line.text.trim().to_string());
+        } else {
+            merged.push(line);
+        }
+    }
+    *lines = merged;
 }
 
 /// Parse a single Lyricify Syllable line.
@@ -147,9 +199,10 @@ pub fn parse_line(line: &str) -> ParsedLine {
         }
     }
 
-    ParsedLine { preset, header, syllables: parse_syllables(rest) }
+    let syllables = parse_syllables(rest);
+    let text = if syllables.is_empty() { rest.trim().to_string() } else { String::new() };
+    ParsedLine { preset, header, syllables, text }
 }
-
 /// Scan `(start,dur)text` groups out of a line body.
 ///
 /// Text is everything between the previous group and the opening parenthesis, so
