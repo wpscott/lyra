@@ -33,8 +33,18 @@ pub struct Reader {
 
 impl Reader {
     pub fn attach() -> Result<Reader, String> {
-        let pid = Process::find("cloudmusic").ok_or_else(|| "NetEase is not running".to_string())?;
-        Reader::attach_pid(pid)
+        let pids = Process::find_all("cloudmusic");
+        if pids.is_empty() {
+            return Err("NetEase is not running".to_string());
+        }
+        let mut last = String::new();
+        for pid in pids {
+            match Reader::attach_pid(pid) {
+                Ok(reader) => return Ok(reader),
+                Err(message) => last = message,
+            }
+        }
+        Err(last)
     }
 
     fn attach_pid(pid: u32) -> Result<Reader, String> {

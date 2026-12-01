@@ -153,20 +153,32 @@ That turns "add a table row for every release" into "add a row only when the
 surrounding code changes", which is the difference between maintaining KuGou and
 not.
 
-## The one anchor that could replace both readers
+## The interface route, tested and closed
 
 KuGou's transport state comes from a DirectShow filter — the reader hopscotches
-to a filter object and checks its vtable against `quartz.dll`. That means the
-player hosts a filter graph. If it registers that graph in the Running Object
-Table, any process can enumerate the table, bind to the moniker and call
-`IMediaSeeking::GetCurrentPosition`, with no memory access, no offsets and no
+to a filter object and checks its vtable against `quartz.dll`. If the player also
+registered that graph in the Running Object Table, any process could bind to it
+and call `IMediaSeeking::GetCurrentPosition`, with no memory access and no
 per-build work.
 
-That is worth testing the next time KuGou runs: enumerate the ROT, look for a
-moniker whose display name carries the player's process id, and try
-`IMediaSeeking` on it. Most players never register, but the ones that do get a
-permanent interface for free, and KuGou's use of `quartz.dll` makes it plausible.
+Measured with a track playing, `quartz.dll` mapped and the graph live: the ROT
+held 54 entries — Visual Studio, JetBrains, shell and sync monikers — and **none
+from KuGou**. With no track playing there is no graph at all. The route is
+closed; the memory reader is what remains.
 
-NetEase shows no such path — its audio path is its own, and its UI is a
+NetEase shows no such path either: its audio path is its own, and its UI is a
 Chromium view whose state is only reachable by injecting into it, which this
 project does not do.
+
+## Several processes, one player
+
+Both clients run as a swarm of processes and only one of them is the player, so
+attachment cannot take the first process that answers:
+
+- KuGou: five processes map `kugou.dll` alone; only the UI process maps
+  `kgplayer.dll` as well, and only it loads `quartz.dll` once playback starts.
+- NetEase: four processes map `cloudmusic.dll`; only some resolve the schedule.
+
+`attach` therefore walks every process of the name and accepts the first one that
+returns a plausible reading with a duration, dropping the ones that merely map
+the modules and answer with zeroes.
