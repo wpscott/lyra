@@ -260,6 +260,74 @@ pub fn blit_window(canvas: &mut Canvas, bg: &[u8], bg_width: u32, offset_x: u32,
     }
 }
 
+/// Most saturated hue in the image, lifted until it reads as text on a dark
+/// backdrop.
+///
+/// Buckets the pixels by hue and weights each bucket by saturation and
+/// brightness, so a large washed-out area cannot beat a small vivid one.
+pub fn accent(art: &Artwork) -> Option<lyr_scene::Color> {
+    use lyr_scene::Color;
+
+    const BINS: usize = 12;
+    const STEP: usize = 5;
+    let mut weight = [0f32; BINS];
+    let mut sums = [[0f32; 3]; BINS];
+    let mut counts = [0u32; BINS];
+
+    for px in art.rgba.chunks_exact(4).step_by(STEP) {
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let saturation = if max > 0.0 { (max - min) / max } else { 0.0 };
+        if saturation < 0.25 || max < 0.12 {
+            continue;
+        }
+        let bin = ((hue_degrees(r, g, b) / (360.0 / BINS as f32)) as usize).min(BINS - 1);
+        weight[bin] += saturation * max;
+        sums[bin][0] += r;
+        sums[bin][1] += g;
+        sums[bin][2] += b;
+        counts[bin] += 1;
+    }
+
+    let (best, _) = weight
+        .iter()
+        .enumerate()
+        .filter(|(index, value)| **value > 0.0 && counts[*index] > 0)
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))?;
+
+    let n = counts[best] as f32;
+    let mut colour = Color::rgb(sums[best][0] / n, sums[best][1] / n, sums[best][2] / n);
+
+    // Lift towards full brightness while keeping the hue readable.
+    let peak = colour.r.max(colour.g).max(colour.b);
+    if peak > 0.0 && peak < 0.92 {
+        let scale = 0.92 / peak;
+        colour = Color::rgb(colour.r * scale, colour.g * scale, colour.b * scale);
+    }
+    Some(colour)
+}
+
+/// Hue in degrees, `0..360`.
+fn hue_degrees(r: f32, g: f32, b: f32) -> f32 {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    if delta <= 0.0 {
+        return 0.0;
+    }
+    let hue = if max == r {
+        ((g - b) / delta).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / delta + 2.0
+    } else {
+        (r - g) / delta + 4.0
+    };
+    hue * 60.0
+}
+
 /// Blit an opaque BGRA image onto a canvas with a constant opacity.
 pub fn blit_opaque(canvas: &mut Canvas, bg: &[u8], opacity: f32) {
     let alpha = opacity.clamp(0.0, 1.0);
@@ -392,5 +460,39 @@ mod tests {
         let art = decode(&png).expect("decodes");
         assert_eq!((art.width, art.height), (2, 2));
         assert_eq!(&art.rgba[..4], &[255, 0, 0, 255]);
+    }
+
+    fn solid(r: u8, g: u8, b: u8, pixels: u32) -> Artwork {
+        let rgba = [r, g, b, 255].repeat(pixels as usize);
+        Artwork { width: pixels, height: 1, rgba }
+    }
+
+    #[test]
+    fn accent_finds_a_vivid_colour() {
+        let art = solid(200, 30, 40, 400);
+        let accent = accent(&art).expect("red is vivid");
+        assert!(accent.r > accent.g && accent.r > accent.b, "stays red: {accent:?}");
+        assert!(accent.r >= 0.9, "lifted for text: {accent:?}");
+    }
+
+    #[test]
+    fn accent_ignores_grey() {
+        let art = solid(128, 128, 128, 400);
+        assert!(accent(&art).is_none());
+    }
+
+    #[test]
+    fn accent_prefers_the_saturated_patch() {
+        // Two thirds grey-blue wash, one third vivid green.
+        let mut rgba = Vec::new();
+        for _ in 0..200 {
+            rgba.extend_from_slice(&[90, 110, 130, 255]);
+        }
+        for _ in 0..100 {
+            rgba.extend_from_slice(&[20, 220, 40, 255]);
+        }
+        let art = Artwork { width: 300, height: 1, rgba };
+        let accent = accent(&art).expect("green wins");
+        assert!(accent.g > accent.r && accent.g > accent.b, "{accent:?}");
     }
 }

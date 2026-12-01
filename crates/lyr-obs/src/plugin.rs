@@ -56,6 +56,8 @@ const DESC_BOLD: &[u8] = b"Bold\0";
 const DESC_ITALIC: &[u8] = b"Italic\0";
 const KEY_LIBRARY: &[u8] = b"library\0";
 const DESC_LIBRARY: &[u8] = b"Local lyric folder (LRC files, used before the network)\0";
+const KEY_ACCENT: &[u8] = b"accent\0";
+const DESC_ACCENT: &[u8] = b"Take the sung colour from the artwork\0";
 
 /// A static holding raw pointers needs an explicit `Sync` promise.
 struct SyncInfo(ObsSourceInfo);
@@ -100,6 +102,7 @@ struct Inner {
     art_path: String,
     family: String,
     library_dir: String,
+    accent: bool,
     bold: bool,
     italic: bool,
     session: Session,
@@ -316,6 +319,7 @@ impl Inner {
             art_path: String::new(),
             family: String::new(),
             library_dir: String::new(),
+            accent: false,
             bold: false,
             italic: false,
             session: Session::new(),
@@ -342,6 +346,7 @@ impl Inner {
         let bold = read_bool(settings, KEY_BOLD);
         let italic = read_bool(settings, KEY_ITALIC);
         self.apply_family(&read_string(settings, KEY_FAMILY), bold, italic);
+        self.accent = read_bool(settings, KEY_ACCENT);
         let library = read_string(settings, KEY_LIBRARY);
         if library != self.library_dir {
             self.library_dir = library.clone();
@@ -399,6 +404,19 @@ impl Inner {
                     }
                 }
                 Err(err) => eprintln!("lyr-obs: cannot read artwork {path}: {err}"),
+            }
+        }
+    }
+
+    /// Re-take the sung colour from the current artwork, or leave it alone
+    /// when the property is off.
+    fn refresh_accent(&mut self) {
+        if !self.accent {
+            return;
+        }
+        if let Some(renderer) = &self.renderer {
+            if let Some(colour) = renderer.accent() {
+                self.theme.sung = colour;
             }
         }
     }
@@ -493,6 +511,7 @@ unsafe extern "C" fn source_create(settings: *mut c_void, _source: *mut c_void) 
         let mut inner = Inner::new(width.clamp(64, 7680), height.clamp(64, 4320));
         inner.apply_settings(settings);
         inner.apply_art(&read_string(settings, KEY_ART));
+        inner.refresh_accent();
         Box::into_raw(Box::new(Source { inner: std::sync::Mutex::new(inner) })) as *mut c_void
     }));
     result.unwrap_or(std::ptr::null_mut())
@@ -541,6 +560,7 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
     obs_data_set_default_string(settings, KEY_FAMILY.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
     obs_data_set_default_string(settings, KEY_LIBRARY.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
+    obs_data_set_default_bool(settings, KEY_ACCENT.as_ptr() as *const c_char, false);
     obs_data_set_default_bool(settings, KEY_BOLD.as_ptr() as *const c_char, false);
     obs_data_set_default_bool(settings, KEY_ITALIC.as_ptr() as *const c_char, false);
 }
@@ -602,6 +622,7 @@ unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
     );
     let _ = obs_properties_add_bool(props, KEY_BOLD.as_ptr() as *const c_char, DESC_BOLD.as_ptr() as *const c_char);
     let _ = obs_properties_add_bool(props, KEY_ITALIC.as_ptr() as *const c_char, DESC_ITALIC.as_ptr() as *const c_char);
+    let _ = obs_properties_add_bool(props, KEY_ACCENT.as_ptr() as *const c_char, DESC_ACCENT.as_ptr() as *const c_char);
     props
 }
 
@@ -624,6 +645,7 @@ unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
             renderer.resize(source.width, source.height);
         }
         source.apply_art(&read_string(settings, KEY_ART));
+        source.refresh_accent();
     }));
 }
 
@@ -649,6 +671,7 @@ unsafe extern "C" fn source_tick(data: *mut c_void, _seconds: f32) {
                     eprintln!("lyr-obs: artwork did not decode ({} bytes)", bytes.len());
                 }
             }
+            source.refresh_accent();
         }
     }));
 }

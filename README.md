@@ -112,6 +112,8 @@ session at all, which is why the fixture exists.
   filename is scored as "Artist - Title" and as "Title - Artist".
 - Album art from the media session or a file, composed into a blurred,
   desaturated backdrop once per track and drifting slowly behind the text.
+- The sung colour can come from the cover: the most vivid hue becomes the
+  karaoke colour, lifted until it reads on a dark backdrop.
 - A notice when there is nothing to show: waiting, looking up, or no match.
 
 ## Performance
@@ -162,6 +164,14 @@ change behind the same `Scene`.
 **No HTTP crate.** rustls needs a C compiler, and this MSVC install cannot run
 one, so the resolver talks to WinHTTP directly: TLS, proxy detection and timeouts
 come from the OS.
+
+## Lyric effects
+
+[docs/lyric-effects.md](docs/lyric-effects.md) surveys six lyric tools: YY 开播,
+Folia, LMP34, dsh-netease-lyrics, and the MoeKoe plugin set. Each idea lands in a
+table against this scene and renderer. Feathered wipes and gradient fills need
+one new per-pixel field on a glyph, glow reuses the shadow geometry, glass cards
+need rounded rects, and particles or a spectrum are subsystems of their own.
 
 ## The C ABI
 

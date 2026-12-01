@@ -355,6 +355,12 @@ impl Renderer {
         self.artwork.is_some()
     }
 
+    /// A text-safe colour taken from the artwork, for callers that want the
+    /// lyrics to match the cover.
+    pub fn accent(&self) -> Option<Color> {
+        self.artwork.as_ref().and_then(artwork::accent)
+    }
+
     fn ensure_backdrop(&mut self, width: u32, height: u32, blur: f32, scrim: f32) {
         let key = BackdropKey { generation: self.artwork_generation, width, height, blur, scrim };
         if self.backdrop_key == Some(key) && self.backdrop.is_some() {
