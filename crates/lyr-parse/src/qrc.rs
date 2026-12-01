@@ -190,30 +190,37 @@ fn parse_pair(input: &str) -> Option<(i64, i64)> {
 }
 
 /// Every `text(start,duration)` group in `body`.
+///
+/// A syllable's text may itself contain a bracket — QQ writes `(` as a timed
+/// syllable when the lyric sings one — so the scan looks at each `)` and asks
+/// whether the nearest `(` before it opens a well-formed pair. When it does
+/// not, that `(` is text and scanning continues past it.
 fn parse_syllables(body: &str) -> Vec<Syllable> {
     let mut out = Vec::new();
-    let mut rest = body;
-    while let Some(open) = rest.find('(') {
-        let text = &rest[..open];
-        let Some(close) = rest[open..].find(')') else { break };
-        let inner = &rest[open + 1..open + close];
+    let mut cursor = 0usize;
+    while let Some(close_rel) = body[cursor..].find(')') {
+        let close = cursor + close_rel;
+        let Some(open_rel) = body[cursor..close].rfind('(') else {
+            cursor = close + 1;
+            continue;
+        };
+        let open = cursor + open_rel;
+        let inner = &body[open + 1..close];
         match parse_pair(inner) {
-            Some((start, duration)) => out.push(Syllable {
-                start_ms: start,
-                dur_ms: duration.min(u32::MAX as i64) as u32,
-                text: text.to_string(),
-            }),
+            Some((start, duration)) => {
+                out.push(Syllable {
+                    start_ms: start,
+                    dur_ms: duration.min(u32::MAX as i64) as u32,
+                    text: body[cursor..open].to_string(),
+                });
+                cursor = close + 1;
+            }
+            // Not a timing group: the bracket is lyric text, so step past it
+            // and let the text accumulate into the next syllable.
             None => {
-                // Not a timing group: keep the text with the previous syllable
-                // so nothing is silently dropped.
-                if let Some(last) = out.last_mut() {
-                    last.text.push_str(&rest[..open + close + 1]);
-                }
-                rest = &rest[open + close + 1..];
-                continue;
+                cursor = open + 1;
             }
         }
-        rest = &rest[open + close + 1..];
     }
     out
 }
@@ -269,6 +276,18 @@ mod tests {
         assert_eq!(line.syllables[1].text, "b");
     }
 
+    #[test]
+    fn a_parenthesis_sung_as_its_own_syllable_is_text() {
+        // QQ writes a sung "(" as `(6300,525)(`, which naively reads as a group.
+        let line = "[0,1000]a(0,100)((200,100)b(300,700)";
+        let lyrics = parse_with(line, ParseOptions::default()).expect("parses");
+        let syllables = &lyrics.lines[0].syllables;
+        assert_eq!(syllables.len(), 3);
+        assert_eq!(syllables[0].text, "a");
+        assert_eq!(syllables[1].text, "(");
+        assert_eq!(syllables[1].start_ms, 200);
+        assert_eq!(syllables[2].text, "b");
+    }
     #[test]
     fn empty_documents_are_an_error() {
         assert!(parse_with("", ParseOptions::default()).is_err());
