@@ -301,6 +301,9 @@ width, height, style (bars or mirrored), band count, sensitivity, the two
 colours and a background toggle. `LYR_SPECTRUM_DEBUG=1` logs the peak band
 twice a second to stderr.
 
+`lyr-demo --frame <png> --frame-at <seconds>` writes the live frame once the
+lyrics have arrived, which is how each player is checked on its own.
+
 The frame is uploaded as one `GS_DYNAMIC` BGRA texture. libobs blends straight
 alpha, so the premultiplied canvas is un-premultiplied on the way in.
 
