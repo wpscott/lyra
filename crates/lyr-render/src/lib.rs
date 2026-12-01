@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::path::Path;
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
-use lyr_scene::{Color, Cmd, Layer, Rect, Scene, TextMetrics};
+use lyr_scene::{Color, Cmd, Layer, Rect, Scene, TextMetrics, Wipe};
 
 /// A loaded font plus the face index inside a collection.
 pub struct FontSource {
@@ -218,14 +218,48 @@ impl Canvas {
     }
 
     pub fn blit(&mut self, mask: &GlyphMask, pen_x: f32, baseline_y: f32, color: Color) {
+        self.blit_wipe(mask, pen_x, baseline_y, color, None);
+    }
+
+    /// Draw a mask, blending from `color` to the wipe colour across the
+    /// boundary. `None` draws a flat glyph.
+    pub fn blit_wipe(
+        &mut self,
+        mask: &GlyphMask,
+        pen_x: f32,
+        baseline_y: f32,
+        color: Color,
+        wipe: Option<&Wipe>,
+    ) {
         let origin_x = pen_x.round() as i32 + mask.left;
         let origin_y = baseline_y.round() as i32 + mask.top;
         for gy in 0..mask.height {
             for gx in 0..mask.width {
                 let coverage = mask.sample(gx, gy) as f32 / 255.0;
-                if coverage > 0.0 {
-                    self.blend(origin_x + gx as i32, origin_y + gy as i32, color, coverage);
+                if coverage <= 0.0 {
+                    continue;
                 }
+                // Glyphs wholly on one side of the band take the flat path.
+                let left = origin_x as f32;
+                let right = (origin_x + mask.width as i32) as f32;
+                let pixel = match wipe {
+                    None => color,
+                    Some(wipe) if left > wipe.x + wipe.feather * 0.5 => wipe.sung,
+                    Some(wipe) if right < wipe.x - wipe.feather * 0.5 => color,
+                    Some(wipe) => {
+                        let x = (origin_x + gx as i32) as f32 + 0.5;
+                        let edge = wipe.feather.max(0.0);
+                        let t = if edge <= 0.0 {
+                            if x >= wipe.x { 1.0 } else { 0.0 }
+                        } else {
+                            ((x - (wipe.x - edge * 0.5)) / edge).clamp(0.0, 1.0)
+                        };
+                        // Smoothstep keeps the leading and trailing edges soft.
+                        let t = t * t * (3.0 - 2.0 * t);
+                        Color::lerp(color, wipe.sung, t)
+                    }
+                };
+                self.blend(origin_x + gx as i32, origin_y + gy as i32, pixel, coverage);
             }
         }
     }
@@ -433,7 +467,7 @@ impl Renderer {
                     }
                     touched = true;
                 }
-                Cmd::Glyph { rect, ch, color, layer, size_px } => {
+                Cmd::Glyph { rect, ch, color, layer, size_px, wipe } => {
                     if *layer == Layer::Shadow && color.a <= 0.0 {
                         continue;
                     }
@@ -441,7 +475,7 @@ impl Renderer {
                     let key = mask_key(*ch, *size_px);
                     let mask = masks.entry(key).or_insert_with(|| rasterise(font, *ch, *size_px));
                     if let Some(mask) = mask.as_ref() {
-                        canvas.blit(mask, rect.x, baseline, *color);
+                        canvas.blit_wipe(mask, rect.x, baseline, *color, wipe.as_ref());
                     }
                 }
             }
@@ -627,5 +661,58 @@ mod tests {
             "the drift never exposes an unpainted edge"
         );
         assert!(later.chunks_exact(4).all(|p| p[3] == 255));
+    }
+
+    fn wipe_scene(x: f32, feather: f32, base: Color, sung: Color) -> Scene {
+        Scene {
+            width: 200,
+            height: 80,
+            time_ms: 0,
+            line_index: None,
+            cmds: vec![Cmd::Glyph {
+                rect: Rect::new(30.0, 10.0, 80.0, 60.0),
+                ch: 'M',
+                color: base,
+                layer: Layer::Text,
+                size_px: 60.0,
+                wipe: Some(Wipe { x, feather, sung }),
+            }],
+        }
+    }
+
+    fn red_of(frame: &[u8]) -> Vec<u8> {
+        frame.chunks_exact(4).filter(|p| p[3] > 0).map(|p| p[2]).collect()
+    }
+
+    #[test]
+    fn a_wipe_colours_the_far_side_of_the_boundary() {
+        let Some(mut renderer) = renderer() else { return };
+        let base = Color::rgb(0.0, 0.0, 0.0);
+        let sung = Color::rgb(1.0, 0.0, 0.0);
+        // Pixels to the right of the boundary are sung, so a boundary at the
+        // glyph's left edge lights the whole glyph and one at its right edge
+        // leaves it in the base colour.
+        let past = red_of(renderer.render(&wipe_scene(20.0, 0.0, base, sung)));
+        let ahead = red_of(renderer.render(&wipe_scene(120.0, 0.0, base, sung)));
+        let sum = |values: &[u8]| values.iter().map(|v| *v as u32).sum::<u32>();
+        assert!(!past.is_empty(), "the glyph is drawn");
+        assert!(sum(&past) > sum(&ahead) * 2, "a boundary behind the glyph lights it");
+    }
+
+    #[test]
+    fn a_feathered_wipe_produces_intermediate_colours() {
+        let Some(mut renderer) = renderer() else { return };
+        let base = Color::rgb(0.0, 0.0, 0.0);
+        let sung = Color::rgb(1.0, 0.0, 0.0);
+        let mut distinct = |x: f32, feather: f32| {
+            let values = red_of(renderer.render(&wipe_scene(x, feather, base, sung)));
+            let mut set: Vec<u8> = values;
+            set.sort_unstable();
+            set.dedup();
+            set.len()
+        };
+        let hard = distinct(70.0, 0.0);
+        let soft = distinct(70.0, 40.0);
+        assert!(soft > hard + 4, "feather {soft} against hard {hard}");
     }
 }

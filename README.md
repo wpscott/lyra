@@ -99,7 +99,8 @@ session at all, which is why the fixture exists.
 - SMTC discovery: metadata, duration, playback state, rate, timeline.
 - A clock that survives sparse, sometimes stale reports, with seek detection and
   a decaying correction that never jumps.
-- Karaoke layout for syllable-synced and line-synced files.
+- Karaoke layout for syllable-synced and line-synced files, drawn as one
+  boundary with a soft leading edge rather than per-character steps.
 - Duet lines align to the singer's side; backing vocals stay centred and dim.
 - Bilingual documents collapse into a line plus its translation: a same-timestamp
   pair in LRC or Lyricify Lines, and a text-only line after a timed one in
@@ -172,9 +173,10 @@ come from the OS.
 
 [docs/lyric-effects.md](docs/lyric-effects.md) surveys six lyric tools: YY 开播,
 Folia, LMP34, dsh-netease-lyrics, and the MoeKoe plugin set. Each idea lands in a
-table against this scene and renderer. Feathered wipes and gradient fills need
-one new per-pixel field on a glyph, glow reuses the shadow geometry, glass cards
-need rounded rects, and particles or a spectrum are subsystems of their own.
+table against this scene and renderer. The feathered wipe and the gradient fill
+share one per-pixel field on a glyph and are built; glow reuses the shadow
+geometry, glass cards need rounded rects, and particles or a spectrum are
+subsystems of their own.
 
 Vertical (縦書き) layout is planned for Chinese and Japanese text. It accepts
 Han, kana, CJK punctuation and digits; a document containing Latin or Hangul

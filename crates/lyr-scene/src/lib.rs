@@ -101,6 +101,19 @@ impl Default for Shadow {
     }
 }
 
+/// The karaoke boundary inside a glyph.
+///
+/// `x` is canvas space, so one value serves every glyph on the line. The
+/// renderer blends from the glyph colour to `sung` across `feather` pixels,
+/// which is what turns a stepped highlight into a sweep.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wipe {
+    pub x: f32,
+    pub feather: f32,
+    pub sung: Color,
+}
+
+
 /// Everything the scene builder needs to know about appearance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
@@ -124,6 +137,8 @@ pub struct Theme {
     pub artwork: bool,
     /// Blur radius for the artwork backdrop, in canvas pixels.
     pub artwork_blur: f32,
+    /// Width of the wipe blend band, as a fraction of the font size.
+    pub wipe_feather: f32,
     /// Darkening applied to the artwork, `0.0..=1.0`.
     pub artwork_scrim: f32,
 }
@@ -147,6 +162,7 @@ impl Default for Theme {
             artwork: true,
             artwork_blur: 32.0,
             artwork_scrim: 0.6,
+            wipe_feather: 0.35,
         }
     }
 }
@@ -221,7 +237,7 @@ pub enum Cmd {
     /// how to compose it, which keeps the scene free of image data.
     Backdrop { opacity: f32, blur: f32, scrim: f32 },
     Rect { rect: Rect, color: Color },
-    Glyph { rect: Rect, ch: char, color: Color, layer: Layer, size_px: f32 },
+    Glyph { rect: Rect, ch: char, color: Color, layer: Layer, size_px: f32, wipe: Option<Wipe> },
 }
 
 /// A frame worth of commands.
@@ -269,7 +285,7 @@ impl Scene {
                     "rect {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2}\n",
                     rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a
                 )),
-                Cmd::Glyph { rect, ch, color, layer, size_px } => out.push_str(&format!(
+                Cmd::Glyph { rect, ch, color, layer, size_px, .. } => out.push_str(&format!(
                     "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2} {:.1}\n",
                     layer, ch, rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a, size_px
                 )),
@@ -410,17 +426,33 @@ impl<'a> Builder<'a> {
         }
         let size = self.theme.font_px;
         let h = self.metrics.line_height_px(size);
-        let colors = if karaoke {
-            self.glyph_colors(line, time_ms)
-        } else {
-            vec![self.theme.idle; line.text.chars().count()]
-        };
-
         let advances: Vec<f32> = line.text.chars().map(|c| self.metrics.advance_px(c, size)).collect();
         let total: f32 = advances.iter().sum();
         let align = self.align_for(line.role);
         let x0 = self.start_x(total, max_width, align);
-        self.emit_text(scene, &line.text, &advances, x0, top, size, h, &colors, Layer::Text, 1.0);
+
+        // Karaoke lines carry one boundary for the whole line: the base colour
+        // is the unsung colour, and the wipe blends into the sung colour across
+        // a band instead of stopping at a character edge.
+        let count = line.text.chars().count();
+        let (colors, wipe) = if karaoke {
+            let states = self.glyph_states(line, time_ms);
+            let local: f32 = advances
+                .iter()
+                .zip(states.iter())
+                .map(|(advance, state)| advance * state)
+                .sum();
+            let wipe = Wipe {
+                x: x0 + local,
+                feather: (size * self.theme.wipe_feather).max(0.0),
+                sung: self.theme.sung,
+            };
+            (vec![self.theme.unsung; count], Some(wipe))
+        } else {
+            (vec![self.theme.idle; count], None)
+        };
+
+        self.emit_text(scene, &line.text, &advances, x0, top, size, h, &colors, Layer::Text, 1.0, wipe);
         if !line.ruby.is_empty() {
             self.push_ruby(scene, line, &advances, x0, ruby_top);
         }
@@ -461,7 +493,7 @@ impl<'a> Builder<'a> {
                 x = x0 + run_start;
             }
             let colours = vec![colour; reading.len()];
-            self.emit_text(scene, &ruby.reading, &radv, x, top, size, h, &colours, Layer::Translation, 1.0);
+            self.emit_text(scene, &ruby.reading, &radv, x, top, size, h, &colours, Layer::Translation, 1.0, None);
         }
     }
 
@@ -481,7 +513,7 @@ impl<'a> Builder<'a> {
         let total: f32 = advances.iter().sum();
         let x0 = self.start_x(total, max_width, align);
         let colors = vec![color; text.chars().count()];
-        self.emit_text(scene, text, &advances, x0, top, size, h, &colors, layer, 0.5);
+        self.emit_text(scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None);
     }
 
     /// Emit the shadow copies and then the glyph run.
@@ -502,6 +534,7 @@ impl<'a> Builder<'a> {
         colors: &[Color],
         layer: Layer,
         shadow_strength: f32,
+        wipe: Option<Wipe>,
     ) {
         if let Some(shadow) = self.theme.shadow {
             let color = Color::rgba(shadow.color.r, shadow.color.g, shadow.color.b, shadow.color.a * shadow_strength);
@@ -515,6 +548,7 @@ impl<'a> Builder<'a> {
                         color,
                         layer: Layer::Shadow,
                         size_px: size,
+                        wipe: None,
                     });
                     x += adv;
                 }
@@ -529,6 +563,7 @@ impl<'a> Builder<'a> {
                 color: *color,
                 layer,
                 size_px: size,
+                wipe,
             });
             x += adv;
         }
@@ -560,6 +595,15 @@ impl<'a> Builder<'a> {
     /// wipe proportional to the elapsed fraction, which is what the browser
     /// overlay did with a CSS background clip.
     pub fn glyph_colors(&self, line: &Line, time_ms: i64) -> Vec<Color> {
+        self.glyph_states(line, time_ms)
+            .into_iter()
+            .map(|state| Color::lerp(self.theme.unsung, self.theme.sung, state))
+            .collect()
+    }
+
+    /// Progress of each character, `0.0` before its syllable starts and `1.0`
+    /// once it ends.
+    pub fn glyph_states(&self, line: &Line, time_ms: i64) -> Vec<f32> {
         let count = line.text.chars().count();
         let mut out = Vec::with_capacity(count);
 
@@ -572,14 +616,12 @@ impl<'a> Builder<'a> {
                 } else {
                     syl.progress_at(time_ms)
                 };
-                let color = Color::lerp(self.theme.unsung, self.theme.sung, state);
                 for _ in syl.text.chars() {
-                    out.push(color);
+                    out.push(state);
                 }
             }
-            // Guard against a syllable list that does not cover the text.
             while out.len() < count {
-                out.push(self.theme.unsung);
+                out.push(0.0);
             }
             out.truncate(count);
             return out;
@@ -590,8 +632,7 @@ impl<'a> Builder<'a> {
         for i in 0..count {
             let span_start = i as f32 / count_f;
             let span_end = (i as f32 + 1.0) / count_f;
-            let state = ((progress - span_start) / (span_end - span_start)).clamp(0.0, 1.0);
-            out.push(Color::lerp(self.theme.unsung, self.theme.sung, state));
+            out.push(((progress - span_start) / (span_end - span_start)).clamp(0.0, 1.0));
         }
         out
     }
@@ -682,26 +723,31 @@ mod tests {
     fn karaoke_wipes_left_to_right() {
         let lyrics = lyrics_with_two_lines();
         let theme = Theme::default();
-        let scene = build_at(&lyrics, &theme, 2000); // halfway through line 0
-        let glyphs: Vec<_> = scene
-            .glyphs_in(Layer::Text)
-            .into_iter()
-            .filter_map(|c| match c {
-                Cmd::Glyph { ch, color, .. } => Some((*ch, *color)),
-                _ => None,
-            })
-            .collect();
-        // The active line is emitted first; the idle next line follows it in the
-        // same layer, so only the leading glyphs belong to the karaoke line.
-        let active_count = "hello world".chars().count();
-        let active = &glyphs[..active_count];
-        assert_eq!(active[0].1, theme.sung);
-        let last = active.iter().rev().find(|t| t.0 != ' ').unwrap();
-        assert_eq!(last.1, theme.unsung);
+        let glyphs_at = |time_ms: i64| {
+            let scene = build_at(&lyrics, &theme, time_ms);
+            scene
+                .glyphs_in(Layer::Text)
+                .into_iter()
+                .filter_map(|c| match c {
+                    Cmd::Glyph { wipe, .. } => *wipe,
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Line 0 runs from 1000 to 3000, so both samples share one x0.
+        let early = glyphs_at(1500);
+        let late = glyphs_at(2500);
+        let (Some(early), Some(late)) = (early.first(), late.first()) else {
+            panic!("the active line carries a wipe");
+        };
+        assert!(late.x > early.x, "{} should pass {}", late.x, early.x);
+        assert_eq!(early.sung, theme.sung);
+        assert!(early.feather > 0.0);
     }
 
     #[test]
-    fn syllables_step_the_highlight() {
+    fn syllables_move_the_wipe_by_their_share() {
         let mut lyrics = Lyrics {
             lines: vec![Line::from_syllables(
                 vec![
@@ -715,20 +761,25 @@ mod tests {
         };
         lyrics.normalize();
         let theme = Theme::default();
-        let scene = build_at(&lyrics, &theme, 750); // halfway through the second syllable
-        let colors: Vec<Color> = scene
-            .glyphs_in(Layer::Text)
-            .into_iter()
-            .filter_map(|c| match c {
-                Cmd::Glyph { color, .. } => Some(*color),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(colors[0], theme.sung);
-        assert_eq!(colors[1], theme.sung);
-        assert!(colors[2] != theme.sung && colors[2] != theme.unsung);
-        assert_eq!(colors[4], theme.unsung);
-        assert_eq!(colors[5], theme.unsung);
+        let x_at = |time_ms: i64| {
+            let scene = build_at(&lyrics, &theme, time_ms);
+            scene
+                .glyphs_in(Layer::Text)
+                .into_iter()
+                .find_map(|c| match c {
+                    Cmd::Glyph { wipe: Some(wipe), .. } => Some(wipe.x),
+                    _ => None,
+                })
+                .expect("a karaoke line has a wipe")
+        };
+        let start = x_at(0);
+        let middle = x_at(750);
+        let end = x_at(2000);
+        assert!(start < middle && middle < end, "{start} {middle} {end}");
+        // Halfway through the second syllable: three of six characters are done.
+        let width = end - start;
+        let fraction = (middle - start) / width;
+        assert!((fraction - 0.5).abs() < 0.08, "{fraction}");
     }
 
     #[test]
