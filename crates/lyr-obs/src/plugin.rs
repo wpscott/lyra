@@ -79,8 +79,15 @@ static INFO: SyncInfo = SyncInfo(ObsSourceInfo {
     video_render: Some(source_render),
 });
 
-/// One source instance.
+/// One source instance. libobs hands the same pointer to every callback, so
+/// the state lives behind a mutex: `update` arrives on the UI thread while
+/// `video_tick` and `video_render` arrive on the graphics thread.
 struct Source {
+    inner: std::sync::Mutex<Inner>,
+}
+
+/// Everything a source owns.
+struct Inner {
     width: u32,
     height: u32,
     theme: Theme,
@@ -95,9 +102,8 @@ struct Source {
     session: Session,
 }
 
-// libobs calls the callbacks from its video thread; the raw texture handle is
-// only touched there.
-unsafe impl Send for Source {}
+// The graphics thread touches the texture handle only under the lock.
+unsafe impl Send for Inner {}
 
 /// What the source should say while it has nothing to show.
 #[derive(Clone, Copy, PartialEq)]
@@ -268,7 +274,7 @@ impl Session {
     }
 }
 
-impl Source {
+impl Inner {
     fn new(width: u32, height: u32) -> Self {
         let renderer = FontSource::system().and_then(|source| Renderer::new(width, height, &source).ok());
         let theme = Theme {
@@ -435,6 +441,18 @@ impl Source {
 // libobs callbacks
 // ---------------------------------------------------------------------------
 
+/// Lock the source state.
+///
+/// libobs calls `update` from the UI thread and `video_tick`/`video_render` from
+/// the graphics thread, so every callback goes through this lock.
+unsafe fn lock_source(data: *mut c_void) -> Option<std::sync::MutexGuard<'static, Inner>> {
+    if data.is_null() {
+        return None;
+    }
+    let source = &*(data as *const Source);
+    Some(source.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
 unsafe extern "C" fn source_name(_type_data: *mut c_void) -> *const c_char {
     NAME.as_ptr() as *const c_char
 }
@@ -443,10 +461,10 @@ unsafe extern "C" fn source_create(settings: *mut c_void, _source: *mut c_void) 
     let result = catch_unwind(AssertUnwindSafe(|| {
         let width = read_int(settings, KEY_WIDTH, 1280) as u32;
         let height = read_int(settings, KEY_HEIGHT, 300) as u32;
-        let mut source = Source::new(width.clamp(64, 7680), height.clamp(64, 4320));
-        source.apply_settings(settings);
-        source.apply_art(&read_string(settings, KEY_ART));
-        Box::into_raw(Box::new(source)) as *mut c_void
+        let mut inner = Inner::new(width.clamp(64, 7680), height.clamp(64, 4320));
+        inner.apply_settings(settings);
+        inner.apply_art(&read_string(settings, KEY_ART));
+        Box::into_raw(Box::new(Source { inner: std::sync::Mutex::new(inner) })) as *mut c_void
     }));
     result.unwrap_or(std::ptr::null_mut())
 }
@@ -456,30 +474,31 @@ unsafe extern "C" fn source_destroy(data: *mut c_void) {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let mut source = Box::from_raw(data as *mut Source);
-        if let Some((mut watcher, _)) = source.session.watcher.take() {
+        let source = Box::from_raw(data as *mut Source);
+        let mut inner = source.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((mut watcher, _)) = inner.session.watcher.take() {
             watcher.stop();
         }
-        if !source.texture.is_null() {
+        if !inner.texture.is_null() {
             obs_enter_graphics();
-            gs_texture_destroy(source.texture);
+            gs_texture_destroy(inner.texture);
             obs_leave_graphics();
         }
     }));
 }
 
 unsafe extern "C" fn source_width(data: *mut c_void) -> u32 {
-    if data.is_null() {
-        return 0;
+    match lock_source(data) {
+        Some(inner) => inner.width,
+        None => 0,
     }
-    (*(data as *const Source)).width
 }
 
 unsafe extern "C" fn source_height(data: *mut c_void) -> u32 {
-    if data.is_null() {
-        return 0;
+    match lock_source(data) {
+        Some(inner) => inner.height,
+        None => 0,
     }
-    (*(data as *const Source)).height
 }
 
 unsafe extern "C" fn source_defaults(settings: *mut c_void) {
@@ -555,7 +574,10 @@ unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
         if data.is_null() {
             return;
         }
-        let source = &mut *(data as *mut Source);
+        let Some(mut guard) = lock_source(data) else {
+            return;
+        };
+        let source = &mut *guard;
         let width = read_int(settings, KEY_WIDTH, source.width as i64) as u32;
         let height = read_int(settings, KEY_HEIGHT, source.height as i64) as u32;
         source.width = width.clamp(64, 7680);
@@ -574,7 +596,10 @@ unsafe extern "C" fn source_tick(data: *mut c_void, _seconds: f32) {
         if data.is_null() {
             return;
         }
-        let source = &mut *(data as *mut Source);
+        let Some(mut guard) = lock_source(data) else {
+            return;
+        };
+        let source = &mut *guard;
         let out = source.session.tick();
         if out.new_track {
             // Drop the art for the previous track, then fall back to the configured file.
@@ -597,7 +622,9 @@ unsafe extern "C" fn source_render(data: *mut c_void, effect: *mut c_void) {
         if data.is_null() {
             return;
         }
-        (*(data as *mut Source)).draw(effect);
+        if let Some(mut guard) = lock_source(data) {
+            guard.draw(effect);
+        }
     }));
 }
 
