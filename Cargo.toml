@@ -10,6 +10,7 @@ members = [
     "crates/lyr-resolve",
     "crates/lyr-abi",
     "crates/lyr-obs",
+    "crates/lyr-spectrum",
     "apps/lyr-demo",
     "apps/lyr-host",
     "apps/lyr-cli",
