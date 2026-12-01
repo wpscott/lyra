@@ -39,6 +39,7 @@ struct Args {
     notice: Option<String>,
     bench: Option<u32>,
     monitor: u32,
+    accent: bool,
     no_translations: bool,
 }
 
@@ -151,7 +152,7 @@ fn main() -> ExitCode {
     }
 
     if args.window {
-        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref(), args.art.as_deref(), args.monitor) {
+        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref(), args.art.as_deref(), args.monitor, args.accent) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
@@ -168,6 +169,12 @@ fn main() -> ExitCode {
                 }
             }
             Err(err) => eprintln!("error: cannot read artwork {path}: {err}"),
+        }
+    }
+
+    if args.accent {
+        if let Some(colour) = renderer.accent() {
+            theme.sung = colour;
         }
     }
 
@@ -282,6 +289,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         bench: None,
         monitor: 0,
         no_translations: false,
+        accent: false,
     };
     let collected: Vec<String> = args.collect();
     let mut i = 0;
@@ -360,6 +368,10 @@ fn parse_args() -> Result<Option<Args>, String> {
                 out.shadow = value()?;
                 i += 2;
             }
+            "--accent" => {
+                out.accent = true;
+                i += 1;
+            }
             "--no-translations" => {
                 out.no_translations = true;
                 i += 1;
@@ -436,6 +448,7 @@ fn run_window(
     library_dir: Option<&str>,
     art: Option<&str>,
     monitor: u32,
+    accent: bool,
 ) -> Result<(), String> {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::{Duration, Instant};
@@ -456,6 +469,13 @@ fn run_window(
             Err(err) => eprintln!("error: cannot read artwork {path}: {err}"),
         }
     }
+    let mut theme = theme;
+    if accent {
+        if let Some(colour) = renderer.accent() {
+            theme.sung = colour;
+        }
+    }
+
     let overlay = Overlay::on_monitor(width, height, 0.55, monitor)?;
     let clock = MediaClock::new();
     let mut lookup = if follow { Lookup::Idle } else { Lookup::Found };
