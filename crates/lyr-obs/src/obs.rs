@@ -21,6 +21,9 @@ pub const OUTPUT_FLAGS: u32 = 1 << 0;
 /// `enum gs_color_format`
 pub const GS_BGRA: u32 = 5;
 
+/// `LOG_WARNING` from libobs log levels.
+pub const LOG_WARNING: i32 = 200;
+
 /// `GS_DYNAMIC`: the texture is written from the CPU every frame.
 pub const GS_DYNAMIC: u32 = 1 << 1;
 
@@ -65,6 +68,8 @@ pub const SOURCE_INFO_SIZE: usize = std::mem::size_of::<ObsSourceInfo>();
 
 extern "C" {
     pub fn obs_register_source_s(info: *const ObsSourceInfo, size: usize);
+    pub fn obs_get_version_string() -> *const c_char;
+    pub fn blog(level: i32, format: *const c_char, ...);
     pub fn obs_enter_graphics();
     pub fn obs_leave_graphics();
 

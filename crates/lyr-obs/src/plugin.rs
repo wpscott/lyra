@@ -588,9 +588,30 @@ pub extern "C" fn obs_module_set_pointer(module: *mut c_void) {
     MODULE_POINTER.store(module, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// The struct layout and the `obs_module_ver` value target one OBS major
+/// version. When the host reports another, the plugin writes the mismatch to
+/// the OBS log.
+unsafe fn report_host_version() {
+    let version = obs_get_version_string();
+    if version.is_null() {
+        return;
+    }
+    let version = std::ffi::CStr::from_ptr(version).to_string_lossy().into_owned();
+    if version.starts_with("30.") {
+        return;
+    }
+    let message = format!("lyric_obs targets OBS 30, host reports {version}");
+    if let Ok(text) = std::ffi::CString::new(message) {
+        blog(LOG_WARNING, b"%s\0".as_ptr() as *const c_char, text.as_ptr());
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn obs_module_load() -> bool {
-    unsafe { obs_register_source_s(&INFO.0, SOURCE_INFO_SIZE) };
+    unsafe {
+        obs_register_source_s(&INFO.0, SOURCE_INFO_SIZE);
+        report_host_version();
+    }
     true
 }
 
