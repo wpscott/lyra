@@ -176,6 +176,11 @@ table against this scene and renderer. Feathered wipes and gradient fills need
 one new per-pixel field on a glyph, glow reuses the shadow geometry, glass cards
 need rounded rects, and particles or a spectrum are subsystems of their own.
 
+Vertical (縦書き) layout is planned for Chinese and Japanese text. It accepts
+Han, kana, CJK punctuation and digits; a document containing Latin or Hangul
+renders horizontally, because Latin in a column needs a rotation the renderer
+does not have.
+
 ## The C ABI
 
 `cargo build -p lyr-abi` produces `target/<profile>/lyric_overlay.dll` and its
