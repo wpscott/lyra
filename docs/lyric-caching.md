@@ -116,3 +116,35 @@ after:   qq music qrc 周杰伦 - 稻香   48 lines
 ```
 
 The refused KuGou document was skipped and QQ's word-level track took its place.
+
+## When the source fixes the lyric later
+
+A refusal that lasted forever would be its own bug: the text a source served
+today is not the text it will serve next month. So a refusal is stored against
+the **document**, not the source:
+
+```text
+block = (track, source, detail, digest of the refused text)
+```
+
+A lookup is refused only when the source, the detail *and* the digest all match.
+KuGou can keep answering `周杰伦 - 稻香`, but the moment those bytes change the
+digest changes with them and the track is eligible again — no user action, no
+expiry timer, no wall clock.
+
+Two escapes remain for the case where the document is unchanged and still wrong:
+
+```text
+lyr-cache --forget "稻香"    refuse the document being served
+lyr-cache --allow  "稻香"    clear every refusal for that track
+```
+
+`--allow` is what to reach for when a source has visibly fixed something and the
+cache disagrees, or when a refusal was a mistake in the first place.
+
+| Situation | What happens |
+| --- | --- |
+| source serves the same wrong bytes | still refused |
+| source serves revised bytes | allowed, automatically |
+| user wants to re-try everything | `--allow` |
+| the new match is also wrong | `--forget` again, which refuses that one too |

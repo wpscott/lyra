@@ -352,7 +352,7 @@ impl Resolver {
 
         // A document the user marked wrong is dropped here, which lets the
         // next-best source answer instead of repeating the same mistake.
-        found.retain(|resolved| !self.is_rejected(key, resolved.source, &resolved.detail));
+        found.retain(|resolved| !self.is_rejected(key, resolved.source, &resolved.detail, &resolved.raw));
         found.sort_by_key(|resolved| std::cmp::Reverse(resolved.source.quality()));
         if let Some(best) = found.into_iter().next() {
             // Only the winner is remembered: caching every source would leave
@@ -573,7 +573,7 @@ impl Resolver {
             .map(|cache| cache.blocked_for(key))
             .unwrap_or_default();
 
-        let rejected = self.cached(key).map(|found| (found.source, found.detail));
+        let rejected = self.cached(key).map(|found| (found.source, found.detail, found.raw));
 
         if let Ok(mut memory) = self.memory.lock() {
             memory.remove(key);
@@ -583,10 +583,10 @@ impl Resolver {
         }
 
         let mut result = blocked;
-        if let Some((source, detail)) = rejected {
+        if let Some((source, detail, raw)) = rejected {
             if self.cache_dir.is_some() {
                 if let Some(cache) = self.disk().as_mut() {
-                    cache.block(key, source.as_str(), &detail);
+                    cache.block(key, source.as_str(), &detail, &raw);
                 }
             }
             result.push((source.as_str().to_string(), detail));
@@ -595,12 +595,19 @@ impl Resolver {
         result
     }
 
-    /// Whether a document was already marked wrong for this track.
-    pub fn is_rejected(&self, key: &TrackKey, source: Source, detail: &str) -> bool {
+    /// Whether this exact document was already marked wrong for this track.
+    ///
+    /// A corrected revision has different bytes and is therefore not refused.
+    pub fn is_rejected(&self, key: &TrackKey, source: Source, detail: &str, document: &str) -> bool {
         self.disk()
             .as_ref()
-            .map(|cache| cache.is_blocked(key, source.as_str(), detail))
+            .map(|cache| cache.is_blocked(key, source.as_str(), detail, document))
             .unwrap_or(false)
+    }
+
+    /// Trust this track sources again, dropping every refusal.
+    pub fn allow(&self, needle: &str) -> Vec<(String, String)> {
+        self.disk().as_mut().map(|cache| cache.allow_matching(needle)).unwrap_or_default()
     }
 
     /// How many tracks the run cache is holding.
@@ -819,7 +826,7 @@ mod tests {
         assert!(!blocked.is_empty(), "the served document is remembered as wrong");
         assert_eq!(resolver.memory_len(), 0);
         assert_eq!(resolver.disk_len(), 0);
-        assert!(resolver.is_rejected(&key(), Source::QqQrc, "wrong - song"));
+        assert!(resolver.is_rejected(&key(), Source::QqQrc, "wrong - song", SYNCED));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -843,7 +850,7 @@ mod tests {
         }
 
         let fresh = Resolver::new().with_cache_dir(&dir);
-        assert!(fresh.is_rejected(&key(), Source::Netease, "wrong artist - right title"));
+        assert!(fresh.is_rejected(&key(), Source::Netease, "wrong artist - right title", SYNCED));
         assert_eq!(fresh.disk_len(), 0, "the lyric itself is gone");
 
         let _ = std::fs::remove_dir_all(&dir);
