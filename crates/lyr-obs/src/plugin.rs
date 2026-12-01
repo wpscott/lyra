@@ -51,6 +51,8 @@ const DEFAULT_UNSUNG: i64 = 0xF5_ED_EB;
 const KEY_IDLE: &[u8] = b"idle\0";
 const DESC_IDLE: &[u8] = b"Colour of the lines that are not active\0";
 /// Idle text is drawn at 55% alpha, so the property carries the hue only.
+const DEFAULT_BACKGROUND: i64 = 0x0000_0000;
+
 const DEFAULT_IDLE: i64 = 0xD1_BF_B8;
 const KEY_LIBRARY: &[u8] = b"library\0";
 const KEY_FORGET: &[u8] = b"forget_current\0";
@@ -59,6 +61,10 @@ const KEY_ALLOW: &[u8] = b"allow_current\0";
 const DESC_ALLOW: &[u8] = b"Trust this track again (clear its refusals)\0";
 const DESC_LIBRARY: &[u8] = b"Local lyric folder (LRC files, used before the network)\0";
 const KEY_ACCENT: &[u8] = b"accent\0";
+const KEY_TRANSPARENT: &[u8] = b"transparent\0";
+const DESC_TRANSPARENT: &[u8] = b"Transparent background\0";
+const KEY_BACKGROUND: &[u8] = b"background\0";
+const DESC_BACKGROUND: &[u8] = b"Background colour (ignored when transparent)\0";
 const DESC_ACCENT: &[u8] = b"Take the sung colour from the artwork\0";
 
 /// A static holding raw pointers needs an explicit `Sync` promise.
@@ -105,6 +111,8 @@ struct Inner {
     family: String,
     library_dir: String,
     accent: bool,
+    transparent: bool,
+    background: lyr_scene::Color,
     bold: bool,
     italic: bool,
     session: Session,
@@ -351,6 +359,8 @@ impl Inner {
             family: String::new(),
             library_dir: String::new(),
             accent: false,
+            transparent: true,
+            background: lyr_scene::Color::rgb(0.05, 0.06, 0.08),
             bold: false,
             italic: false,
             session: Session::new(),
@@ -385,6 +395,11 @@ impl Inner {
         }
         self.apply_family(&spec.face, spec.bold, spec.italic);
         self.accent = read_bool(settings, KEY_ACCENT);
+        self.transparent = read_bool(settings, KEY_TRANSPARENT);
+        self.background = color_from_bgr(read_int_raw(settings, KEY_BACKGROUND, DEFAULT_BACKGROUND));
+        // A panel behind the text is a backdrop; without one the canvas keeps
+        // its zero alpha and OBS composites the source over whatever is below.
+        self.theme.backdrop = if self.transparent { None } else { Some(self.background) };
         let library = read_string(settings, KEY_LIBRARY);
         if library != self.library_dir {
             self.library_dir = library.clone();
@@ -657,6 +672,16 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
         OBS_TEXT_DEFAULT,
     );
     let _ = obs_properties_add_bool(props, KEY_ACCENT.as_ptr() as *const c_char, DESC_ACCENT.as_ptr() as *const c_char);
+    let _ = obs_properties_add_bool(
+        props,
+        KEY_TRANSPARENT.as_ptr() as *const c_char,
+        DESC_TRANSPARENT.as_ptr() as *const c_char,
+    );
+    let _ = obs_properties_add_color(
+        props,
+        KEY_BACKGROUND.as_ptr() as *const c_char,
+        DESC_BACKGROUND.as_ptr() as *const c_char,
+    );
     // Repair buttons: a wrong match has to be removable from the dialog the
     // user already has open, not from a command line while OBS keeps running.
     let _ = obs_properties_add_button2(

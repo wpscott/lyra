@@ -534,6 +534,32 @@ mod tests {
         Renderer::new(400, 200, &source).ok()
     }
 
+    /// The OBS source relies on this: no backdrop means a canvas whose empty
+    /// pixels keep zero alpha, so OBS composites the text over the scene.
+    #[test]
+    fn a_scene_without_a_backdrop_stays_transparent() {
+        let Some(mut renderer) = renderer() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        let metrics = renderer.metrics();
+        let lyrics = lyr_model::Lyrics::new();
+
+        let theme = lyr_scene::Theme { backdrop: None, ..lyr_scene::Theme::default() };
+        let scene = lyr_scene::Builder::new(&lyrics, &theme, &metrics, 200, 100).build(0, &mut lyr_model::Cursor::new());
+        let pixels = renderer.render(&scene).to_vec();
+        assert_eq!(pixels[3], 0, "the top-left corner is fully transparent");
+        assert!(
+            pixels.chunks_exact(4).all(|pixel| pixel[3] == 0),
+            "nothing is drawn, so nothing is opaque"
+        );
+
+        let theme = lyr_scene::Theme { backdrop: Some(lyr_scene::Color::rgb(0.1, 0.2, 0.3)), ..lyr_scene::Theme::default() };
+        let scene = lyr_scene::Builder::new(&lyrics, &theme, &metrics, 200, 100).build(0, &mut lyr_model::Cursor::new());
+        let pixels = renderer.render(&scene).to_vec();
+        assert_eq!(pixels[3], 255, "a backdrop fills the frame");
+    }
+
     #[test]
     fn canvas_blend_accumulates_alpha() {
         let mut canvas = Canvas::new(2, 2);

@@ -334,6 +334,10 @@ writing system — rather than a text field, so what the user sees in the previe
 is what the overlay draws. An empty face keeps the system font that covers CJK,
 and a size of zero derives one from the source height.
 
+The background is transparent by default: the canvas keeps zero alpha around the
+text, so the source composites over the scene instead of painting a panel. Turn
+*Transparent background* off and pick a colour to get a solid strip instead.
+
 The source properties carry the same repair buttons as the cache tool: *Forget
 the current lyric* refuses the document being shown and resolves the track again,
 and *Trust this track again* clears those refusals.
