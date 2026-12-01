@@ -35,6 +35,60 @@ const AC_SRC_OVER: u8 = 0x00;
 const AC_SRC_ALPHA: u8 = 0x01;
 const CLASS_NAME: PCWSTR = w!("lyric_overlay_window");
 
+/// A monitor's work area, in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+}
+
+/// The connected monitors, primary first.
+pub fn monitors() -> Vec<MonitorInfo> {
+    use windows::Win32::Foundation::{BOOL, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HMONITOR, MONITORINFO,
+    };
+
+    /// `MONITORINFOF_PRIMARY`; the crate exposes the struct but not this flag.
+    const MONITORINFOF_PRIMARY: u32 = 0x1;
+
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _dc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let list = &mut *(data.0 as *mut Vec<MonitorInfo>);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            list.push(MonitorInfo {
+                left: info.rcWork.left,
+                top: info.rcWork.top,
+                width: info.rcWork.right - info.rcWork.left,
+                height: info.rcWork.bottom - info.rcWork.top,
+                primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+            });
+        }
+        BOOL(1)
+    }
+
+    let mut list: Vec<MonitorInfo> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut list as *mut _ as isize));
+    }
+
+    // Put the primary monitor first, then keep a stable order so `--monitor 1`
+    // means the same screen on every run.
+    list.sort_by_key(|monitor| (!monitor.primary, monitor.top, monitor.left));
+    list
+}
+
 /// A borderless, click-through, always-on-top window that shows a BGRA surface.
 pub struct Overlay {
     hwnd: HWND,
@@ -53,6 +107,13 @@ impl Overlay {
     /// Create the window, centred horizontally, its top at `top_fraction` of the
     /// primary monitor height.
     pub fn new(width: u32, height: u32, top_fraction: f32) -> Result<Self, String> {
+        Self::on_monitor(width, height, top_fraction, 0)
+    }
+
+    /// Create the window on monitor `index`, centred horizontally, its top at
+    /// `top_fraction` of that monitor work area. Out of range falls back to the
+    /// primary monitor.
+    pub fn on_monitor(width: u32, height: u32, top_fraction: f32, index: u32) -> Result<Self, String> {
         unsafe {
             let instance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandle: {e}"))?;
             let class = WNDCLASSW {
@@ -64,10 +125,19 @@ impl Overlay {
             // A second registration for the same class fails harmlessly.
             RegisterClassW(&class);
 
-            let screen_w = GetSystemMetrics(SM_CXSCREEN);
-            let screen_h = GetSystemMetrics(SM_CYSCREEN);
-            let x = ((screen_w - width as i32) / 2).max(0);
-            let y = ((screen_h as f32 * top_fraction) as i32).min((screen_h - height as i32).max(0));
+            let monitor = monitors()
+                .get(index as usize)
+                .copied()
+                .unwrap_or_else(|| {
+                    // No monitor list: fall back to the whole primary screen.
+                    let screen_w = GetSystemMetrics(SM_CXSCREEN);
+                    let screen_h = GetSystemMetrics(SM_CYSCREEN);
+                    MonitorInfo { left: 0, top: 0, width: screen_w, height: screen_h, primary: true }
+                });
+            let screen_w = monitor.width;
+            let screen_h = monitor.height;
+            let x = monitor.left + ((screen_w - width as i32) / 2).max(0);
+            let y = monitor.top + ((screen_h as f32 * top_fraction) as i32).min((screen_h - height as i32).max(0));
 
             let ex_style = WINDOW_EX_STYLE(
                 WS_EX_LAYERED.0
@@ -212,4 +282,20 @@ unsafe extern "system" fn wndproc(
         return LRESULT(0);
     }
     DefWindowProcW(hwnd, message, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitors_lists_the_primary_first() {
+        let list = monitors();
+        if list.is_empty() {
+            // A headless session reports no monitors, so the check cannot run.
+            return;
+        }
+        assert!(list[0].primary, "the primary monitor sorts first");
+        assert!(list[0].width > 0 && list[0].height > 0);
+    }
 }

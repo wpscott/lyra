@@ -103,7 +103,8 @@ session at all, which is why the fixture exists.
 - Duet lines align to the singer's side; backing vocals stay centred and dim.
 - Rasterisation with real system fonts, per-character advances from the same font
   that draws, a halo so text survives a bright desktop.
-- A layered window with per-pixel alpha, click-through, always on top.
+- A layered window with per-pixel alpha, click-through, always on top, placed
+  on any monitor by index.
 - Lyric lookup: local files, cache, LRCLIB with duration-weighted matching.
 - Album art from the media session or a file, composed into a blurred,
   desaturated backdrop once per track and drifting slowly behind the text.
@@ -196,6 +197,8 @@ Contract details worth knowing:
   first, then the machine key.
 - `art_path` points at a PNG or JPEG for the backdrop. Without it the overlay
   waits for the media session thumbnail.
+- `monitor` picks the display for the overlay window; `0` is the primary, and
+  an index past the end falls back to it.
 - Errors are negative codes plus a thread-local message from `lyr_last_error`.
 - Events are JSON on the runtime thread: `READY`, `TRACK`, `LYRICS`, `LINE`,
   `CLOSED`, `ERROR`, `STOPPED`. A host that wants to draw its own UI can set no

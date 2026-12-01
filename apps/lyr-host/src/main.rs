@@ -35,6 +35,7 @@ struct LyrOptions {
     idle: u32,
     font_style: u32,
     art_path: *const c_char,
+    monitor: u32,
 }
 
 type EventFn = unsafe extern "C" fn(*mut c_void, i32, *const c_char);
@@ -139,6 +140,7 @@ fn main() -> ExitCode {
             idle: 0,
             font_style: 0,
             art_path: art_ptr,
+            monitor: 0,
         };
 
         let engine = create(&options);
