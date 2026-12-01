@@ -276,21 +276,6 @@ fn parse_search(body: &str) -> Result<Vec<Song>, String> {
     Ok(songs)
 }
 
-#[derive(Deserialize)]
-struct LyricResponse {
-    data: Option<Vec<SongItem>>,
-}
-
-#[derive(Deserialize)]
-struct LyricSong {
-    relationships: Option<Relationships>,
-}
-
-#[derive(Deserialize)]
-struct Relationships {
-    #[serde(rename = "syllable-lyrics")]
-    syllable: Option<SongList>,
-}
 
 fn parse_ttml(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
