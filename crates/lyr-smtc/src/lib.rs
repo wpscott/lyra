@@ -24,10 +24,10 @@ pub mod model;
 #[cfg(windows)]
 mod win;
 
-pub use model::{age_us_from, filetime_now, Event, MediaInfo, SmtcError};
+pub use model::{age_us_from, filetime_now, Event, MediaInfo, SessionInfo, SmtcError};
 
 #[cfg(windows)]
-pub use win::Watcher;
+pub use win::{sessions, Watcher};
 
 #[cfg(not(windows))]
 pub use unsupported::Watcher;

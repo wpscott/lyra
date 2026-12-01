@@ -24,6 +24,27 @@ fn main() {
         .and_then(|w| w[1].parse::<u64>().ok())
         .unwrap_or(6);
 
+    if std::env::args().any(|a| a == "--list") {
+        let sessions = lyr_smtc::sessions();
+        if sessions.is_empty() {
+            println!("no sessions");
+        }
+        for session in sessions {
+            println!(
+                "app={:?} play={} pos={}ms len={:?} title={:?} artist={:?} album={:?} genres={:?}",
+                session.app,
+                session.playing,
+                session.position_ms,
+                session.duration_ms,
+                session.title,
+                session.artist,
+                session.album,
+                session.genres
+            );
+        }
+        return;
+    }
+
     println!("starting SMTC watcher for {seconds}s");
 
     let (mut watcher, rx) = match lyr_smtc::Watcher::start() {
