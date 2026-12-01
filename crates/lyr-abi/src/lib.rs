@@ -89,6 +89,8 @@ pub struct LyrOptions {
     pub idle: u32,
     /// Style bits: 1 bold, 2 italic.
     pub font_style: u32,
+    /// Optional artwork file, UTF-8, `NULL` to use the session thumbnail.
+    pub art_path: *const c_char,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +111,7 @@ struct Options {
     idle: Option<u32>,
     font_bold: bool,
     font_italic: bool,
+    art_path: Option<String>,
 }
 
 impl Default for Options {
@@ -130,6 +133,7 @@ impl Default for Options {
             idle: None,
             font_bold: false,
             font_italic: false,
+            art_path: None,
         }
     }
 }
@@ -369,6 +373,7 @@ struct AppendedOffsets {
     unsung: usize,
     idle: usize,
     font_style: usize,
+    art_path: usize,
     /// Size of the fields every host must provide.
     required: usize,
 }
@@ -389,6 +394,7 @@ fn appended_offsets() -> AppendedOffsets {
         unsung: 0,
         idle: 0,
         font_style: 0,
+        art_path: std::ptr::null(),
     };
     let base = &probe as *const LyrOptions as usize;
     let offset = |field: usize| field - base;
@@ -400,6 +406,7 @@ fn appended_offsets() -> AppendedOffsets {
         unsung: offset(&probe.unsung as *const _ as usize),
         idle: offset(&probe.idle as *const _ as usize),
         font_style: offset(&probe.font_style as *const _ as usize),
+        art_path: offset(&probe.art_path as *const _ as usize),
         required: font_family,
     }
 }
@@ -445,6 +452,7 @@ unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
         idle: read_color(read_appended(options, offsets.idle, size, 0u32)),
         font_bold: read_appended(options, offsets.font_style, size, 0u32) & 1 != 0,
         font_italic: read_appended(options, offsets.font_style, size, 0u32) & 2 != 0,
+        art_path: read_string(read_appended(options, offsets.art_path, size, std::ptr::null())),
     };
 
     let engine = Box::new(LyrEngine { shared: Arc::new(Shared::new(opts)), thread: Mutex::new(None) });
@@ -610,7 +618,23 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                 _ => "no system font found".to_string(),
             }
         })?;
-        let renderer = Renderer::new(opts.width, opts.height, &source)?;
+        let mut renderer = Renderer::new(opts.width, opts.height, &source)?;
+        if let Some(path) = &opts.art_path {
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    if !renderer.set_artwork(Some(&bytes)) {
+                        shared.emit(
+                            LYR_EVENT_ERROR,
+                            serde_json::json!({ "message": format!("cannot decode artwork {path}") }),
+                        );
+                    }
+                }
+                Err(err) => shared.emit(
+                    LYR_EVENT_ERROR,
+                    serde_json::json!({ "message": format!("cannot read artwork {path}: {err}") }),
+                ),
+            }
+        }
         let overlay = lyr_render::window::Overlay::new(opts.width, opts.height, opts.top_fraction)?;
         Some((renderer, overlay))
     } else {
@@ -823,6 +847,7 @@ mod tests {
             unsung: 0,
             idle: 0,
             font_style: 0,
+            art_path: std::ptr::null(),
         }
     }
 
@@ -969,6 +994,15 @@ mod tests {
         assert_eq!(px, 42.0);
         let sung = unsafe { read_appended(base, offsets.sung, full, 0u32) };
         assert_eq!(read_color(sung), Some(0x00FF00));
+
+        // A pointer field reads back through the same guard.
+        let missing: *const c_char = unsafe { read_appended(base, offsets.art_path, size, std::ptr::null()) };
+        assert!(missing.is_null(), "the short struct has no art path");
+        let path = std::ffi::CString::new("cover.png").expect("path");
+        sample.art_path = path.as_ptr();
+        let base = &sample as *const LyrOptions;
+        let art: *const c_char = unsafe { read_appended(base, offsets.art_path, full, std::ptr::null()) };
+        assert_eq!(unsafe { read_string(art) }.as_deref(), Some("cover.png"));
     }
 
     #[test]
