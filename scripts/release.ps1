@@ -36,7 +36,9 @@ try {
     $obs = Join-Path $dist "lyric-obs-$Version"
     Remove-Item -Recurse -Force $overlay, $obs -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path "$overlay\include" | Out-Null
-    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyric-obs" | Out-Null
+    # OBS looks for <plugin-folder>\<plugin-folder>.dll, so the folder has to be
+    # named after the module.
+    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyric_obs" | Out-Null
     New-Item -ItemType Directory -Force -Path "$obs\obs-plugins\64bit" | Out-Null
 
     Copy-Item "target\release\lyric_overlay.dll" "$overlay\" -Force
@@ -45,7 +47,7 @@ try {
     Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" $overlay -Force
 
     # OBS 33 and later: one folder per plugin, the module beside its data.
-    Copy-Item "target\release\lyric_obs.dll" "$obs\plugins\lyric-obs\" -Force
+    Copy-Item "target\release\lyric_obs.dll" "$obs\plugins\lyric_obs\" -Force
     # OBS 32 and earlier, still honoured until 34.
     Copy-Item "target\release\lyric_obs.dll" "$obs\obs-plugins\64bit\" -Force
     Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" $obs -Force

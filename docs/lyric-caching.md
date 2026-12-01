@@ -148,3 +148,22 @@ cache disagrees, or when a refusal was a mistake in the first place.
 | source serves revised bytes | allowed, automatically |
 | user wants to re-try everything | `--allow` |
 | the new match is also wrong | `--forget` again, which refuses that one too |
+
+## Repairing a match from OBS
+
+The OBS source has the same two buttons in its properties dialog, under the
+styling options:
+
+- **Forget the current lyric** — drops it from the cache and refuses that exact
+  document, then resolves again immediately so the next-best source can answer.
+- **Trust this track again** — clears every refusal recorded for it.
+
+They act on the track that is playing, so the dialog has to be open while the
+wrong lyric is on screen. The plugin shares the on-disk cache with the CLI and
+`lyr-cache`, which means a lyric forgotten either way is forgotten in both — and
+a refusal recorded in OBS is visible to `lyr-cache --rejected`.
+
+One limit: the buttons repair the *cache*, not the memory of the running source.
+If a lyric is already on screen when the dialog opens, the forgotten track is
+re-resolved by the button itself, which is why the source blanks its line and
+shows the lookup notice until the new answer arrives.

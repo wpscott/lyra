@@ -55,6 +55,10 @@ const KEY_ITALIC: &[u8] = b"italic\0";
 const DESC_BOLD: &[u8] = b"Bold\0";
 const DESC_ITALIC: &[u8] = b"Italic\0";
 const KEY_LIBRARY: &[u8] = b"library\0";
+const KEY_FORGET: &[u8] = b"forget_current\0";
+const DESC_FORGET: &[u8] = b"Forget the current lyric (it was the wrong song)\0";
+const KEY_ALLOW: &[u8] = b"allow_current\0";
+const DESC_ALLOW: &[u8] = b"Trust this track again (clear its refusals)\0";
 const DESC_LIBRARY: &[u8] = b"Local lyric folder (LRC files, used before the network)\0";
 const KEY_ACCENT: &[u8] = b"accent\0";
 const DESC_ACCENT: &[u8] = b"Take the sung colour from the artwork\0";
@@ -111,6 +115,15 @@ struct Inner {
 // The graphics thread touches the texture handle only under the lock.
 unsafe impl Send for Inner {}
 
+/// What the resolver worker is asked to do.
+enum Request {
+    Resolve(lyr_resolve::TrackKey),
+    /// Forget this track and refuse the document that was served.
+    Forget(lyr_resolve::TrackKey),
+    /// Clear every refusal recorded for this track.
+    Allow(lyr_resolve::TrackKey),
+}
+
 /// What the source should say while it has nothing to show.
 #[derive(Clone, Copy, PartialEq)]
 enum Lookup {
@@ -142,7 +155,7 @@ struct TickOutput {
 
 struct Session {
     watcher: Option<(lyr_smtc::Watcher, Receiver<lyr_smtc::Event>)>,
-    request_tx: Option<Sender<lyr_resolve::TrackKey>>,
+    request_tx: Option<Sender<Request>>,
     result_rx: Option<Receiver<Option<lyr_resolve::Resolved>>>,
     clock: MediaClock,
     lyrics: Option<Arc<Lyrics>>,
@@ -181,16 +194,36 @@ impl Session {
     }
 
     fn spawn_resolver(&mut self) {
-        let (request_tx, request_rx) = mpsc::channel::<lyr_resolve::TrackKey>();
+        let (request_tx, request_rx) = mpsc::channel::<Request>();
         let (result_tx, result_rx) = mpsc::channel::<Option<lyr_resolve::Resolved>>();
         let library = self.library_dir.clone();
         let spawned = std::thread::Builder::new().name("lyr-obs-resolve".into()).spawn(move || {
             let mut resolver = lyr_resolve::Resolver::new().with_network();
+            // Share the on-disk cache with the CLI and the cache tool, so a
+            // lyric forgotten outside OBS is forgotten here too.
+            if let Some(dir) = lyr_resolve::cache::default_dir() {
+                resolver = resolver.with_cache_dir(dir);
+            }
             if !library.is_empty() {
                 resolver = resolver.with_local_dir(&library);
             }
-            while let Ok(key) = request_rx.recv() {
-                let found = resolver.resolve(&key).ok().flatten();
+            while let Ok(request) = request_rx.recv() {
+                let found = match request {
+                    Request::Resolve(key) => resolver.resolve(&key).ok().flatten(),
+                    Request::Forget(key) => {
+                        // Drop the wrong lyric and refuse it, then look again so
+                        // the next best source can answer immediately.
+                        let refused = resolver.forget(&key);
+                        eprintln!("lyr-obs: forgot {} - {} ({refused:?})", key.artist, key.title);
+                        resolver.resolve(&key).ok().flatten()
+                    }
+                    Request::Allow(key) => {
+                        let needle = format!("{} - {}", key.title, key.artist);
+                        let allowed = resolver.allow(&needle);
+                        eprintln!("lyr-obs: allowed {} again ({allowed:?})", needle);
+                        resolver.resolve(&key).ok().flatten()
+                    }
+                };
                 if result_tx.send(found).is_err() {
                     break;
                 }
@@ -236,7 +269,7 @@ impl Session {
                             };
                             if key.is_usable() && self.last_key.as_ref() != Some(&key) {
                                 self.last_key = Some(key.clone());
-                                let _ = request_tx.send(key);
+                                let _ = request_tx.send(Request::Resolve(key));
                             }
                         }
                     }
@@ -565,7 +598,7 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_bool(settings, KEY_ITALIC.as_ptr() as *const c_char, false);
 }
 
-unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
+unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
     let props = obs_properties_create();
     let _ = obs_properties_add_int(
         props,
@@ -623,7 +656,60 @@ unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
     let _ = obs_properties_add_bool(props, KEY_BOLD.as_ptr() as *const c_char, DESC_BOLD.as_ptr() as *const c_char);
     let _ = obs_properties_add_bool(props, KEY_ITALIC.as_ptr() as *const c_char, DESC_ITALIC.as_ptr() as *const c_char);
     let _ = obs_properties_add_bool(props, KEY_ACCENT.as_ptr() as *const c_char, DESC_ACCENT.as_ptr() as *const c_char);
+    // Repair buttons: a wrong match has to be removable from the dialog the
+    // user already has open, not from a command line while OBS keeps running.
+    let _ = obs_properties_add_button2(
+        props,
+        KEY_FORGET.as_ptr() as *const c_char,
+        DESC_FORGET.as_ptr() as *const c_char,
+        forget_current,
+        data,
+    );
+    let _ = obs_properties_add_button2(
+        props,
+        KEY_ALLOW.as_ptr() as *const c_char,
+        DESC_ALLOW.as_ptr() as *const c_char,
+        allow_current,
+        data,
+    );
     props
+}
+
+unsafe fn log_info(message: &str) {
+    if let Ok(text) = std::ffi::CString::new(message) {
+        blog(LOG_INFO, b"%s\0".as_ptr() as *const c_char, text.as_ptr());
+    }
+}
+
+/// Ask the worker to forget the playing track, then resolve it again.
+unsafe extern "C" fn forget_current(_props: *mut c_void, _property: *mut c_void, data: *mut c_void) -> bool {
+    let _ = catch_unwind(AssertUnwindSafe(|| send_repair(data, Request::Forget)));
+    true
+}
+
+/// Clear the refusals recorded for the playing track.
+unsafe extern "C" fn allow_current(_props: *mut c_void, _property: *mut c_void, data: *mut c_void) -> bool {
+    let _ = catch_unwind(AssertUnwindSafe(|| send_repair(data, Request::Allow)));
+    true
+}
+
+fn send_repair(data: *mut c_void, request: fn(lyr_resolve::TrackKey) -> Request) {
+    let locked = unsafe { lock_source(data) };
+    let Some(mut guard) = locked else {
+        return;
+    };
+    let session = &mut guard.session;
+    let Some(key) = session.last_key.clone() else {
+        eprintln!("lyr-obs: there is no track to repair yet");
+        return;
+    };
+    if let Some(request_tx) = &session.request_tx {
+        let _ = request_tx.send(request(key));
+        // Show the lookup notice until the new answer arrives, so a stale line
+        // does not linger over the new one.
+        session.lookup = Lookup::Looking;
+        session.lyrics = None;
+    }
 }
 
 unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
@@ -776,6 +862,15 @@ pub extern "C" fn obs_module_load() -> bool {
         crate::spectrum::register();
         crate::spectrum::register_audio();
         eprintln!("lyr-obs: lyric overlay and spectrum sources registered");
+        if std::env::var_os("LYR_OBS_PROPS_SELFTEST").is_some() {
+            // Builds the dialog without a user, so the property code and the
+            // button registration are exercised by a normal load.
+            let props = source_properties(std::ptr::null_mut());
+            if !props.is_null() {
+                obs_properties_destroy(props);
+            }
+            log_info("properties self-test passed");
+        }
         obs_register_source_s(&INFO.0, SOURCE_INFO_SIZE);
         report_host_version();
     }

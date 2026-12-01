@@ -39,6 +39,9 @@ pub type DestroyFn = unsafe extern "C" fn(*mut c_void);
 pub type WidthFn = unsafe extern "C" fn(*mut c_void) -> u32;
 pub type DefaultsFn = unsafe extern "C" fn(*mut c_void);
 pub type PropertiesFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+
+/// The button callback type: props, property, and the data given at registration.
+pub type ClickedFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> bool;
 pub type UpdateFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
 pub type VoidFn = unsafe extern "C" fn(*mut c_void);
 pub type TickFn = unsafe extern "C" fn(*mut c_void, f32);
@@ -126,6 +129,15 @@ extern "C" {
         name: *const c_char,
         description: *const c_char,
         type_: u32,
+    ) -> *mut c_void;
+
+    /// A button that runs callback, with the source passed back as its data.
+    pub fn obs_properties_add_button2(
+        props: *mut c_void,
+        name: *const c_char,
+        description: *const c_char,
+        callback: ClickedFn,
+        private_data: *mut c_void,
     ) -> *mut c_void;
 }
 
