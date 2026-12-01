@@ -9,7 +9,7 @@
 //! cargo run -p lyr-host -- --seconds 30
 //! ```
 
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -27,6 +27,14 @@ struct LyrOptions {
     font_path: *const c_char,
     cache_dir: *const c_char,
     library_dir: *const c_char,
+    // Optional fields: zero and null mean "keep the default".
+    font_family: *const c_char,
+    font_px: f32,
+    sung: u32,
+    unsung: u32,
+    idle: u32,
+    font_style: u32,
+    art_path: *const c_char,
 }
 
 type EventFn = unsafe extern "C" fn(*mut c_void, i32, *const c_char);
@@ -69,6 +77,12 @@ fn main() -> ExitCode {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(20);
+    let art = args
+        .iter()
+        .position(|a| a == "--art")
+        .and_then(|i| args.get(i + 1))
+        .map(|path| CString::new(path.as_str()).unwrap_or_default());
+    let art_ptr = art.as_ref().map_or(std::ptr::null(), |path| path.as_ptr());
 
     let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
     let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -118,6 +132,13 @@ fn main() -> ExitCode {
             font_path: std::ptr::null(),
             cache_dir: std::ptr::null(),
             library_dir: std::ptr::null(),
+            font_family: std::ptr::null(),
+            font_px: 0.0,
+            sung: 0,
+            unsung: 0,
+            idle: 0,
+            font_style: 0,
+            art_path: art_ptr,
         };
 
         let engine = create(&options);

@@ -194,6 +194,8 @@ Contract details worth knowing:
 - `font_style` is a bit set: 1 bold, 2 italic. A family without the requested
   cut falls back to the closest one it ships. Lookup reads the per-user font key
   first, then the machine key.
+- `art_path` points at a PNG or JPEG for the backdrop. Without it the overlay
+  waits for the media session thumbnail.
 - Errors are negative codes plus a thread-local message from `lyr_last_error`.
 - Events are JSON on the runtime thread: `READY`, `TRACK`, `LYRICS`, `LINE`,
   `CLOSED`, `ERROR`, `STOPPED`. A host that wants to draw its own UI can set no
