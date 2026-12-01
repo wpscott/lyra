@@ -345,7 +345,8 @@ impl<'a> Builder<'a> {
         let mut y = self.height as f32 * self.theme.anchor;
 
         let line = &self.lyrics.lines[idx];
-        let ruby_px = (self.theme.font_px * 0.45).max(9.0);
+        // JLReq sets ruby at half the base size (§3.3.4).
+        let ruby_px = (self.theme.font_px * 0.5).max(9.0);
         let ruby_h = if line.ruby.is_empty() {
             0.0
         } else {
@@ -441,7 +442,7 @@ impl<'a> Builder<'a> {
     /// Draw the readings above the animated line, centred over the run each
     /// one annotates.
     fn push_ruby(&self, scene: &mut Scene, line: &Line, advances: &[f32], x0: f32, top: f32) {
-        let size = (self.theme.font_px * 0.45).max(9.0);
+        let size = (self.theme.font_px * 0.5).max(9.0);
         let h = self.metrics.line_height_px(size);
         let colour = self.theme.translation;
         for ruby in &line.ruby {
