@@ -382,3 +382,85 @@ mod tests {
         assert!(!timeline_usable(0, 0, 5_000));
     }
 }
+
+/// A transport command aimed at one player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Command {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    Seek(i64),
+    /// Pause every other session, then play the target.
+    Solo,
+}
+
+/// Send `command` to the sessions whose app id contains `target`.
+///
+/// Returns the app ids that accepted it. With `target` empty every session is
+/// addressed, which is what the solo path uses to silence the others.
+pub fn command(target: &str, command: Command) -> Vec<String> {
+    let mut acted = Vec::new();
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+    let Ok(manager) = SessionManager::RequestAsync().and_then(|op| op.get()) else {
+        return acted;
+    };
+    let Ok(sessions) = manager.GetSessions() else {
+        return acted;
+    };
+    let wanted = target.to_lowercase();
+
+    let matches = |session: &Session| -> bool {
+        if wanted.is_empty() {
+            return true;
+        }
+        session
+            .SourceAppUserModelId()
+            .map(|h| h.to_string().to_lowercase().contains(&wanted))
+            .unwrap_or(false)
+    };
+
+    for index in 0..sessions.Size().unwrap_or(0) {
+        let Ok(session) = sessions.GetAt(index) else { continue };
+        let app = session
+            .SourceAppUserModelId()
+            .map(|h| h.to_string())
+            .unwrap_or_default();
+
+        if command == Command::Solo {
+            // Every session but the target is paused; the target is played.
+            let ok = if matches(&session) {
+                session.TryPlayAsync().and_then(|op| op.get()).unwrap_or(false)
+            } else {
+                session.TryPauseAsync().and_then(|op| op.get()).unwrap_or(false)
+            };
+            if ok {
+                acted.push(app);
+            }
+            continue;
+        }
+
+        if !matches(&session) {
+            continue;
+        }
+        let ok = match command {
+            Command::Play => session.TryPlayAsync().and_then(|op| op.get()).unwrap_or(false),
+            Command::Pause => session.TryPauseAsync().and_then(|op| op.get()).unwrap_or(false),
+            Command::Toggle => session.TryTogglePlayPauseAsync().and_then(|op| op.get()).unwrap_or(false),
+            Command::Next => session.TrySkipNextAsync().and_then(|op| op.get()).unwrap_or(false),
+            Command::Previous => session.TrySkipPreviousAsync().and_then(|op| op.get()).unwrap_or(false),
+            Command::Seek(ms) => session
+                .TryChangePlaybackPositionAsync(ms)
+                .and_then(|op| op.get())
+                .unwrap_or(false),
+            Command::Solo => unreachable!(),
+        };
+        if ok {
+            acted.push(app);
+        }
+    }
+    acted
+}
