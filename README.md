@@ -14,11 +14,13 @@ the same scene; only the presentation differs.
 | Crate | Responsibility | Deps |
 | --- | --- | --- |
 | `lyr-model` | Line/syllable model, timeline cursor, validation | none |
-| `lyr-parse` | Format detection, LRC, enhanced LRC, Lyricify Syllable/Lines | `lyr-model` |
+| `lyr-parse` | Format detection, LRC, enhanced LRC, Lyricify Syllable/Lines, QRC, KRC, YRC, TTML | `lyr-model`, `flate2` |
 | `lyr-clock` | Media clock: extrapolation, drift slew, seek detection | none |
 | `lyr-scene` | Layout and a backend-neutral draw list | `lyr-model` |
-| `lyr-resolve` | Local files, cache, LRCLIB lookup and matching | `serde_json`, `windows` |
+| `lyr-resolve` | Local files, LRU caches, five lyric sources and matching | `serde_json`, `flate2`, `aes`, `md-5`, `windows` |
 | `lyr-smtc` | Session manager watcher, event stream, filetime age | `windows` |
+| `lyr-players` | Playhead from KuGou and NetEase process memory | `windows` |
+| `lyr-spectrum` | 64-band FFT analyser for the spectrum source | none |
 | `lyr-render` | Glyph rasteriser, font lookup, PNG writer, layered window | `ab_glyph`, `image`, `windows` |
 | `lyr-abi` | C ABI, engine lifecycle and the `lyric_overlay.dll` cdylib | all |
 | `lyr-cli` | Preview tool: dump, seek, digest, playback, live follow | all |
@@ -31,10 +33,10 @@ The model, parsers, matcher and clock are pure `std`.
 ## Quick start
 
 ```powershell
-cargo test --workspace                            # 160 tests
-cargo run -p lyr-host -- --seconds 30              # DLL overlay through the C ABI
+cargo test --workspace                            # 321 tests
 cargo build -p lyr-abi                            # produces lyric_overlay.dll
 cargo run -p lyr-host -- --seconds 30              # drives the DLL through the C ABI
+cargo run -p lyr-resolve --bin cache_tool -- --help  # inspect or repair the lyric cache
 
 # start something playing, then:
 cargo run -p lyr-demo -- --window --follow
@@ -59,20 +61,44 @@ Options worth knowing: `--cache DIR` and `--library DIR` (a folder of
 
 ## How a track gets lyrics
 
-1. **Local library.** Each `--library` directory is walked once per track and file
-   names are scored against the track, so `Taylor Swift - Cruel Summer.lrc` wins
-   over anything fuzzy.
-2. **Cache.** `%LOCALAPPDATA%\lyric-overlay\lyrics\<hash>.lrc`, falling back to
-   `%APPDATA%` and `%TEMP%` when the profile is locked down. Writes go through a
-   temporary file so a crash cannot leave a truncated lyric.
-3. **LRCLIB.** `/api/get` for an exact match, then `/api/search` scored locally.
-   Only synced records are accepted; a plain-text lyric is useless to an overlay.
+The same track is asked for again whenever it is paused, seeked or reselected, so
+the cheap answers come first:
+
+1. **Run cache.** The last 1000 tracks resolved in this session, in memory.
+2. **Local library.** Each `--library` directory, scored by file name, so
+   `Taylor Swift - Cruel Summer.lrc` wins over anything fuzzy.
+3. **Disk cache.** The last 1000 tracks across runs, least-recently-used first to
+   be evicted. `%LOCALAPPDATA%\lyric-overlay\lyrics`, falling back to `%APPDATA%`
+   and `%TEMP%` when the profile is locked down, with an `index.json` holding the
+   identity, source and use count.
+4. **Every network source at once**, one thread each:
+
+   | Source | Format | Timing |
+   | --- | --- | --- |
+   | QQ Music | QRC | per character |
+   | KuGou | KRC | per character |
+   | NetEase | YRC, then LRC | per character when the song has it |
+   | LRCLIB | LRC | per line |
+   | Apple Music | TTML | gated on a subscriber token |
+
+   The best result wins on quality rather than arrival: word-level before
+   line-level, exact before searched. A source that fails is ignored while
+   another answers.
 
 Matching normalizes both sides first: brackets dropped, punctuation removed,
 casing folded, CJK kept. Title dominates the score, artist next, duration breaks
 ties, and a candidate under 0.55 is rejected rather than shown wrong.
 
-Resolution runs on its own thread, so a network round trip never stalls a frame.
+A match that is still wrong can be removed and refused, see
+[docs/lyric-caching.md](docs/lyric-caching.md):
+
+```powershell
+cargo run -p lyr-resolve --bin cache_tool -- --list
+cargo run -p lyr-resolve --bin cache_tool -- --forget "稻香"
+```
+
+Resolution runs on its own thread, so five round trips in parallel never stall a
+frame.
 
 ## Verifying without a media player
 
@@ -99,9 +125,9 @@ session at all, which is why the fixture exists.
 - SMTC discovery: metadata, duration, playback state, rate, timeline.
 - Several players at once: every session is enumerated, and the one that is
   playing wins, then the one Windows calls current.
-Players that publish no timeline (NetEase and KuGou do this) are read from
-  the player's own process memory when the build is known, and fall back to
-  a wall-clock estimate otherwise; see [docs/player-memory.md](docs/player-memory.md).
+- Players that publish no timeline (NetEase and KuGou do this) are read from
+  the player's own process memory when the build is known, and fall back to a
+  wall-clock estimate otherwise; see [docs/player-memory.md](docs/player-memory.md).
   `smtc-probe --solo cloudmusic` pauses the others and plays that one, and
   `LYR_SMTC_APP=cloudmusic` pins the watcher to it. `--play`, `--pause`,
   `--toggle`, `--next`, `--prev` and `--seek <ms>` address one player too.
@@ -120,10 +146,13 @@ Players that publish no timeline (NetEase and KuGou do this) are read from
   that draws, a halo so text survives a bright desktop.
 - A layered window with per-pixel alpha, click-through, always on top, placed
   on any monitor by index.
-- Lyric lookup: local files, cache, LRCLIB, then NetEase, with
-  duration-weighted matching. A filename is scored as "Artist - Title" and as
-  "Title - Artist". NetEase brings a translation when the record has one, and
+- Lyric lookup: local files, two LRU caches and five sources queried in parallel,
+  with duration-weighted matching. A filename is scored as "Artist - Title" and
+  as "Title - Artist". NetEase brings a translation when the record has one, and
   its search results carry a length, so the same duration rule applies.
+- Word-level timing from QQ (QRC), KuGou (KRC) and NetEase (YRC), so the wipe
+  advances per character rather than per line when the source has it. Apple's
+  TTML is parsed but only reachable with a subscriber token.
 - Matching rejects a candidate whose duration is more than ten seconds off,
   compares multi-artist strings one artist at a time, and retries a bracketed
   title without its suffix.
@@ -156,7 +185,10 @@ still empty. Those two paths keep a 4K panel under six milliseconds.
 
 - A GPU backend. Presentation is CPU rasterisation into a DIB: fine at 1280x300,
   not at 4K with a blurred background.
-- TTML is detected and rejected with an explicit error rather than misparsed.
+- Vertical CJK layout: specified in [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md),
+  not built.
+- Apple Music needs `LYR_APPLE_MEDIA_TOKEN`; nothing anonymous reaches its lyrics.
+- The C ABI cannot forget a cache entry or pick a source; the cache tool can.
 
 ## Design notes
 
@@ -331,6 +363,54 @@ both versions.
 2. Tags inside the OBS source: per-line translation styling, a duet split.
 3. Artwork animation: a slow drift and zoom instead of a still backdrop.
 
+## Documents
+
+| Document | What it records |
+| --- | --- |
+| [docs/lyric-resolution.md](docs/lyric-resolution.md) | How five existing tools find the right lyric, and what changed here because of it |
+| [docs/lyric-sources-review.md](docs/lyric-sources-review.md) | What each provider serves, what is gated, and the measurements behind both |
+| [docs/lyric-sources-plan.md](docs/lyric-sources-plan.md) | The plan those measurements produced, with its status |
+| [docs/player-memory.md](docs/player-memory.md) | Reading a playhead from KuGou and NetEase, and how permanent an address can be |
+| [docs/lyric-caching.md](docs/lyric-caching.md) | The two LRU caches, the parallel lookup, and how to repair a wrong match |
+| [docs/lyric-effects.md](docs/lyric-effects.md) | What the wipe and the glow are made of |
+| [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) | The effect milestones, including the vertical layout spec |
+## Credits
+
+This project is a consumer of other people's work, and several parts exist only
+because of it. Licences are the upstream ones.
+
+### Algorithms and data taken from
+
+| Project | Licence | What came from it |
+| --- | --- | --- |
+| [WXRIW/QQMusicDecoder](https://github.com/WXRIW/QQMusicDecoder) | MIT | QQ's DES variant (`qdec/des.rs`), ported and checked against its output |
+| [Lyricify-Lyrics-Helper](https://github.com/WXRIW/Lyricify-Lyrics-Helper) | Apache-2.0 | The KRC decode (XOR and zlib), the QRC and YRC grammars, and the shape of the QRC payload |
+| [af-desktop/AF-Media-Bar](https://github.com/af-desktop/AF-Media-Bar) | MIT | How KuGou and NetEase report a playhead: offsets, signatures, the DirectShow state check and the fail-closed rules (`lyr-players`) |
+| [Binaryify/NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi) | MIT | The eapi signing scheme (AES-128-ECB and the MD5 digest) used for YRC |
+| [B-Con/crypto-algorithms](https://github.com/B-Con/crypto-algorithms) | public domain | `des.c`, the ancestor of the QQ variant |
+
+### Studied without copying
+
+[163MusicLyrics](https://github.com/jitwxs/163MusicLyrics),
+[VutronMusic](https://github.com/stark81/VutronMusic),
+[xmcp/QRCD](https://github.com/xmcp/QRCD) and
+[MC-dusk/QRCD_M](https://github.com/MC-dusk/QRCD_M),
+[tomakino/qrckit](https://github.com/tomakino/qrckit),
+[NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced),
+[UnblockNeteaseMusic](https://github.com/UnblockNeteaseMusic/server) — how they
+reach word-level lyrics, and where the gate is. The findings are in
+[docs/lyric-sources-review.md](docs/lyric-sources-review.md); no code was taken.
+
+### Standards
+
+[JLReq](https://www.w3.org/TR/jlreq/) and
+[Clreq](https://www.w3.org/TR/clreq/) for CJK vertical typesetting, cited in
+[docs/lyric-effects-plan.md](docs/lyric-effects-plan.md).
+
 ## License
 
-MIT OR Apache-2.0. `ab_glyph`, `serde_json` and `windows` are MIT/Apache-2.0.
+MIT OR Apache-2.0.
+
+Dependencies: `ab_glyph`, `serde_json` and `windows` are MIT/Apache-2.0;
+`flate2`, `aes` and `md-5` are MIT/Apache-2.0. No GPL code is vendored — the one
+copy that was is replaced, see `81865cc`.
