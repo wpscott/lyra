@@ -33,27 +33,25 @@ const EMPTY: &[u8] = b"\0";
 const KEY_ART: &[u8] = b"art\0";
 const DESC_ART: &[u8] = b"Artwork file (PNG or JPEG, used when the player publishes none)\0";
 const KEY_OFFSET: &[u8] = b"offset\0";
-const KEY_FONT: &[u8] = b"font\0";
+const KEY_FONT_SPEC: &[u8] = b"lyric_font\0";
+const DESC_FONT_SPEC: &[u8] = b"Font\0";
+const FONT_FACE: &[u8] = b"face\0";
+const FONT_SIZE: &[u8] = b"size\0";
+const FONT_STYLE: &[u8] = b"style\0";
+const FONT_FLAGS: &[u8] = b"flags\0";
 const KEY_SUNG: &[u8] = b"sung\0";
 const KEY_UNSUNG: &[u8] = b"unsung\0";
 const DESC_OFFSET: &[u8] = b"Lyric offset in milliseconds\0";
-const DESC_FONT: &[u8] = b"Font size in pixels (0 picks one from the height)\0";
 const DESC_SUNG: &[u8] = b"Sung colour\0";
 const DESC_UNSUNG: &[u8] = b"Unsung colour\0";
 
 /// OBS stores colours as 0xBBGGRR.
 const DEFAULT_SUNG: i64 = 0x3D_D6_FF;
 const DEFAULT_UNSUNG: i64 = 0xF5_ED_EB;
-const KEY_FAMILY: &[u8] = b"family\0";
 const KEY_IDLE: &[u8] = b"idle\0";
-const DESC_FAMILY: &[u8] = b"Font family (empty uses the system font)\0";
 const DESC_IDLE: &[u8] = b"Colour of the lines that are not active\0";
 /// Idle text is drawn at 55% alpha, so the property carries the hue only.
 const DEFAULT_IDLE: i64 = 0xD1_BF_B8;
-const KEY_BOLD: &[u8] = b"bold\0";
-const KEY_ITALIC: &[u8] = b"italic\0";
-const DESC_BOLD: &[u8] = b"Bold\0";
-const DESC_ITALIC: &[u8] = b"Italic\0";
 const KEY_LIBRARY: &[u8] = b"library\0";
 const KEY_FORGET: &[u8] = b"forget_current\0";
 const DESC_FORGET: &[u8] = b"Forget the current lyric (it was the wrong song)\0";
@@ -366,9 +364,9 @@ impl Inner {
         }
         self.session.set_offset(read_int_raw(settings, KEY_OFFSET, 0));
 
-        let font = read_int_raw(settings, KEY_FONT, 0);
-        self.theme.font_px = if font > 0 {
-            font as f32
+        let spec = read_font(settings, KEY_FONT_SPEC);
+        self.theme.font_px = if spec.size > 0.0 {
+            spec.size
         } else {
             (self.height as f32 * 0.11).clamp(16.0, 160.0)
         };
@@ -376,9 +374,16 @@ impl Inner {
         self.theme.unsung = color_from_bgr(read_int_raw(settings, KEY_UNSUNG, DEFAULT_UNSUNG));
         self.theme.idle = color_from_bgr(read_int_raw(settings, KEY_IDLE, DEFAULT_IDLE))
             .with_alpha(self.theme.idle.a);
-        let bold = read_bool(settings, KEY_BOLD);
-        let italic = read_bool(settings, KEY_ITALIC);
-        self.apply_family(&read_string(settings, KEY_FAMILY), bold, italic);
+        unsafe {
+            let message = format!(
+                "font: face={:?} size={} bold={} italic={}",
+                spec.face, spec.size, spec.bold, spec.italic
+            );
+            if let Ok(text) = std::ffi::CString::new(message) {
+                blog(LOG_INFO, b"%s\0".as_ptr() as *const c_char, text.as_ptr());
+            }
+        }
+        self.apply_family(&spec.face, spec.bold, spec.italic);
         self.accent = read_bool(settings, KEY_ACCENT);
         let library = read_string(settings, KEY_LIBRARY);
         if library != self.library_dir {
@@ -587,15 +592,20 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_int(settings, KEY_HEIGHT.as_ptr() as *const c_char, 300);
     obs_data_set_default_string(settings, KEY_ART.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
     obs_data_set_default_int(settings, KEY_OFFSET.as_ptr() as *const c_char, 0);
-    obs_data_set_default_int(settings, KEY_FONT.as_ptr() as *const c_char, 0);
+    let font = obs_data_create();
+    if !font.is_null() {
+        obs_data_set_string(font, FONT_FACE.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
+        obs_data_set_int(font, FONT_SIZE.as_ptr() as *const c_char, 0);
+        obs_data_set_string(font, FONT_STYLE.as_ptr() as *const c_char, b"Regular\0".as_ptr() as *const c_char);
+        obs_data_set_int(font, FONT_FLAGS.as_ptr() as *const c_char, 0);
+        obs_data_set_default_obj(settings, KEY_FONT_SPEC.as_ptr() as *const c_char, font);
+        obs_data_release(font);
+    }
     obs_data_set_default_int(settings, KEY_SUNG.as_ptr() as *const c_char, DEFAULT_SUNG);
     obs_data_set_default_int(settings, KEY_UNSUNG.as_ptr() as *const c_char, DEFAULT_UNSUNG);
     obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
-    obs_data_set_default_string(settings, KEY_FAMILY.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
     obs_data_set_default_string(settings, KEY_LIBRARY.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
     obs_data_set_default_bool(settings, KEY_ACCENT.as_ptr() as *const c_char, false);
-    obs_data_set_default_bool(settings, KEY_BOLD.as_ptr() as *const c_char, false);
-    obs_data_set_default_bool(settings, KEY_ITALIC.as_ptr() as *const c_char, false);
 }
 
 unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
@@ -624,23 +634,16 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
         5000,
         10,
     );
-    let _ = obs_properties_add_int(
+    // OBS supplies its own font dialog, so face, size, weight and slant all
+    // come from one control the user already knows.
+    let _ = obs_properties_add_font(
         props,
-        KEY_FONT.as_ptr() as *const c_char,
-        DESC_FONT.as_ptr() as *const c_char,
-        0,
-        200,
-        1,
+        KEY_FONT_SPEC.as_ptr() as *const c_char,
+        DESC_FONT_SPEC.as_ptr() as *const c_char,
     );
     let _ = obs_properties_add_color(props, KEY_SUNG.as_ptr() as *const c_char, DESC_SUNG.as_ptr() as *const c_char);
     let _ = obs_properties_add_color(props, KEY_UNSUNG.as_ptr() as *const c_char, DESC_UNSUNG.as_ptr() as *const c_char);
     let _ = obs_properties_add_color(props, KEY_IDLE.as_ptr() as *const c_char, DESC_IDLE.as_ptr() as *const c_char);
-    let _ = obs_properties_add_text(
-        props,
-        KEY_FAMILY.as_ptr() as *const c_char,
-        DESC_FAMILY.as_ptr() as *const c_char,
-        OBS_TEXT_DEFAULT,
-    );
     let _ = obs_properties_add_text(
         props,
         KEY_LIBRARY.as_ptr() as *const c_char,
@@ -653,8 +656,6 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
         DESC_ART.as_ptr() as *const c_char,
         OBS_TEXT_DEFAULT,
     );
-    let _ = obs_properties_add_bool(props, KEY_BOLD.as_ptr() as *const c_char, DESC_BOLD.as_ptr() as *const c_char);
-    let _ = obs_properties_add_bool(props, KEY_ITALIC.as_ptr() as *const c_char, DESC_ITALIC.as_ptr() as *const c_char);
     let _ = obs_properties_add_bool(props, KEY_ACCENT.as_ptr() as *const c_char, DESC_ACCENT.as_ptr() as *const c_char);
     // Repair buttons: a wrong match has to be removable from the dialog the
     // user already has open, not from a command line while OBS keeps running.
@@ -808,6 +809,35 @@ unsafe fn read_string(settings: *mut c_void, key: &[u8]) -> String {
     std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
 }
 
+/// What OBS's font dialog stores: face, style, size and flags.
+struct FontSpec {
+    face: String,
+    size: f32,
+    bold: bool,
+    italic: bool,
+}
+
+unsafe fn read_font(settings: *mut c_void, key: &[u8]) -> FontSpec {
+    let mut spec = FontSpec { face: String::new(), size: 0.0, bold: false, italic: false };
+    if settings.is_null() {
+        return spec;
+    }
+    let font = obs_data_get_obj(settings, key.as_ptr() as *const c_char);
+    if font.is_null() {
+        return spec;
+    }
+    spec.face = read_string(font, FONT_FACE);
+    let size = read_int_raw(font, FONT_SIZE, 0);
+    spec.size = size.clamp(0, 2000) as f32;
+
+    let style = read_string(font, FONT_STYLE);
+    let flags = read_int_raw(font, FONT_FLAGS, 0);
+    // OBS_FONT_BOLD = 1, OBS_FONT_ITALIC = 2.
+    spec.bold = flags & 1 != 0 || style.contains("Bold");
+    spec.italic = flags & 2 != 0 || style.contains("Italic");
+    obs_data_release(font);
+    spec
+}
 unsafe fn read_int(settings: *mut c_void, key: &[u8], fallback: i64) -> i64 {
     if settings.is_null() {
         return fallback;
