@@ -329,6 +329,11 @@ clock, so it shifts the timeline rather than the text. A family name resolves
 through the Windows font registry, so `Segoe UI` or `Impact` work without a
 file path.
 
+The font is chosen with OBS's own font dialog — face, style, size, effects and
+writing system — rather than a text field, so what the user sees in the preview
+is what the overlay draws. An empty face keeps the system font that covers CJK,
+and a size of zero derives one from the source height.
+
 The source properties carry the same repair buttons as the cache tool: *Forget
 the current lyric* refuses the document being shown and resolves the track again,
 and *Trust this track again* clears those refusals.

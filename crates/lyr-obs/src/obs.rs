@@ -131,6 +131,21 @@ extern "C" {
         type_: u32,
     ) -> *mut c_void;
 
+    /// The font picker: OBS opens its own dialog and stores the result as a
+    /// sub-object with face, style, size and flags.
+    pub fn obs_properties_add_font(
+        props: *mut c_void,
+        name: *const c_char,
+        description: *const c_char,
+    ) -> *mut c_void;
+
+    pub fn obs_data_create() -> *mut c_void;
+    pub fn obs_data_release(data: *mut c_void);
+    pub fn obs_data_set_string(data: *mut c_void, name: *const c_char, value: *const c_char);
+    pub fn obs_data_set_int(data: *mut c_void, name: *const c_char, value: i64);
+    pub fn obs_data_set_default_obj(settings: *mut c_void, name: *const c_char, value: *mut c_void);
+    pub fn obs_data_get_obj(settings: *mut c_void, name: *const c_char) -> *mut c_void;
+
     /// A button that runs callback, with the source passed back as its data.
     pub fn obs_properties_add_button2(
         props: *mut c_void,
