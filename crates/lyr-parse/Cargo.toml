@@ -6,6 +6,5 @@ license.workspace = true
 description = "Lyric format detection and parsers (LRC, enhanced LRC, Lyricify formats)"
 
 [dependencies]
-des = "0.8"
 flate2 = "1.1.11"
 lyr-model = { path = "../lyr-model" }
