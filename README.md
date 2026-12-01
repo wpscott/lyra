@@ -100,6 +100,7 @@ session at all, which is why the fixture exists.
 - A clock that survives sparse, sometimes stale reports, with seek detection and
   a decaying correction that never jumps.
 - Karaoke layout for syllable-synced and line-synced files.
+- Duet lines align to the singer's side; backing vocals stay centred and dim.
 - Rasterisation with real system fonts, per-character advances from the same font
   that draws, a halo so text survives a bright desktop.
 - A layered window with per-pixel alpha, click-through, always on top.

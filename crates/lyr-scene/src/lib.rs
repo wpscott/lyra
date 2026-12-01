@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use lyr_model::{Cursor, Line, Lyrics};
+use lyr_model::{Cursor, Line, Lyrics, Role};
 
 /// Axis-aligned rectangle in pixels, origin at the top left.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -360,6 +360,7 @@ impl<'a> Builder<'a> {
                 self.theme.translation,
                 Layer::Translation,
                 max_width,
+                self.align_for(line.role),
             );
             y += th;
         }
@@ -378,6 +379,7 @@ impl<'a> Builder<'a> {
                 self.theme.idle,
                 Layer::Text,
                 max_width,
+                self.theme.align,
             );
             y += line_h;
         }
@@ -407,7 +409,8 @@ impl<'a> Builder<'a> {
 
         let advances: Vec<f32> = line.text.chars().map(|c| self.metrics.advance_px(c, size)).collect();
         let total: f32 = advances.iter().sum();
-        let x0 = self.start_x(total, max_width);
+        let align = self.align_for(line.role);
+        let x0 = self.start_x(total, max_width, align);
         self.emit_text(scene, &line.text, &advances, x0, top, size, h, &colors, Layer::Text, 1.0);
     }
 
@@ -421,7 +424,7 @@ impl<'a> Builder<'a> {
         let margin = self.theme.margin_px.max(0.0);
         let max_width = (self.width as f32 - margin * 2.0).max(1.0);
         let top = self.height as f32 * self.theme.anchor;
-        self.push_plain(scene, text, top, size, self.theme.idle, Layer::Text, max_width);
+        self.push_plain(scene, text, top, size, self.theme.idle, Layer::Text, max_width, self.theme.align);
     }
 
     fn push_plain(
@@ -433,11 +436,12 @@ impl<'a> Builder<'a> {
         color: Color,
         layer: Layer,
         max_width: f32,
+        align: Align,
     ) {
         let h = self.metrics.line_height_px(size);
         let advances: Vec<f32> = text.chars().map(|c| self.metrics.advance_px(c, size)).collect();
         let total: f32 = advances.iter().sum();
-        let x0 = self.start_x(total, max_width);
+        let x0 = self.start_x(total, max_width, align);
         let colors = vec![color; text.chars().count()];
         self.emit_text(scene, text, &advances, x0, top, size, h, &colors, layer, 0.5);
     }
@@ -492,10 +496,20 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn start_x(&self, total: f32, max_width: f32) -> f32 {
+    /// A duet line aligns to its singer's side; everything else follows the
+    /// theme.
+    fn align_for(&self, role: Role) -> Align {
+        match role {
+            Role::DuetLeft => Align::Left,
+            Role::DuetRight => Align::Right,
+            _ => self.theme.align,
+        }
+    }
+
+    fn start_x(&self, total: f32, max_width: f32, align: Align) -> f32 {
         let inner = max_width.min(total.max(1.0));
         let left = (self.width as f32 - inner) * 0.5;
-        match self.theme.align {
+        match align {
             Align::Left => self.theme.margin_px,
             Align::Right => self.width as f32 - self.theme.margin_px - total,
             Align::Center => left + (inner - total) * 0.5,
@@ -823,5 +837,47 @@ mod tests {
             with_notice.glyphs_in(Layer::Text).len(),
             plain.glyphs_in(Layer::Text).len()
         );
+    }
+    #[test]
+    fn duet_lines_hug_their_side() {
+        let theme = Theme { artwork: false, backdrop: None, ..Theme::default() };
+        let margin = theme.margin_px;
+        let width = 1920.0f32;
+
+        let only = |line: Line| Lyrics { lines: vec![line], ..Lyrics::new() };
+        let bounds = |lyrics: &Lyrics, t: i64| {
+            let scene = build_at(lyrics, &theme, t);
+            let glyph_rect = |cmd: &&Cmd| -> Rect {
+                match cmd {
+                    Cmd::Glyph { rect, .. } => *rect,
+                    _ => Rect::new(0.0, 0.0, 0.0, 0.0),
+                }
+            };
+            let glyphs = scene.glyphs_in(Layer::Text);
+            let first = glyph_rect(glyphs.first().expect("glyphs"));
+            let last = glyph_rect(glyphs.last().expect("glyphs"));
+            (first.x, last.x + last.w)
+        };
+
+        let mut left = Line::plain("left", 1000, 3000);
+        left.role = Role::DuetLeft;
+        let (left_start, _) = bounds(&only(left), 1500);
+        assert!(
+            (left_start - margin).abs() < 1.0,
+            "left duet starts at the margin, got {left_start}"
+        );
+
+        let mut right = Line::plain("right", 1000, 3000);
+        right.role = Role::DuetRight;
+        let (_, right_end) = bounds(&only(right), 1500);
+        assert!(
+            (right_end - (width - margin)).abs() < 1.0,
+            "right duet ends at the far margin, got {right_end}"
+        );
+
+        let lead = Line::plain("lead", 1000, 3000);
+        let (lead_start, lead_end) = bounds(&only(lead), 1500);
+        assert!(lead_start > margin + 1.0, "lead is not pushed to the margin");
+        assert!(lead_end < width - margin - 1.0, "lead is not pushed to the far margin");
     }
 }
