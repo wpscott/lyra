@@ -345,7 +345,14 @@ impl<'a> Builder<'a> {
         let mut y = self.height as f32 * self.theme.anchor;
 
         let line = &self.lyrics.lines[idx];
-        self.push_line(&mut scene, line, y, time_ms, max_width, true);
+        let ruby_px = (self.theme.font_px * 0.45).max(9.0);
+        let ruby_h = if line.ruby.is_empty() {
+            0.0
+        } else {
+            self.metrics.line_height_px(ruby_px) + self.theme.line_gap_px * 0.1
+        };
+        self.push_line(&mut scene, line, y + ruby_h, time_ms, max_width, true, y);
+        y += ruby_h;
 
         y += line_h;
 
@@ -395,6 +402,7 @@ impl<'a> Builder<'a> {
         time_ms: i64,
         max_width: f32,
         karaoke: bool,
+        ruby_top: f32,
     ) {
         if line.text.is_empty() {
             return;
@@ -412,6 +420,9 @@ impl<'a> Builder<'a> {
         let align = self.align_for(line.role);
         let x0 = self.start_x(total, max_width, align);
         self.emit_text(scene, &line.text, &advances, x0, top, size, h, &colors, Layer::Text, 1.0);
+        if !line.ruby.is_empty() {
+            self.push_ruby(scene, line, &advances, x0, ruby_top);
+        }
     }
 
     /// A single centred line explaining why there is nothing to show.
@@ -425,6 +436,32 @@ impl<'a> Builder<'a> {
         let max_width = (self.width as f32 - margin * 2.0).max(1.0);
         let top = self.height as f32 * self.theme.anchor;
         self.push_plain(scene, text, top, size, self.theme.idle, Layer::Text, max_width, self.theme.align);
+    }
+
+    /// Draw the readings above the animated line, centred over the run each
+    /// one annotates.
+    fn push_ruby(&self, scene: &mut Scene, line: &Line, advances: &[f32], x0: f32, top: f32) {
+        let size = (self.theme.font_px * 0.45).max(9.0);
+        let h = self.metrics.line_height_px(size);
+        let colour = self.theme.translation;
+        for ruby in &line.ruby {
+            let start = ruby.start.min(advances.len());
+            let end = (ruby.start + ruby.len).min(advances.len());
+            if end <= start {
+                continue;
+            }
+            let span: f32 = advances[start..end].iter().sum();
+            let run_start: f32 = advances[..start].iter().sum();
+            let reading: Vec<char> = ruby.reading.chars().collect();
+            let radv: Vec<f32> = reading.iter().map(|c| self.metrics.advance_px(*c, size)).collect();
+            let width: f32 = radv.iter().sum();
+            let mut x = x0 + run_start + (span - width) * 0.5;
+            if width > span {
+                x = x0 + run_start;
+            }
+            let colours = vec![colour; reading.len()];
+            self.emit_text(scene, &ruby.reading, &radv, x, top, size, h, &colours, Layer::Translation, 1.0);
+        }
     }
 
     fn push_plain(
@@ -879,5 +916,38 @@ mod tests {
         let (lead_start, lead_end) = bounds(&only(lead), 1500);
         assert!(lead_start > margin + 1.0, "lead is not pushed to the margin");
         assert!(lead_end < width - margin - 1.0, "lead is not pushed to the far margin");
+    }
+
+    #[test]
+    fn ruby_is_drawn_above_the_line_at_a_smaller_size() {
+        let mut line = Line::plain("東京の夜", 1000, 3000);
+        line.ruby = vec![lyr_model::Ruby { start: 0, len: 2, reading: "とうきょう".into() }];
+        let lyrics = Lyrics { lines: vec![line], ..Lyrics::new() };
+        let theme = Theme { artwork: false, backdrop: None, ..Theme::default() };
+        let scene = build_at(&lyrics, &theme, 1500);
+
+        let glyphs: Vec<&Cmd> = scene.glyphs_in(Layer::Text);
+        let ruby_glyphs: Vec<&Cmd> = scene.glyphs_in(Layer::Translation);
+        assert_eq!(glyphs.len(), 4, "four characters on the line");
+        assert_eq!(ruby_glyphs.len(), 5, "five kana above it");
+
+        let size_of = |cmd: &&Cmd| match cmd {
+            Cmd::Glyph { size_px, .. } => *size_px,
+            _ => 0.0,
+        };
+        let top_of = |cmd: &&Cmd| match cmd {
+            Cmd::Glyph { rect, .. } => rect.y,
+            _ => 0.0,
+        };
+        assert!(size_of(&ruby_glyphs[0]) < size_of(&glyphs[0]), "readings are smaller");
+        assert!(top_of(&ruby_glyphs[0]) < top_of(&glyphs[0]), "readings sit above the line");
+    }
+
+    #[test]
+    fn a_line_without_ruby_reserves_no_extra_space() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme { artwork: false, backdrop: None, ..Theme::default() };
+        let scene = build_at(&lyrics, &theme, 1500);
+        assert!(scene.glyphs_in(Layer::Translation).is_empty());
     }
 }

@@ -35,9 +35,13 @@ pub fn candidates(family: &str, bold: bool, italic: bool) -> Vec<String> {
         }
         (true, false) => names.push(format!("{family} Bold")),
         (false, true) => names.push(format!("{family} Italic")),
+        // Some families only appear with an explicit "Regular" in the name.
         (false, false) => {}
     }
     names.push(family.to_string());
+    if !bold && !italic {
+        names.push(format!("{family} Regular"));
+    }
     names
 }
 
@@ -126,7 +130,12 @@ pub fn resolve_style(family: &str, bold: bool, italic: bool) -> Option<PathBuf> 
         let entries = all_entries();
         for wanted in &names {
             for (display, file) in &entries {
-                if !family_of_value_name(display).eq_ignore_ascii_case(wanted) {
+                // One registry value can name several families, as in
+                // "Microsoft YaHei & Microsoft YaHei UI".
+                let named = family_of_value_name(display)
+                    .split('&')
+                    .any(|part| part.trim().eq_ignore_ascii_case(wanted));
+                if !named {
                     continue;
                 }
                 let path = if file.contains('\\') || file.contains(':') {
@@ -174,7 +183,7 @@ mod tests {
 
     #[test]
     fn candidate_order_prefers_the_requested_style() {
-        assert_eq!(candidates("Arial", false, false), vec!["Arial"]);
+        assert_eq!(candidates("Arial", false, false), vec!["Arial", "Arial Regular"]);
         assert_eq!(candidates("Arial", true, false), vec!["Arial Bold", "Arial"]);
         assert_eq!(candidates("Arial", false, true), vec!["Arial Italic", "Arial"]);
         assert_eq!(
@@ -203,5 +212,15 @@ mod tests {
         if let Some(path) = resolve_style("Gabriola", true, false) {
             assert!(path.exists());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_a_family_inside_a_combined_registry_name() {
+        // The registry lists "Microsoft YaHei & Microsoft YaHei UI (TrueType)".
+        let path = resolve("Microsoft YaHei").expect("first name in the pair");
+        assert!(path.exists());
+        let ui = resolve("Microsoft YaHei UI").expect("second name in the pair");
+        assert_eq!(path, ui, "both names reach the same file");
     }
 }

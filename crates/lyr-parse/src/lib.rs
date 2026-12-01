@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod lrc;
+pub mod ruby;
 pub mod lyricify;
 
 pub use lyr_model::{Cursor, Issue, Line, Lyrics, Meta, Role, Syllable, SyncKind};
@@ -170,12 +171,44 @@ pub fn parse_with(text: &str, format: Format) -> Result<Lyrics> {
 
 /// Parse using a known format and explicit options.
 pub fn parse_with_options(text: &str, format: Format, options: ParseOptions) -> Result<Lyrics> {
-    match format {
+    let mut lyrics = match format {
         Format::Lrc => lrc::parse_with_options(text, None, options),
         Format::LyricifySyllable => lyricify::parse_syllable_with(text, options),
         Format::LyricifyLines => lyricify::parse_lines_with(text, options),
         Format::Ttml => Err(ParseError::new(0, "TTML parsing is not implemented yet")),
         Format::Unknown => Err(ParseError::new(0, "unrecognised lyric format")),
+    }?;
+    apply_ruby(&mut lyrics);
+    Ok(lyrics)
+}
+
+
+/// Fill `Line::ruby` from the three furigana spellings and drop the markers
+/// from the visible text.
+///
+/// For a syllable line the loop rebuilds each fragment and its text, so the
+/// karaoke timing keeps matching the characters that remain.
+fn apply_ruby(lyrics: &mut Lyrics) {
+    for line in &mut lyrics.lines {
+        if line.syllables.is_empty() {
+            let (text, ruby) = ruby::extract(&line.text);
+            line.text = text;
+            line.ruby = ruby;
+            continue;
+        }
+        let mut offset = 0;
+        let mut combined = Vec::new();
+        for syllable in &mut line.syllables {
+            let (text, mut ruby) = ruby::extract(&syllable.text);
+            for item in &mut ruby {
+                item.start += offset;
+            }
+            offset += text.chars().count();
+            syllable.text = text;
+            combined.append(&mut ruby);
+        }
+        line.text = line.syllables.iter().map(|s| s.text.as_str()).collect();
+        line.ruby = combined;
     }
 }
 
