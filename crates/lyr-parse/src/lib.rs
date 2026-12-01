@@ -1,13 +1,14 @@
 //! Format detection and a single entry point for every supported lyric format.
 //!
 //! Supported today: LRC, enhanced LRC (word timing), Lyricify Syllable and
-//! Lyricify Lines. TTML is detected so callers can report "unsupported" instead
+//! Lyricify Lines, QRC and TTML. TTML is detected so callers can report "unsupported" instead
 //! of misparsing an Apple Music file as LRC.
 
 #![forbid(unsafe_code)]
 
 pub mod lrc;
 pub mod qrc;
+pub mod ttml;
 pub mod ruby;
 pub mod lyricify;
 
@@ -41,7 +42,11 @@ impl Format {
     pub fn is_supported(self) -> bool {
         matches!(
             self,
-            Format::Lrc | Format::Qrc | Format::LyricifySyllable | Format::LyricifyLines
+            Format::Lrc
+                | Format::Qrc
+                | Format::Ttml
+                | Format::LyricifySyllable
+                | Format::LyricifyLines
         )
     }
 }
@@ -197,7 +202,7 @@ pub fn parse_with_options(text: &str, format: Format, options: ParseOptions) -> 
         Format::Qrc => qrc::parse_with(text, options),
         Format::LyricifySyllable => lyricify::parse_syllable_with(text, options),
         Format::LyricifyLines => lyricify::parse_lines_with(text, options),
-        Format::Ttml => Err(ParseError::new(0, "TTML parsing is not implemented yet")),
+        Format::Ttml => ttml::parse_with(text, options),
         Format::Unknown => Err(ParseError::new(0, "unrecognised lyric format")),
     }?;
     apply_ruby(&mut lyrics);
@@ -261,7 +266,7 @@ mod tests {
 
     const LINES: &str = "[type:LyricifyLines]\n[5841,8298]Fever dream high\n[8298,11511]You know that I caught it\n";
 
-    const TTML: &str = r#"<?xml version="1.0" encoding="utf-8"?><tt xmlns="http://www.w3.org/ns/ttml"></tt>"#;
+    const TTML: &str = r#"<?xml version="1.0" encoding="utf-8"?><tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1.000" end="2.000">hello</p></div></body></tt>"#;
 
     #[test]
     fn detects_each_format() {
@@ -288,11 +293,12 @@ mod tests {
     }
 
     #[test]
-    fn ttml_is_reported_not_misparsed() {
-        let err = parse(TTML).unwrap_err();
-        assert!(err.message.contains("TTML"));
+    fn ttml_is_detected_and_parsed() {
+        assert_eq!(detect(TTML), Format::Ttml);
+        let lyrics = parse(TTML).expect("parses");
+        assert_eq!(lyrics.lines[0].text, "hello");
+        assert_eq!(lyrics.lines[0].start_ms, 1000);
     }
-
     #[test]
     fn unknown_input_is_an_error() {
         assert!(parse("nothing here").is_err());
