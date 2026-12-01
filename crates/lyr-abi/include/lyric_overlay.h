@@ -78,6 +78,7 @@ typedef struct LyrOptions {
     uint32_t idle;            /* 0xRRGGBB, 0 keeps the default */
     uint32_t font_style;      /* 1 bold, 2 italic, 0 keeps the default */
     const char *art_path;     /* nullable, UTF-8 image file for the backdrop */
+    uint32_t monitor;         /* monitor index for the window, 0 is the primary */
 } LyrOptions;
 
 uint32_t lyr_abi_version(void);

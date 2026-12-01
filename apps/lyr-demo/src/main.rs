@@ -38,6 +38,7 @@ struct Args {
     art: Option<String>,
     notice: Option<String>,
     bench: Option<u32>,
+    monitor: u32,
 }
 
 fn main() -> ExitCode {
@@ -148,7 +149,7 @@ fn main() -> ExitCode {
     }
 
     if args.window {
-        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref(), args.art.as_deref()) {
+        return match run_window(lyrics, args.width, args.height, &source, theme, args.seconds, args.follow, auto, args.cache.as_deref(), args.library.as_deref(), args.art.as_deref(), args.monitor) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
@@ -277,6 +278,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         art: None,
         notice: None,
         bench: None,
+        monitor: 0,
     };
     let collected: Vec<String> = args.collect();
     let mut i = 0;
@@ -355,6 +357,10 @@ fn parse_args() -> Result<Option<Args>, String> {
                 out.shadow = value()?;
                 i += 2;
             }
+            "--monitor" => {
+                out.monitor = value()?.parse::<u32>().map_err(|_| "--monitor needs a number".to_string())?;
+                i += 2;
+            }
             "--bench" => {
                 out.bench = Some(value()?.parse::<u32>().map_err(|_| "--bench needs a frame count".to_string())?);
                 i += 2;
@@ -422,6 +428,7 @@ fn run_window(
     cache_dir: Option<&str>,
     library_dir: Option<&str>,
     art: Option<&str>,
+    monitor: u32,
 ) -> Result<(), String> {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::{Duration, Instant};
@@ -442,7 +449,7 @@ fn run_window(
             Err(err) => eprintln!("error: cannot read artwork {path}: {err}"),
         }
     }
-    let overlay = Overlay::new(width, height, 0.55)?;
+    let overlay = Overlay::on_monitor(width, height, 0.55, monitor)?;
     let clock = MediaClock::new();
     let mut lookup = if follow { Lookup::Idle } else { Lookup::Found };
 

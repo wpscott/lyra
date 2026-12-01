@@ -91,6 +91,8 @@ pub struct LyrOptions {
     pub font_style: u32,
     /// Optional artwork file, UTF-8, `NULL` to use the session thumbnail.
     pub art_path: *const c_char,
+    /// Monitor index for the overlay window; `0` is the primary.
+    pub monitor: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +114,7 @@ struct Options {
     font_bold: bool,
     font_italic: bool,
     art_path: Option<String>,
+    monitor: u32,
 }
 
 impl Default for Options {
@@ -134,6 +137,7 @@ impl Default for Options {
             font_bold: false,
             font_italic: false,
             art_path: None,
+            monitor: 0,
         }
     }
 }
@@ -374,6 +378,7 @@ struct AppendedOffsets {
     idle: usize,
     font_style: usize,
     art_path: usize,
+    monitor: usize,
     /// Size of the fields every host must provide.
     required: usize,
 }
@@ -395,6 +400,7 @@ fn appended_offsets() -> AppendedOffsets {
         idle: 0,
         font_style: 0,
         art_path: std::ptr::null(),
+        monitor: 0,
     };
     let base = &probe as *const LyrOptions as usize;
     let offset = |field: usize| field - base;
@@ -407,6 +413,7 @@ fn appended_offsets() -> AppendedOffsets {
         idle: offset(&probe.idle as *const _ as usize),
         font_style: offset(&probe.font_style as *const _ as usize),
         art_path: offset(&probe.art_path as *const _ as usize),
+        monitor: offset(&probe.monitor as *const _ as usize),
         required: font_family,
     }
 }
@@ -453,6 +460,7 @@ unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
         font_bold: read_appended(options, offsets.font_style, size, 0u32) & 1 != 0,
         font_italic: read_appended(options, offsets.font_style, size, 0u32) & 2 != 0,
         art_path: read_string(read_appended(options, offsets.art_path, size, std::ptr::null())),
+        monitor: read_appended(options, offsets.monitor, size, 0u32),
     };
 
     let engine = Box::new(LyrEngine { shared: Arc::new(Shared::new(opts)), thread: Mutex::new(None) });
@@ -635,7 +643,7 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                 ),
             }
         }
-        let overlay = lyr_render::window::Overlay::new(opts.width, opts.height, opts.top_fraction)?;
+        let overlay = lyr_render::window::Overlay::on_monitor(opts.width, opts.height, opts.top_fraction, opts.monitor)?;
         Some((renderer, overlay))
     } else {
         None
@@ -848,6 +856,7 @@ mod tests {
             idle: 0,
             font_style: 0,
             art_path: std::ptr::null(),
+            monitor: 0,
         }
     }
 
