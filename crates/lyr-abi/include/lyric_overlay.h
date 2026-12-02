@@ -47,6 +47,7 @@ extern "C" {
 #define LYR_FLAG_FOLLOW 1u  /* read the system media session */
 #define LYR_FLAG_RESOLVE 2u /* look lyrics up (local, cache, LRCLIB) */
 #define LYR_FLAG_WINDOW 4u  /* present a layered window */
+#define LYR_FLAG_OFFSCREEN 16u /* no window; frames come from lyr_render_frame */
 
 /*
  * Event payloads are UTF-8 JSON, valid only for the duration of the callback.
@@ -124,6 +125,18 @@ int32_t lyr_set_offset_ms(LyrEngine *engine, int64_t offset_ms);
 int32_t lyr_set_style(LyrEngine *engine, const char *path);
 int32_t lyr_reload_style(LyrEngine *engine);
 int32_t lyr_style_json(LyrEngine *engine, char *buffer, uint32_t capacity);
+
+/*
+ * Copy the most recent rendered frame.
+ *
+ * Premultiplied BGRA, top-down, `width * 4` bytes per row before `stride`.
+ * `width` and `height` must be the engine's, and the engine must have been
+ * created with LYR_FLAG_OFFSCREEN. The engine renders on its own tick, so the
+ * frame is at most one tick old; `time_ms` is recorded with the frame for callers
+ * that pace themselves.
+ */
+int32_t lyr_render_frame(LyrEngine *engine, uint32_t width, uint32_t height,
+                         int64_t time_ms, uint8_t *bgra, uint32_t stride);
 
 /* Last error on the calling thread, or NULL. Valid until the next call. */
 const char *lyr_last_error(void);

@@ -34,7 +34,7 @@ type SetLyrics = unsafe extern "C" fn(*mut c_void, *const u8, i32) -> i32;
 
 const LYR_OK: i32 = 0;
 const LYR_E_STATE: i32 = -2;
-const EXPORTS: [&str; 13] = [
+const EXPORTS: [&str; 14] = [
     "lyr_abi_version",
     "lyr_create",
     "lyr_destroy",
@@ -48,6 +48,7 @@ const EXPORTS: [&str; 13] = [
     "lyr_set_style",
     "lyr_reload_style",
     "lyr_style_json",
+    "lyr_render_frame",
 ];
 
 fn dll_path() -> Option<PathBuf> {

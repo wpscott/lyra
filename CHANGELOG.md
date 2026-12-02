@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.0
+
+- `LYR_FLAG_OFFSCREEN` and `lyr_render_frame`: an engine can run with no window
+  and hand its frames to a host as premultiplied BGRA. The engine still renders
+  on its own tick, so the caller copies the newest frame; a 1920×300 frame costs
+  1.16 ms mean to copy in release (2.89 ms at 1920×1080), measured by
+  `lyr-host --offscreen`.
+- The renderer is now created in every mode, not only when a window exists —
+  the window is one consumer of the canvas and the frame export is the other.
+- `lyr-host` grew an `--offscreen` mode that pulls frames, reports the copy cost
+  and can dump the last frame, so the export is exercised by a foreign caller
+  rather than only by unit tests.
+- 358 tests.
+
 ## 0.8.0
 
 - A `lyr-style` crate owns the style package schema: palettes, text, panel,

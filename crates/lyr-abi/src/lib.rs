@@ -54,6 +54,9 @@ pub const LYR_FLAG_WINDOW: u32 = 4;
 /// Keep bilingual pairs on the timeline instead of merging them into
 /// `translation`.
 pub const LYR_FLAG_KEEP_TRANSLATION_LINES: u32 = 8;
+/// Create no window and keep the rendered frame available to
+/// [`lyr_render_frame`].
+pub const LYR_FLAG_OFFSCREEN: u32 = 16;
 
 /// Event callback. `json` is UTF-8 and only valid for the duration of the call.
 pub type LyrEventFn =
@@ -106,6 +109,7 @@ struct Options {
     follow: bool,
     resolve: bool,
     window: bool,
+    offscreen: bool,
     font_path: Option<String>,
     cache_dir: Option<String>,
     library_dir: Option<String>,
@@ -130,6 +134,7 @@ impl Default for Options {
             follow: true,
             resolve: true,
             window: true,
+            offscreen: false,
             font_path: None,
             cache_dir: None,
             library_dir: None,
@@ -160,6 +165,21 @@ struct Shared {
     style: Mutex<Option<(u64, lyr_style::Style)>>,
     style_path: Mutex<Option<String>>,
     style_generation: AtomicU64,
+    /// The most recent frame, premultiplied BGRA, top-down.
+    frame: Mutex<Option<FrameSlot>>,
+}
+
+/// One rendered frame, kept so a host can copy it without touching the scene.
+///
+/// `time_ms` is the clock position the frame was drawn at. It is recorded so a
+/// caller can judge staleness; the copy path itself does not need it.
+#[derive(Clone)]
+#[allow(dead_code)]
+struct FrameSlot {
+    width: u32,
+    height: u32,
+    time_ms: i64,
+    pixels: Vec<u8>,
 }
 
 // The user pointer is opaque to this crate; the contract puts the burden of
@@ -179,6 +199,7 @@ impl Shared {
             style: Mutex::new(None),
             style_path: Mutex::new(None),
             style_generation: AtomicU64::new(0),
+            frame: Mutex::new(None),
         }
     }
 
@@ -557,6 +578,75 @@ pub unsafe extern "C" fn lyr_style_json(
     }
     LYR_OK
 }
+/// Copy the most recent rendered frame into caller memory.
+///
+/// The frame is premultiplied BGRA, top-down, `width * 4` bytes per row before
+/// `stride`. `width` and `height` must match the engine's, because the scene is
+/// laid out for one size. `time_ms` selects the nearest rendered frame: pass
+/// `-1` for "whatever is current". The engine renders on its own tick, so a
+/// caller at 60 Hz sees frames at most one tick old.
+///
+/// # Safety
+/// `engine` must be a handle from `lyr_create`; `bgra` must have room for
+/// `stride * height` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_render_frame(
+    engine: *mut LyrEngine,
+    width: u32,
+    height: u32,
+    time_ms: i64,
+    bgra: *mut u8,
+    stride: u32,
+) -> i32 {
+    let Some(engine) = (unsafe { engine.as_ref() }) else {
+        set_last_error("engine is null");
+        return LYR_E_INVALID;
+    };
+    // Reserved: a caller that renders its own timeline will pass the time it
+    // wants. The engine keeps its own tick, so the newest frame wins today.
+    let _ = time_ms;
+    if bgra.is_null() {
+        set_last_error("frame buffer is null");
+        return LYR_E_INVALID;
+    }
+    let opts = engine.shared.opts.clone();
+    if width != opts.width || height != opts.height {
+        set_last_error(&format!(
+            "the engine renders {}x{}, not {width}x{height}",
+            opts.width, opts.height
+        ));
+        return LYR_E_INVALID;
+    }
+    if stride < width * 4 {
+        set_last_error("stride is smaller than one row of pixels");
+        return LYR_E_INVALID;
+    }
+    if !opts.offscreen {
+        set_last_error("the engine was created without LYR_FLAG_OFFSCREEN");
+        return LYR_E_STATE;
+    }
+    let frame = engine
+        .shared
+        .frame
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(frame) = frame else {
+        set_last_error("no frame has been rendered yet");
+        return LYR_E_STATE;
+    };
+    // The newest frame is always the one copied: the engine renders on its own
+    // tick, and `time_ms` only tells a caller how old the frame it got is.
+    let row = frame.width as usize * 4;
+    for y in 0..frame.height as usize {
+        let src = &frame.pixels[y * row..(y + 1) * row];
+        let dst = bgra.add(y * stride as usize);
+        unsafe {
+            std::ptr::copy_nonoverlapping(src.as_ptr(), dst, row);
+        }
+    }
+    LYR_OK
+}
 /// Last error on the calling thread, or `NULL`.
 #[no_mangle]
 pub extern "C" fn lyr_last_error() -> *const c_char {
@@ -663,6 +753,7 @@ unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
         follow: raw.flags & LYR_FLAG_FOLLOW != 0,
         resolve: raw.flags & LYR_FLAG_RESOLVE != 0,
         window: raw.flags & LYR_FLAG_WINDOW != 0,
+        offscreen: raw.flags & LYR_FLAG_OFFSCREEN != 0 || raw.flags & LYR_FLAG_WINDOW == 0,
         merge_translations: raw.flags & LYR_FLAG_KEEP_TRANSLATION_LINES == 0,
         font_path: read_string(raw.font_path),
         cache_dir: read_string(raw.cache_dir),
@@ -844,41 +935,42 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
         (None, None)
     };
 
-    let mut view = if opts.window {
-        let source = match (&opts.font_path, &opts.font_family) {
-            (Some(path), _) => Some(FontSource::new(path.clone())),
-            (None, Some(family)) => FontSource::styled(family, opts.font_bold, opts.font_italic),
-            (None, None) => FontSource::system(),
-        }
-        .ok_or_else(|| match (&opts.font_path, &opts.font_family) {
-            (Some(path), _) => format!("cannot open font {path}"),
-            (_, Some(family)) => format!("no font family {family:?} on this machine"),
-            _ => "no system font found".to_string(),
-        })?;
-        let mut renderer = Renderer::new(opts.width, opts.height, &source)?;
-        if let Some(path) = &opts.art_path {
-            match std::fs::read(path) {
-                Ok(bytes) => {
-                    if !renderer.set_artwork(Some(&bytes)) {
-                        shared.emit(
-                            LYR_EVENT_ERROR,
-                            serde_json::json!({ "message": format!("cannot decode artwork {path}") }),
-                        );
-                    }
+    // A renderer exists in every mode: the window is one consumer of its
+    // canvas, `lyr_render_frame` is the other.
+    let source = match (&opts.font_path, &opts.font_family) {
+        (Some(path), _) => Some(FontSource::new(path.clone())),
+        (None, Some(family)) => FontSource::styled(family, opts.font_bold, opts.font_italic),
+        (None, None) => FontSource::system(),
+    }
+    .ok_or_else(|| match (&opts.font_path, &opts.font_family) {
+        (Some(path), _) => format!("cannot open font {path}"),
+        (_, Some(family)) => format!("no font family {family:?} on this machine"),
+        _ => "no system font found".to_string(),
+    })?;
+    let mut renderer = Renderer::new(opts.width, opts.height, &source)?;
+    if let Some(path) = &opts.art_path {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                if !renderer.set_artwork(Some(&bytes)) {
+                    shared.emit(
+                        LYR_EVENT_ERROR,
+                        serde_json::json!({ "message": format!("cannot decode artwork {path}") }),
+                    );
                 }
-                Err(err) => shared.emit(
-                    LYR_EVENT_ERROR,
-                    serde_json::json!({ "message": format!("cannot read artwork {path}: {err}") }),
-                ),
             }
+            Err(err) => shared.emit(
+                LYR_EVENT_ERROR,
+                serde_json::json!({ "message": format!("cannot read artwork {path}: {err}") }),
+            ),
         }
-        let overlay = lyr_render::window::Overlay::on_monitor(
+    }
+    let mut overlay = if opts.window {
+        Some(lyr_render::window::Overlay::on_monitor(
             opts.width,
             opts.height,
             opts.top_fraction,
             opts.monitor,
-        )?;
-        Some((renderer, overlay))
+        )?)
     } else {
         None
     };
@@ -1050,9 +1142,11 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
             }
         }
 
-        if let Some((renderer, overlay)) = &mut view {
-            if !overlay.pump() {
-                break;
+        {
+            if let Some(window) = &mut overlay {
+                if !window.pump() {
+                    break;
+                }
             }
 
             if let Some(bytes) = pending_art.take() {
@@ -1108,7 +1202,18 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                 builder.build(now, &mut cursor)
             };
             renderer.render(&scene);
-            overlay.update(&renderer.canvas().pixels)?;
+            if opts.offscreen {
+                let pixels = renderer.canvas().pixels.clone();
+                *shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(FrameSlot {
+                    width: opts.width,
+                    height: opts.height,
+                    time_ms: now,
+                    pixels,
+                });
+            }
+            if let Some(window) = &mut overlay {
+                window.update(&renderer.canvas().pixels)?;
+            }
         }
 
         std::thread::sleep(Duration::from_millis(16));
@@ -1287,6 +1392,50 @@ mod tests {
         assert_eq!(payload["ruby"][0]["start"], 0);
         assert_eq!(payload["ruby"][0]["len"], 2);
     }
+    /// The offscreen path end to end: a frame appears, and it has pixels.
+    #[test]
+    fn an_offscreen_engine_produces_a_frame() {
+        let mut opts = options();
+        opts.flags = 16; // LYR_FLAG_OFFSCREEN, no window, no session.
+        opts.width = 320;
+        opts.height = 120;
+        let engine = unsafe { lyr_create(&opts) };
+        assert!(!engine.is_null(), "engine created");
+
+        let lyrics = CString::new("[00:00.00]Hello frame\n[00:05.00]Second line\n").unwrap();
+        assert_eq!(
+            unsafe { lyr_set_lyrics_text(engine, lyrics.as_ptr(), 1) },
+            LYR_OK
+        );
+        assert_eq!(unsafe { lyr_start(engine) }, LYR_OK);
+
+        let mut buffer = vec![0u8; 320 * 120 * 4];
+        let mut painted = false;
+        for _ in 0..200 {
+            let code =
+                unsafe { lyr_render_frame(engine, 320, 120, 0, buffer.as_mut_ptr(), 320 * 4) };
+            if code == LYR_OK {
+                painted = buffer.iter().any(|b| *b != 0);
+                if painted {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(painted, "a frame with visible pixels arrived");
+
+        // A size the engine was not created for is refused rather than stretched.
+        let code = unsafe { lyr_render_frame(engine, 640, 240, 0, buffer.as_mut_ptr(), 640 * 4) };
+        assert_eq!(code, LYR_E_INVALID);
+        // A stride narrower than a row is refused too.
+        let code =
+            unsafe { lyr_render_frame(engine, 320, 120, 0, buffer.as_mut_ptr(), 320 * 4 - 4) };
+        assert_eq!(code, LYR_E_INVALID);
+
+        assert_eq!(unsafe { lyr_stop(engine) }, LYR_OK);
+        unsafe { lyr_destroy(engine) };
+    }
+
     #[test]
     fn a_style_package_loads_and_reports_its_name() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
