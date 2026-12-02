@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- The karaoke wipe runs the right way. Every glyph right of the boundary took the
+  sung colour, so the elapsed part of a line stayed pale and the tail lit up: a
+  line ended almost entirely unsung. The elapsed side is now the sung side, and
+  the test that pinned the old behaviour was rewritten to pin the new one.
+
 ## 0.5.0
 
 - Three more spectrum styles, taken from the families catalogued in the

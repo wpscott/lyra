@@ -256,10 +256,12 @@ impl Canvas {
                 // Glyphs wholly on one side of the band take the flat path.
                 let left = origin_x as f32;
                 let right = (origin_x + mask.width as i32) as f32;
+                // The elapsed part of the line is the sung colour, so everything
+                // left of the boundary is sung and everything right of it is not.
                 let pixel = match wipe {
                     None => color,
-                    Some(wipe) if left > wipe.x + wipe.feather * 0.5 => wipe.sung,
-                    Some(wipe) if right < wipe.x - wipe.feather * 0.5 => color,
+                    Some(wipe) if left > wipe.x + wipe.feather * 0.5 => color,
+                    Some(wipe) if right < wipe.x - wipe.feather * 0.5 => wipe.sung,
                     Some(wipe) => {
                         let x = (origin_x + gx as i32) as f32 + 0.5;
                         let edge = wipe.feather.max(0.0);
@@ -274,7 +276,7 @@ impl Canvas {
                         };
                         // Smoothstep keeps the leading and trailing edges soft.
                         let t = t * t * (3.0 - 2.0 * t);
-                        Color::lerp(color, wipe.sung, t)
+                        Color::lerp(wipe.sung, color, t)
                     }
                 };
                 self.blend(origin_x + gx as i32, origin_y + gy as i32, pixel, coverage);
@@ -851,22 +853,22 @@ mod tests {
     }
 
     #[test]
-    fn a_wipe_colours_the_far_side_of_the_boundary() {
+    fn a_wipe_lights_the_elapsed_side_of_the_boundary() {
         let Some(mut renderer) = renderer() else {
             return;
         };
         let base = Color::rgb(0.0, 0.0, 0.0);
         let sung = Color::rgb(1.0, 0.0, 0.0);
-        // Pixels to the right of the boundary are sung, so a boundary at the
-        // glyph's left edge lights the whole glyph and one at its right edge
-        // leaves it in the base colour.
-        let past = red_of(renderer.render(&wipe_scene(20.0, 0.0, base, sung)));
-        let ahead = red_of(renderer.render(&wipe_scene(120.0, 0.0, base, sung)));
+        // The elapsed part of the line is the sung colour, so a boundary past the
+        // glyph lights it and one before the glyph leaves it in the base colour.
+        // Rendering the same glyph at both boundaries is what pins the direction.
+        let behind = red_of(renderer.render(&wipe_scene(120.0, 0.0, base, sung)));
+        let ahead = red_of(renderer.render(&wipe_scene(20.0, 0.0, base, sung)));
         let sum = |values: &[u8]| values.iter().map(|v| *v as u32).sum::<u32>();
-        assert!(!past.is_empty(), "the glyph is drawn");
+        assert!(!behind.is_empty(), "the glyph is drawn");
         assert!(
-            sum(&past) > sum(&ahead) * 2,
-            "a boundary behind the glyph lights it"
+            sum(&behind) > sum(&ahead) * 2,
+            "a boundary past the glyph lights it"
         );
     }
 
