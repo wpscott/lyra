@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "Stream Reveal",
+  "palette": {
+    "sung": "#FFFFFF",
+    "unsung": "#FFFFFF26",
+    "idle": "#FFFFFF14",
+    "translation": "#FFFFFF8A"
+  },
+  "text": { "size_px": 60, "glow": 0.15, "shadow": false },
+  "layout": { "lines_ahead": 0, "anchor": 0.84, "margin_px": 40, "align": "right", "max_width_pct": 70 }
+}
