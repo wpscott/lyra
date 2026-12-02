@@ -1,0 +1,10 @@
+[package]
+name = "lyra-parse"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lyric format detection and parsers (LRC, enhanced LRC, Lyricify formats)"
+
+[dependencies]
+flate2 = "1.1.11"
+lyra-model = { path = "../lyra-model" }

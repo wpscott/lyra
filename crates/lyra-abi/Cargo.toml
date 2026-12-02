@@ -1,0 +1,27 @@
+[package]
+name = "lyra-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C ABI and shared-library entry points for the lyric overlay"
+
+[lib]
+name = "lyra_overlay"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lyra-model = { path = "../lyra-model" }
+lyra-parse = { path = "../lyra-parse" }
+lyra-clock = { path = "../lyra-clock" }
+lyra-scene = { path = "../lyra-scene" }
+lyra-style = { path = "../lyra-style" }
+lyra-render = { path = "../lyra-render" }
+lyra-resolve = { path = "../lyra-resolve" }
+lyra-smtc = { path = "../lyra-smtc" }
+serde_json = "1"
+
+[dev-dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+] }

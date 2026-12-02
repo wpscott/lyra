@@ -1,0 +1,17 @@
+[package]
+name = "lyra-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal C-style host that loads lyra_overlay.dll"
+
+[[bin]]
+name = "lyra-host"
+path = "src/main.rs"
+
+[dependencies]
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+] }

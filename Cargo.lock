@@ -200,112 +200,112 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "lyr-abi"
-version = "0.21.0"
+name = "lyra-abi"
+version = "1.0.0"
 dependencies = [
- "lyr-clock",
- "lyr-model",
- "lyr-parse",
- "lyr-render",
- "lyr-resolve",
- "lyr-scene",
- "lyr-smtc",
- "lyr-style",
+ "lyra-clock",
+ "lyra-model",
+ "lyra-parse",
+ "lyra-render",
+ "lyra-resolve",
+ "lyra-scene",
+ "lyra-smtc",
+ "lyra-style",
  "serde_json",
  "windows",
 ]
 
 [[package]]
-name = "lyr-cli"
-version = "0.21.0"
+name = "lyra-cli"
+version = "1.0.0"
 dependencies = [
- "lyr-clock",
- "lyr-model",
- "lyr-parse",
- "lyr-scene",
- "lyr-smtc",
+ "lyra-clock",
+ "lyra-model",
+ "lyra-parse",
+ "lyra-scene",
+ "lyra-smtc",
 ]
 
 [[package]]
-name = "lyr-clock"
-version = "0.21.0"
+name = "lyra-clock"
+version = "1.0.0"
 
 [[package]]
-name = "lyr-demo"
-version = "0.21.0"
+name = "lyra-demo"
+version = "1.0.0"
 dependencies = [
- "lyr-clock",
- "lyr-model",
- "lyr-parse",
- "lyr-render",
- "lyr-resolve",
- "lyr-scene",
- "lyr-smtc",
- "lyr-spectrum",
- "lyr-style",
+ "lyra-clock",
+ "lyra-model",
+ "lyra-parse",
+ "lyra-render",
+ "lyra-resolve",
+ "lyra-scene",
+ "lyra-smtc",
+ "lyra-spectrum",
+ "lyra-style",
  "serde_json",
 ]
 
 [[package]]
-name = "lyr-host"
-version = "0.21.0"
+name = "lyra-host"
+version = "1.0.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
-name = "lyr-model"
-version = "0.21.0"
+name = "lyra-model"
+version = "1.0.0"
 
 [[package]]
-name = "lyr-obs"
-version = "0.21.0"
+name = "lyra-obs"
+version = "1.0.0"
 dependencies = [
- "lyr-clock",
- "lyr-model",
- "lyr-parse",
- "lyr-render",
- "lyr-resolve",
- "lyr-scene",
- "lyr-smtc",
- "lyr-spectrum",
- "lyr-style",
+ "lyra-clock",
+ "lyra-model",
+ "lyra-parse",
+ "lyra-render",
+ "lyra-resolve",
+ "lyra-scene",
+ "lyra-smtc",
+ "lyra-spectrum",
+ "lyra-style",
  "windows",
 ]
 
 [[package]]
-name = "lyr-parse"
-version = "0.21.0"
+name = "lyra-parse"
+version = "1.0.0"
 dependencies = [
  "flate2",
- "lyr-model",
+ "lyra-model",
 ]
 
 [[package]]
-name = "lyr-players"
-version = "0.21.0"
+name = "lyra-players"
+version = "1.0.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
-name = "lyr-render"
-version = "0.21.0"
+name = "lyra-render"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "image",
- "lyr-model",
- "lyr-scene",
+ "lyra-model",
+ "lyra-scene",
  "windows",
 ]
 
 [[package]]
-name = "lyr-resolve"
-version = "0.21.0"
+name = "lyra-resolve"
+version = "1.0.0"
 dependencies = [
  "aes",
- "lyr-model",
- "lyr-parse",
+ "lyra-model",
+ "lyra-parse",
  "md-5",
  "serde",
  "serde_json",
@@ -313,31 +313,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "lyr-scene"
-version = "0.21.0"
+name = "lyra-scene"
+version = "1.0.0"
 dependencies = [
- "lyr-model",
+ "lyra-model",
 ]
 
 [[package]]
-name = "lyr-smtc"
-version = "0.21.0"
+name = "lyra-smtc"
+version = "1.0.0"
 dependencies = [
- "lyr-clock",
- "lyr-model",
- "lyr-players",
+ "lyra-clock",
+ "lyra-model",
+ "lyra-players",
  "windows",
 ]
 
 [[package]]
-name = "lyr-spectrum"
-version = "0.21.0"
+name = "lyra-spectrum"
+version = "1.0.0"
 
 [[package]]
-name = "lyr-style"
-version = "0.21.0"
+name = "lyra-style"
+version = "1.0.0"
 dependencies = [
- "lyr-scene",
+ "lyra-scene",
  "serde_json",
 ]
 

@@ -1,0 +1,32 @@
+[package]
+name = "lyra-smtc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "System media transport controls watcher feeding the lyric clock"
+
+[[bin]]
+name = "smtc-probe"
+path = "src/bin/smtc_probe.rs"
+
+[[bin]]
+name = "fake-player"
+path = "src/bin/fake_player.rs"
+
+[dependencies]
+lyra-players = { path = "../lyra-players" }
+lyra-model = { path = "../lyra-model" }
+lyra-clock = { path = "../lyra-clock" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media",
+    "Media_Control",
+    "Media_Core",
+    "Media_Playback",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+] }

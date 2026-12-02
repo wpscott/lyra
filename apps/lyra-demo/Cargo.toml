@@ -1,0 +1,24 @@
+[package]
+name = "lyra-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Renders a lyric frame to a PNG for inspection"
+
+[[bin]]
+name = "lyra-demo"
+path = "src/main.rs"
+
+[dependencies]
+lyra-model = { path = "../../crates/lyra-model" }
+lyra-clock = { path = "../../crates/lyra-clock" }
+lyra-parse = { path = "../../crates/lyra-parse" }
+lyra-render = { path = "../../crates/lyra-render" }
+lyra-spectrum = { path = "../../crates/lyra-spectrum" }
+lyra-scene = { path = "../../crates/lyra-scene" }
+lyra-style = { path = "../../crates/lyra-style" }
+serde_json = "1"
+lyra-resolve = { path = "../../crates/lyra-resolve" }
+
+[target.'cfg(windows)'.dependencies]
+lyra-smtc = { path = "../../crates/lyra-smtc" }

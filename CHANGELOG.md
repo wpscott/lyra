@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.0
+
+The project is Lyra. Every name follows: the folder, the crate prefixes
+(`lyra-model` … `lyra-players`), the binaries (`lyra-demo`, `lyra-cli`,
+`lyra-host`, `lyra-style`), the DLLs (`lyra_overlay.dll`, `lyra_obs.dll`), the ABI
+(`lyra_create`, `LYRA_EVENT_LINE`, `LyraOptions`), the OBS module and its plugin
+folder, the release archives, and the cache directory (`%LOCALAPPDATA%\lyra`).
+
+Two consequences worth knowing before upgrading:
+
+- **The ABI symbols changed.** A host built against `lyr_*` must be rebuilt; there
+  is no compat shim, and `lyra_abi_version()` still reports `1` because the shape
+  of the API did not change, only its names.
+- **The cache moved.** Lyrics cached under `lyric-overlay` are not read; the first
+  play of each song fetches again.
+
 ## 0.21.0
 
 - Per-line overrides: `"overrides": [{ "line": 1, "sung": …, "unsung": …,
@@ -12,7 +28,7 @@
 - `line_out`: a line fades out over `ms` after it ends. `Cursor::active` keeps the
   finished line on screen by design, so before this a long instrumental gap showed
   the last line at full strength until the next one replaced it.
-- `lyr-demo --watch` re-renders a frame whenever the style package changes, images
+- `lyra-demo --watch` re-renders a frame whenever the style package changes, images
   included, so tuning a colour no longer means retyping a command.
 - 379 tests.
 
@@ -41,7 +57,7 @@
 
 ## 0.17.0
 
-- `lyr-style`, a validator for style packages: `check <path>` reports missing
+- `lyra-style`, a validator for style packages: `check <path>` reports missing
   images, unknown anchors, oversized sprites and fields this build parses but does
   not draw, with exit codes `0` / `1` / `2` so it can run in a script;
   `list <directory>` shows what a directory holds. Every shipped package is
@@ -89,8 +105,8 @@
 ## 0.13.0
 
 - The OBS source has a **Style** combo. Packages are discovered under
-  `plugins/lyric_obs/data/styles/<name>/style.json` (and the legacy
-  `data/obs-plugins/lyric_obs/styles`), listed by folder name with `None` first,
+  `plugins/lyra_obs/data/styles/<name>/style.json` (and the legacy
+  `data/obs-plugins/lyra_obs/styles`), listed by folder name with `None` first,
   and a saved index that no longer exists falls back to `None` rather than to
   whichever package moved into its place.
 - Selecting a package applies it under the property values — colours, font size
@@ -120,7 +136,7 @@
   from. `Cmd::Sprite` carries the backend's slot index, and `Canvas::blit_sprite`
   draws it bilinearly with an opacity, at the image's own size when the style
   asks for one.
-- `lyr_set_sprite(engine, index, bytes, len)` uploads an image for a package
+- `lyra_set_sprite(engine, index, bytes, len)` uploads an image for a package
   decoration. Bytes are decoded on the runtime thread; loading a style clears the
   table so a reload starts clean.
 - `styles/rose-garden` ships a vine and a rose badge anchored to the panel's
@@ -142,37 +158,37 @@
 
 ## 0.9.0
 
-- `LYR_FLAG_OFFSCREEN` and `lyr_render_frame`: an engine can run with no window
+- `LYRA_FLAG_OFFSCREEN` and `lyra_render_frame`: an engine can run with no window
   and hand its frames to a host as premultiplied BGRA. The engine still renders
   on its own tick, so the caller copies the newest frame; a 1920×300 frame costs
   1.16 ms mean to copy in release (2.89 ms at 1920×1080), measured by
-  `lyr-host --offscreen`.
+  `lyra-host --offscreen`.
 - The renderer is now created in every mode, not only when a window exists —
   the window is one consumer of the canvas and the frame export is the other.
-- `lyr-host` grew an `--offscreen` mode that pulls frames, reports the copy cost
+- `lyra-host` grew an `--offscreen` mode that pulls frames, reports the copy cost
   and can dump the last frame, so the export is exercised by a foreign caller
   rather than only by unit tests.
 - 358 tests.
 
 ## 0.8.0
 
-- A `lyr-style` crate owns the style package schema: palettes, text, panel,
+- A `lyra-style` crate owns the style package schema: palettes, text, panel,
   layout, parts and decorations parse into typed values, every field this build
   cannot draw is reported as a warning rather than dropped, and the supported
   subset converts to a scene theme. Every package in `styles/` is parsed by a
   test, so the samples cannot drift from the schema.
-- `lyr_set_style`, `lyr_reload_style` and `lyr_style_json` are exported. Loading
-  parses on the calling thread and fails with `LYR_E_INVALID` and a reason;
-  unsupported fields arrive as `LYR_EVENT_ERROR` messages instead of failing the
+- `lyra_set_style`, `lyra_reload_style` and `lyra_style_json` are exported. Loading
+  parses on the calling thread and fails with `LYRA_E_INVALID` and a reason;
+  unsupported fields arrive as `LYRA_EVENT_ERROR` messages instead of failing the
   load. The runtime thread applies the package on its next frame, and an explicit
-  `LyrOptions` colour still wins over the package.
+  `LyraOptions` colour still wins over the package.
 - The preview tool now uses the same parser instead of its own, which deletes the
   second implementation the 0.6.0 gallery needed.
 - 357 tests.
 
 ## 0.7.0
 
-- `LYR_EVENT_LINE` carries the whole line: per-word timing in `words`, `ruby`
+- `LYRA_EVENT_LINE` carries the whole line: per-word timing in `words`, `ruby`
   (character offsets), `romanization`, and `role` (`lead`, `background`,
   `duet-left`, `duet-right`). A host can draw per-character effects from the
   event alone; background vocals arrive as their own lines with a role.
@@ -186,14 +202,14 @@
 
 ## 0.6.0
 
-- The preview tool reads a style package: `lyr-demo --style styles/folia-night`
+- The preview tool reads a style package: `lyra-demo --style styles/folia-night`
   applies palette, size, family and weight, glow, shadow, panel fill, layout and
   the translation ratio, and warns once for every field the renderer cannot draw
   yet. That makes the style schema testable without writing its real loader.
 - Four sample packages in `styles/`: the default look, an Apple-Music-like page,
   a gradient night theme and the stream samples' travelling emphasis, with a
   rendered gallery in the style plan.
-- `lyr-demo` gained `--spectrum-style` earlier in this cycle and now `--style`;
+- `lyra-demo` gained `--spectrum-style` earlier in this cycle and now `--style`;
   342 tests.
 
 ## 0.5.1
@@ -280,7 +296,7 @@ OBS plugin that fits OBS 33.
 
 - A 1000-track LRU in memory and the same bound on disk, least-recently-used
   eviction, one file per track plus an index.
-- A wrong match can be forgotten: `lyr-cache --forget` removes it and refuses
+- A wrong match can be forgotten: `lyra-cache --forget` removes it and refuses
   that exact document, and `--allow` trusts the track again.
 - Refusals are keyed by document digest, so a lyric the provider later fixes is
   accepted without anyone clearing a flag.
@@ -294,7 +310,7 @@ OBS plugin that fits OBS 33.
 - Transparent background by default, with an optional solid colour.
 - Buttons to forget and re-allow the playing track.
 - Labels and on-frame notices translated (en-US, zh-CN), language following
-  Windows with `LYR_OBS_LANG` as an override.
+  Windows with `LYRA_OBS_LANG` as an override.
 
 ### Player time
 
@@ -321,5 +337,5 @@ OBS plugin that fits OBS 33.
 
 The first release: LRC and enhanced LRC parsing, SMTC discovery and a clock that
 survives sparse reports, a layered click-through overlay, karaoke wipe, duet and
-bilingual layout, furigana, artwork backdrop, the C ABI (`lyric_overlay.dll`) and
-the first OBS source (`lyric_obs.dll`).
+bilingual layout, furigana, artwork backdrop, the C ABI (`lyra_overlay.dll`) and
+the first OBS source (`lyra_obs.dll`).

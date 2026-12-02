@@ -32,41 +32,41 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
     $dist = Join-Path $root "dist"
-    $overlay = Join-Path $dist "lyric-overlay-$Version"
-    $obs = Join-Path $dist "lyric-obs-$Version"
+    $overlay = Join-Path $dist "lyra-$Version"
+    $obs = Join-Path $dist "lyra-obs-$Version"
     Remove-Item -Recurse -Force $overlay, $obs -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path "$overlay\include" | Out-Null
     # OBS looks for <plugin-folder>\<plugin-folder>.dll, so the folder has to be
     # named after the module.
-    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyric_obs" | Out-Null
+    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyra_obs" | Out-Null
     New-Item -ItemType Directory -Force -Path "$obs\obs-plugins\64bit" | Out-Null
 
-    Copy-Item "target\release\lyric_overlay.dll" "$overlay\" -Force
-    Copy-Item "target\release\lyric_overlay.dll.lib" "$overlay\lyric_overlay.lib" -Force
-    Copy-Item "crates\lyr-abi\include\lyric_overlay.h" "$overlay\include\" -Force
+    Copy-Item "target\release\lyra_overlay.dll" "$overlay\" -Force
+    Copy-Item "target\release\lyra_overlay.dll.lib" "$overlay\lyra_overlay.lib" -Force
+    Copy-Item "crates\lyra-abi\include\lyra_overlay.h" "$overlay\include\" -Force
     Copy-Item "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE" $overlay -Force
 
     # OBS 33 and later: one folder per plugin, the module beside its data.
-    Copy-Item "target\release\lyric_obs.dll" "$obs\plugins\lyric_obs\" -Force
+    Copy-Item "target\release\lyra_obs.dll" "$obs\plugins\lyra_obs\" -Force
     # OBS 32 and earlier, still honoured until 34.
-    Copy-Item "target\release\lyric_obs.dll" "$obs\obs-plugins\64bit\" -Force
+    Copy-Item "target\release\lyra_obs.dll" "$obs\obs-plugins\64bit\" -Force
 
     # Locale files travel with the plugin: the new layout reads them from the
     # plugin folder, the legacy one from data\obs-plugins\<module>\locale.
-    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyric_obs\data\locale" | Out-Null
-    Copy-Item "crates\lyr-obs\data\locale\*.ini" "$obs\plugins\lyric_obs\data\locale\" -Force
+    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyra_obs\data\locale" | Out-Null
+    Copy-Item "crates\lyra-obs\data\locale\*.ini" "$obs\plugins\lyra_obs\data\locale\" -Force
     # Style packages travel with the plugin too: the source's Style list reads
     # them from data\styles, and the legacy layout from data\obs-plugins.
-    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyric_obs\data\styles" | Out-Null
-    Copy-Item "styles\*" "$obs\plugins\lyric_obs\data\styles\" -Recurse -Force
-    New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyric_obs\styles" | Out-Null
-    Copy-Item "styles\*" "$obs\data\obs-plugins\lyric_obs\styles\" -Recurse -Force
-    New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyric_obs\locale" | Out-Null
-    Copy-Item "crates\lyr-obs\data\locale\*.ini" "$obs\data\obs-plugins\lyric_obs\locale\" -Force
+    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyra_obs\data\styles" | Out-Null
+    Copy-Item "styles\*" "$obs\plugins\lyra_obs\data\styles\" -Recurse -Force
+    New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyra_obs\styles" | Out-Null
+    Copy-Item "styles\*" "$obs\data\obs-plugins\lyra_obs\styles\" -Recurse -Force
+    New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyra_obs\locale" | Out-Null
+    Copy-Item "crates\lyra-obs\data\locale\*.ini" "$obs\data\obs-plugins\lyra_obs\locale\" -Force
     Copy-Item "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE" $obs -Force
 
-    $overlayZip = Join-Path $dist "lyric-overlay-$Version.zip"
-    $obsZip = Join-Path $dist "lyric-obs-$Version.zip"
+    $overlayZip = Join-Path $dist "lyra-$Version.zip"
+    $obsZip = Join-Path $dist "lyra-obs-$Version.zip"
     Remove-Item $overlayZip, $obsZip -ErrorAction SilentlyContinue
     Compress-Archive -Path "$overlay\*" -DestinationPath $overlayZip
     # Both folders must sit at the archive root.

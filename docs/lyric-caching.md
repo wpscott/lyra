@@ -91,11 +91,11 @@ picks the same wrong document again. Forgetting therefore does two things —
 remove the lyric, and record the document that was served as refused.
 
 ```text
-lyr-cache                    what the cache holds
-lyr-cache --list             one line per cached track
-lyr-cache --forget "稻香"    forget it, and refuse the document it served
-lyr-cache --rejected         what has been refused
-lyr-cache --dir <path>       another profile's cache
+lyra-cache                    what the cache holds
+lyra-cache --list             one line per cached track
+lyra-cache --forget "稻香"    forget it, and refuse the document it served
+lyra-cache --rejected         what has been refused
+lyra-cache --dir <path>       another profile's cache
 ```
 
 `--forget` matches on title or artist in either order, because the hash includes
@@ -135,8 +135,8 @@ expiry timer, no wall clock.
 Two escapes remain for the case where the document is unchanged and still wrong:
 
 ```text
-lyr-cache --forget "稻香"    refuse the document being served
-lyr-cache --allow  "稻香"    clear every refusal for that track
+lyra-cache --forget "稻香"    refuse the document being served
+lyra-cache --allow  "稻香"    clear every refusal for that track
 ```
 
 `--allow` is what to reach for when a source has visibly fixed something and the
@@ -160,8 +160,8 @@ styling options:
 
 They act on the track that is playing, so the dialog has to be open while the
 wrong lyric is on screen. The plugin shares the on-disk cache with the CLI and
-`lyr-cache`, which means a lyric forgotten either way is forgotten in both — and
-a refusal recorded in OBS is visible to `lyr-cache --rejected`.
+`lyra-cache`, which means a lyric forgotten either way is forgotten in both — and
+a refusal recorded in OBS is visible to `lyra-cache --rejected`.
 
 One limit: the buttons repair the *cache*, not the memory of the running source.
 If a lyric is already on screen when the dialog opens, the forgotten track is
@@ -174,8 +174,8 @@ The plugin and the standalone overlay are separate programs with separate
 lifetimes, so each keeps its own cache and nothing needs configuring:
 
 ```text
-standalone   %LOCALAPPDATA%\lyric-overlay\lyrics
-OBS plugin   %LOCALAPPDATA%\lyric-overlay\obs\lyrics
+standalone   %LOCALAPPDATA%\lyra\lyrics
+OBS plugin   %LOCALAPPDATA%\lyra\obs\lyrics
 ```
 
 Both are created on first use, both hold a thousand tracks, and both fall back to
@@ -183,7 +183,7 @@ Both are created on first use, both hold a thousand tracks, and both fall back t
 path it chose to the OBS log once at load:
 
 ```text
-lyrics cached under C:\Users\zysco\AppData\Local\lyric-overlay\obs\lyrics
+lyrics cached under C:\Users\zysco\AppData\Local\lyra\obs\lyrics
 ```
 
 Repairing a lyric in one does not touch the other, which is the point: a wrong
@@ -191,6 +191,6 @@ match fixed while streaming should not silently change what the desktop overlay
 shows, and vice versa. The tool reaches either:
 
 ```text
-lyr-cache --obs --forget "稻香"    the plugin's cache
-lyr-cache --forget "稻香"          the standalone one
+lyra-cache --obs --forget "稻香"    the plugin's cache
+lyra-cache --forget "稻香"          the standalone one
 ```

@@ -17,11 +17,11 @@ Drop the folder in one of two places and it appears in the OBS source's **Style*
 list:
 
 ```text
-<obs>/plugins/lyric_obs/data/styles/rosalinda/      OBS 33 and later
-<obs>/data/obs-plugins/lyric_obs/styles/rosalinda/  OBS 32 and earlier
+<obs>/plugins/lyra_obs/data/styles/rosalinda/      OBS 33 and later
+<obs>/data/obs-plugins/lyra_obs/styles/rosalinda/  OBS 32 and earlier
 ```
 
-A host program loads it with `lyr_set_style("rosalinda")` instead.
+A host program loads it with `lyra_set_style("rosalinda")` instead.
 
 ## The shortest useful package
 
@@ -126,7 +126,7 @@ about twenty particles at under a third opacity disappears on real footage.
 ## Checking before you share
 
 ```bash
-cargo run -p lyr-style -- check styles/rosalinda
+cargo run -p lyra-style -- check styles/rosalinda
 ```
 
 ```text
@@ -142,13 +142,13 @@ It reports:
 - **warnings** for a field this build parses but does not draw, an oversized
   sprite, and an emit count above 512.
 
-Exit code `0` is clean, `1` warnings only, `2` errors. `lyr-style list styles`
+Exit code `0` is clean, `1` warnings only, `2` errors. `lyra-style list styles`
 lists what a directory holds.
 
 ## Previewing
 
 ```bash
-cargo run -p lyr-demo -- fixtures/bilingual.lrc --at 2200 \
+cargo run -p lyra-demo -- fixtures/bilingual.lrc --at 2200 \
     --out preview.png --width 1200 --height 360 --style styles/rosalinda/style.json
 ```
 
@@ -156,7 +156,7 @@ Add `--watch` to re-render whenever the package changes, which is the fastest wa
 to tune a colour:
 
 ```bash
-cargo run -p lyr-demo -- fixtures/bilingual.lrc --at 2200 --out preview.png \
+cargo run -p lyra-demo -- fixtures/bilingual.lrc --at 2200 --out preview.png \
     --width 1200 --height 360 --style styles/rosalinda/style.json --watch --seconds 600
 ```
 

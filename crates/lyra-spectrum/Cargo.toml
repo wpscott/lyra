@@ -1,0 +1,8 @@
+[package]
+name = "lyra-spectrum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Audio spectrum analysis for the lyric overlay's spectrum source"
+
+[dependencies]

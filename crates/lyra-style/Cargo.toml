@@ -1,0 +1,13 @@
+[package]
+name = "lyra-style"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Style packages for the lyric overlay: a JSON document plus images"
+
+[dependencies]
+lyra-scene = { path = "../lyra-scene" }
+serde_json = "1"
+[[bin]]
+name = "lyra-style"
+path = "src/bin/lyra-style.rs"
