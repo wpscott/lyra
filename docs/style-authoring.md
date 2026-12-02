@@ -140,6 +140,14 @@ cargo run -p lyr-demo -- fixtures/bilingual.lrc --at 2200 \
     --out preview.png --width 1200 --height 360 --style styles/rosalinda/style.json
 ```
 
+Add `--watch` to re-render whenever the package changes, which is the fastest way
+to tune a colour:
+
+```bash
+cargo run -p lyr-demo -- fixtures/bilingual.lrc --at 2200 --out preview.png \
+    --width 1200 --height 360 --style styles/rosalinda/style.json --watch --seconds 600
+```
+
 The preview applies the same fields the overlay does, and it prints the same
 "not drawn yet" warnings the engine would, so a preview cannot promise more than
 the renderer delivers. Two things previews will not show: a gradient inside a

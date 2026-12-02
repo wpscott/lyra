@@ -45,6 +45,7 @@ struct Args {
     spectrum: Option<String>,
     spectrum_style: i64,
     style: Option<String>,
+    watch: bool,
     frame: Option<String>,
     frame_at: u64,
     no_translations: bool,
@@ -320,6 +321,45 @@ fn main() -> ExitCode {
     let scene = builder.build(args.at, &mut cursor);
     renderer.render(&scene);
 
+    if args.watch {
+        let Some(style_path) = args.style.as_deref() else {
+            eprintln!("error: --watch needs --style: there is nothing else to watch");
+            return ExitCode::from(1);
+        };
+        let directory = std::path::Path::new(style_path)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(args.seconds.unwrap_or(600).max(1));
+        let mut last = package_stamp(style_path, &directory);
+        println!("watching {style_path}, writing {} on change", args.out);
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let stamp = package_stamp(style_path, &directory);
+            if stamp == last {
+                continue;
+            }
+            last = stamp;
+            match reload_style(style_path, &directory, &mut renderer, &mut theme) {
+                Ok(()) => {
+                    let scene = Builder::new(&lyrics, &theme, &metrics, args.width, args.height)
+                        .with_notice(args.notice.as_deref())
+                        .build(args.at, &mut cursor);
+                    renderer.render(&scene);
+                    let rgba = renderer.canvas().to_rgba();
+                    match lyr_render::png::write_file(&args.out, args.width, args.height, &rgba) {
+                        Ok(()) => {
+                            println!("re-rendered {} ({} glyphs)", args.out, scene.glyph_count())
+                        }
+                        Err(err) => eprintln!("error: cannot write {}: {err}", args.out),
+                    }
+                }
+                Err(message) => eprintln!("error: {message}"),
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
     let rgba = renderer.canvas().to_rgba();
     if let Err(err) = lyr_render::png::write_file(&args.out, args.width, args.height, &rgba) {
         eprintln!("error: cannot write {}: {err}", args.out);
@@ -337,6 +377,48 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Last-modified stamp of a package: the manifest and every file beside it.
+fn package_stamp(style_path: &str, directory: &std::path::Path) -> u64 {
+    let mut stamp = 0u64;
+    let mut fold = |path: &std::path::Path| {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(age) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    stamp = stamp.wrapping_add(age.as_nanos() as u64 ^ meta.len());
+                }
+            }
+        }
+    };
+    fold(std::path::Path::new(style_path));
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        fold(&entry.path());
+    }
+    stamp
+}
+
+/// Re-read a package after it changed on disk.
+fn reload_style(
+    style_path: &str,
+    directory: &std::path::Path,
+    renderer: &mut Renderer,
+    theme: &mut Theme,
+) -> Result<(), String> {
+    let style = lyr_style::Style::from_path(style_path).map_err(|err| err.message)?;
+    style.apply_to(theme);
+    renderer.clear_sprites();
+    for (index, image) in style.image_files().iter().enumerate() {
+        let file = directory.join(image);
+        match std::fs::read(&file) {
+            Ok(bytes) => {
+                if !renderer.set_sprite(index, &bytes) {
+                    return Err(format!("{} did not decode", file.display()));
+                }
+            }
+            Err(err) => return Err(format!("cannot read {}: {err}", file.display())),
+        }
+    }
+    Ok(())
+}
 /// `0xRRGGBB` or `#RRGGBB`.
 fn parse_hex_color(text: &str) -> Option<Color> {
     let hex = text.trim().trim_start_matches("0x").trim_start_matches('#');
@@ -404,6 +486,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         spectrum: None,
         spectrum_style: 0,
         style: None,
+        watch: false,
         frame: None,
         frame_at: 6,
     };
@@ -518,6 +601,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--style" => {
                 out.style = Some(value()?);
                 i += 2;
+            }
+            "--watch" => {
+                out.watch = true;
+                i += 1;
             }
             "--spectrum-style" => {
                 out.spectrum_style = value()?

@@ -141,6 +141,9 @@ impl Default for Decoration {
 pub struct Transition {
     pub fade_ms: u32,
     pub slide_px: f32,
+    /// Fade the line out over this long after it ends; zero keeps it on screen
+    /// at full strength until the next one replaces it.
+    pub out_ms: u32,
 }
 
 impl Default for Transition {
@@ -148,6 +151,7 @@ impl Default for Transition {
         Self {
             fade_ms: 220,
             slide_px: 12.0,
+            out_ms: 0,
         }
     }
 }
@@ -991,6 +995,16 @@ impl<'a> Builder<'a> {
             }
             _ => (1.0, 0.0),
         };
+        // The line stays after it ends — `Cursor::active` keeps it — so a fade out
+        // is the only thing that retires it before the next one arrives.
+        let exit_alpha = match self.theme.transition {
+            Some(transition) if transition.out_ms > 0 && time_ms > line.end_ms => {
+                let age = (time_ms - line.end_ms).min(transition.out_ms as i64) as f32;
+                1.0 - age / transition.out_ms as f32
+            }
+            _ => 1.0,
+        };
+        let enter_alpha = enter_alpha * exit_alpha.clamp(0.0, 1.0);
         let top = top + enter_dy;
         // The travelling emphasis scales one character and fades its neighbours;
         // the advances follow, so the line re-centres as the focus moves.
@@ -1708,12 +1722,53 @@ mod tests {
         assert!(bottom > top, "the romanisation sits below the translation");
     }
     #[test]
+    fn a_line_fades_out_after_it_ends() {
+        let mut lyrics = Lyrics {
+            lines: vec![
+                Line::from_syllables(vec![Syllable::new("one", 0, 1000)], Role::Lead),
+                Line::from_syllables(vec![Syllable::new("two", 6000, 1000)], Role::Lead),
+            ],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = Theme {
+            transition: Some(Transition {
+                fade_ms: 0,
+                slide_px: 0.0,
+                out_ms: 400,
+            }),
+            ..Theme::default()
+        };
+        let alpha = |scene: &Scene| -> f32 {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    Cmd::Glyph {
+                        layer: Layer::Text,
+                        color,
+                        ..
+                    } => Some(color.a),
+                    _ => None,
+                })
+                .unwrap_or(0.0)
+        };
+        // Still inside the line: full strength.
+        assert!(alpha(&build_at(&lyrics, &theme, 800)) > 0.9);
+        // 200 ms after it ended the line is half gone.
+        let fading = alpha(&build_at(&lyrics, &theme, 1200));
+        assert!((0.3..0.7).contains(&fading), "half faded, saw {fading}");
+        // 400 ms after it ended it is invisible, which is what retires it.
+        assert!(alpha(&build_at(&lyrics, &theme, 1500)) < 0.01);
+    }
+    #[test]
     fn a_line_fades_in_and_slides_up() {
         let lyrics = lyrics_with_two_lines();
         let theme = Theme {
             transition: Some(Transition {
                 fade_ms: 400,
                 slide_px: 20.0,
+                out_ms: 0,
             }),
             ..Theme::default()
         };

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.20.0
+
+- `line_out`: a line fades out over `ms` after it ends. `Cursor::active` keeps the
+  finished line on screen by design, so before this a long instrumental gap showed
+  the last line at full strength until the next one replaced it.
+- `lyr-demo --watch` re-renders a frame whenever the style package changes, images
+  included, so tuning a colour no longer means retyping a command.
+- 379 tests.
+
 ## 0.19.0
 
 - Romanisation. A line's `romanization` is drawn under the translation, smaller
