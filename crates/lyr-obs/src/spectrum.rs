@@ -315,6 +315,14 @@ unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
     inner.style = obs_data_get_int(settings, KEY_STYLE.as_ptr() as *const c_char);
     inner.sensitivity =
         obs_data_get_int(settings, KEY_SENSITIVITY.as_ptr() as *const c_char) as f32 / 100.0;
+    inner.low = crate::color::from_bgr(obs_data_get_int(
+        settings,
+        KEY_LOW.as_ptr() as *const c_char,
+    ));
+    inner.high = crate::color::from_bgr(obs_data_get_int(
+        settings,
+        KEY_HIGH.as_ptr() as *const c_char,
+    ));
     inner.background = if obs_data_get_bool(settings, KEY_BACKGROUND.as_ptr() as *const c_char) {
         Some(Color::rgba(0.03, 0.05, 0.09, 0.85))
     } else {
