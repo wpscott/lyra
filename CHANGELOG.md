@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0
+
+- Per-line overrides: `"overrides": [{ "line": 1, "sung": …, "unsung": …,
+  "size_px": … }]` styles one line differently from the rest, by its index in the
+  document. The last item of the style plan's S2 row.
+- 382 tests.
+
 ## 0.20.0
 
 - `line_out`: a line fades out over `ms` after it ends. `Cursor::active` keeps the

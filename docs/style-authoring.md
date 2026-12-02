@@ -78,6 +78,18 @@ is a gradient.
 | `effects.line_in` / `line_out` | parsed, not drawn yet |
 | `behaviour` / `filters` | host concerns; reported and ignored |
 
+## Per-line overrides
+
+```json
+"overrides": [
+  { "line": 1, "sung": "#E8D3A3", "unsung": "#F7EFE1C0", "size_px": 52 }
+]
+```
+
+`line` is the zero-based index in the document, which is what the `LINE` event
+reports. Use it for a chorus, a duet line, or a bridge that wants to look
+different; a line with no override keeps the theme.
+
 ## Decorations
 
 ```json
@@ -159,6 +171,8 @@ vertical room — render at the height you intend to use.
 Stated plainly, because a style author will hit these:
 
 - no font fallback chain, so a Latin-only family leaves CJK translations blank;
-- no per-line overrides, romanization or bottom line;
-- no line in/out transitions;
-- no animation of decorations (the `animation` field is ignored).
+- `parts.bottom_line` and `parts.interlude` are parsed and not drawn;
+- `layout.max_width_pct`, `layout.overflow`, `layout.fade_range_px`,
+  `text.letter_spacing_px` and `panel.padding` are parsed and not applied;
+- decorations do not animate (the `animation` field is ignored), and
+  `effects.line_in` accepts only `fade` and `fade-slide`.
