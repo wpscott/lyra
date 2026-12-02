@@ -149,6 +149,79 @@ impl Canvas {
         p[3] = ((alpha * 255.0 + p[3] as f32 * inv).clamp(0.0, 255.0)) as u8;
     }
 
+    /// Fill a rectangle with rounded corners, antialiased by coverage.
+    ///
+    /// The radius is clamped to half the shorter side, so a radius larger than
+    /// the box degrades to a stadium rather than drawing nonsense.
+    pub fn fill_round_rect(&mut self, rect: Rect, radius: f32, color: Color) {
+        if color.a <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        let radius = radius.max(0.0).min(rect.w.min(rect.h) * 0.5);
+        if radius <= 0.5 {
+            self.fill_rect(rect, color);
+            return;
+        }
+        let y0 = (rect.y.floor().max(0.0)) as i32;
+        let y1 = (rect.bottom().ceil()).min(self.height as f32) as i32;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let dy = if py < rect.y + radius {
+                rect.y + radius - py
+            } else if py > rect.bottom() - radius {
+                py - (rect.bottom() - radius)
+            } else {
+                0.0
+            };
+            let inset = if dy > 0.0 {
+                radius - (radius * radius - dy * dy).max(0.0).sqrt()
+            } else {
+                0.0
+            };
+            let left = rect.x + inset;
+            let right = rect.right() - inset;
+            self.fill_span(y, left, right, color);
+        }
+    }
+
+    /// A rounded panel: the border colour under the fill.
+    ///
+    /// Filling the outer shape and then the inset shape keeps the border
+    /// uniform through the corners and stays correct for a translucent fill,
+    /// which a "clear the middle" approach would not.
+    pub fn panel(&mut self, rect: Rect, radius: f32, fill: Color, border: Color, border_px: f32) {
+        let border_px = border_px.max(0.0).min(rect.w.min(rect.h) * 0.5);
+        if border_px > 0.0 && border.a > 0.0 {
+            self.fill_round_rect(rect, radius, border);
+            let inner = Rect::new(
+                rect.x + border_px,
+                rect.y + border_px,
+                rect.w - border_px * 2.0,
+                rect.h - border_px * 2.0,
+            );
+            self.fill_round_rect(inner, (radius - border_px).max(0.0), fill);
+        } else {
+            self.fill_round_rect(rect, radius, fill);
+        }
+    }
+    /// One horizontal run of a rounded shape, with fractional coverage at both ends.
+    fn fill_span(&mut self, y: i32, left: f32, right: f32, color: Color) {
+        if y < 0 || y >= self.height as i32 || right <= left {
+            return;
+        }
+        let start = left.floor().max(0.0) as i32;
+        let end = (right.ceil()).min(self.width as f32) as i32;
+        for x in start..end {
+            // Coverage is the overlap between the pixel and the run, which is
+            // what keeps a diagonal edge from looking like a staircase.
+            let px_left = (x as f32).max(left);
+            let px_right = ((x + 1) as f32).min(right);
+            let coverage = (px_right - px_left).clamp(0.0, 1.0);
+            if coverage > 0.0 {
+                self.blend(x, y, color, coverage);
+            }
+        }
+    }
     pub fn fill_rect(&mut self, rect: Rect, color: Color) {
         if color.a <= 0.0 {
             return;
@@ -509,6 +582,19 @@ impl Renderer {
                     }
                     touched = true;
                 }
+                Cmd::Panel {
+                    rect,
+                    radius,
+                    fill,
+                    border,
+                    border_px,
+                } => {
+                    // Blending over zeroed pixels gives the same result as the
+                    // empty-canvas fast path, and a panel has curved edges that
+                    // the fast path cannot express.
+                    canvas.panel(*rect, *radius, *fill, *border, *border_px);
+                    touched = true;
+                }
                 Cmd::Glyph {
                     rect,
                     ch,
@@ -634,6 +720,58 @@ mod tests {
     }
     /// The OBS source relies on this: no backdrop means a canvas whose empty
     /// pixels keep zero alpha, so OBS composites the text over the scene.
+    #[test]
+    fn a_panel_rounds_its_corners_and_keeps_its_centre() {
+        let mut canvas = Canvas::new(160, 120);
+        let fill = Color::rgb(1.0, 0.0, 0.0);
+        canvas.panel(
+            Rect::new(20.0, 20.0, 120.0, 80.0),
+            24.0,
+            fill,
+            Color::TRANSPARENT,
+            0.0,
+        );
+        let pixels = canvas.to_rgba();
+        let at = |x: usize, y: usize| pixels[(y * 160 + x) * 4 + 3];
+        assert_eq!(at(80, 60), 255, "the centre is opaque");
+        assert!(at(21, 21) < 40, "the corner stays clear");
+        assert!(at(80, 21) > 200, "the top edge is painted");
+        assert!(at(21, 60) > 200, "the left edge is painted");
+    }
+
+    #[test]
+    fn a_panel_border_sits_around_the_fill() {
+        let mut canvas = Canvas::new(160, 120);
+        let fill = Color::rgb(0.0, 0.0, 1.0);
+        let border = Color::rgb(1.0, 0.0, 0.0);
+        canvas.panel(Rect::new(20.0, 20.0, 120.0, 80.0), 12.0, fill, border, 4.0);
+        let pixels = canvas.to_rgba();
+        let at = |x: usize, y: usize| {
+            let i = (y * 160 + x) * 4;
+            (pixels[i] as u32, pixels[i + 1] as u32, pixels[i + 2] as u32)
+        };
+        let (r, g, b) = at(80, 22);
+        assert!(
+            r > 200 && b < 40,
+            "the border is red at the top edge: {r} {g} {b}"
+        );
+        let (r, g, b) = at(80, 60);
+        assert!(
+            b > 200 && r < 40,
+            "the fill is blue in the middle: {r} {g} {b}"
+        );
+    }
+
+    #[test]
+    fn a_panel_without_a_radius_matches_a_rect() {
+        let mut rounded = Canvas::new(160, 120);
+        let mut squared = Canvas::new(160, 120);
+        let color = Color::rgba(0.2, 0.4, 0.6, 0.8);
+        let rect = Rect::new(30.0, 25.0, 60.0, 40.0);
+        rounded.panel(rect, 0.0, color, Color::TRANSPARENT, 0.0);
+        squared.fill_rect(rect, color);
+        assert_eq!(rounded.to_rgba(), squared.to_rgba());
+    }
     #[test]
     fn a_scene_without_a_backdrop_stays_transparent() {
         let Some(mut renderer) = renderer() else {

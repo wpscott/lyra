@@ -171,6 +171,7 @@ fn parse_line(line: &str) -> Option<Line> {
         end_ms,
         text,
         translation: None,
+        romanization: None,
         syllables,
         role: Role::Lead,
         ruby: Vec::new(),

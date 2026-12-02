@@ -77,6 +77,10 @@ struct Block {
 fn parse_paragraph(block: &Block) -> Option<Line> {
     let translation_role = role_of(&block.attrs).as_deref() == Some("x-translation");
     let background_role = role_of(&block.attrs).as_deref() == Some("x-bg");
+    let roman_role = matches!(
+        role_of(&block.attrs).as_deref(),
+        Some("x-roman") | Some("x-romanization")
+    );
 
     let mut syllables = Vec::new();
     for span in elements(&block.inner, "span") {
@@ -133,11 +137,13 @@ fn parse_paragraph(block: &Block) -> Option<Line> {
     } else {
         None
     };
+    let romanization = if roman_role { Some(text.clone()) } else { None };
     Some(Line {
         start_ms,
         end_ms,
         text,
         translation,
+        romanization,
         syllables,
         role,
         ruby: Vec::new(),

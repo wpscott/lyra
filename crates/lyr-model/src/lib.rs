@@ -61,6 +61,17 @@ impl Role {
     pub fn is_background(self) -> bool {
         matches!(self, Role::Background)
     }
+
+    /// Stable name for the event stream: `lead`, `background`, `duet-left`,
+    /// `duet-right`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Lead => "lead",
+            Role::Background => "background",
+            Role::DuetLeft => "duet-left",
+            Role::DuetRight => "duet-right",
+        }
+    }
 }
 
 /// One timed fragment of a line.
@@ -112,6 +123,9 @@ pub struct Line {
     pub end_ms: i64,
     pub text: String,
     pub translation: Option<String>,
+    /// Romanised text when a source supplies one (TTML `ttm:role="x-roman"`,
+    /// Apple Music transliterations). Never synthesised here.
+    pub romanization: Option<String>,
     pub syllables: Vec<Syllable>,
     pub role: Role,
     pub ruby: Vec<Ruby>,
@@ -125,6 +139,7 @@ impl Line {
             end_ms: end_ms.max(start_ms),
             text: text.into(),
             translation: None,
+            romanization: None,
             syllables: Vec::new(),
             role: Role::Lead,
             ruby: Vec::new(),
@@ -149,6 +164,7 @@ impl Line {
             end_ms,
             text,
             translation: None,
+            romanization: None,
             syllables,
             role,
             ruby: Vec::new(),

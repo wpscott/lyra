@@ -194,6 +194,46 @@ thread_local! {
     static LAST_ERROR: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
 }
 
+/// The `LYR_EVENT_LINE` payload.
+///
+/// Words carry per-fragment timing so a host can draw per-character effects
+/// without parsing the text again; `ruby` indexes the line's characters, and
+/// `role` says which voice the line belongs to.
+fn line_payload(index: usize, line: &lyr_model::Line) -> serde_json::Value {
+    let words: Vec<serde_json::Value> = line
+        .syllables
+        .iter()
+        .map(|syllable| {
+            serde_json::json!({
+                "text": syllable.text,
+                "start_ms": syllable.start_ms,
+                "end_ms": syllable.end_ms(),
+            })
+        })
+        .collect();
+    let ruby: Vec<serde_json::Value> = line
+        .ruby
+        .iter()
+        .map(|ruby| {
+            serde_json::json!({
+                "start": ruby.start,
+                "len": ruby.len,
+                "reading": ruby.reading,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "index": index,
+        "start_ms": line.start_ms,
+        "end_ms": line.end_ms,
+        "text": line.text,
+        "translation": line.translation,
+        "romanization": line.romanization,
+        "role": line.role.as_str(),
+        "words": words,
+        "ruby": ruby,
+    })
+}
 fn set_last_error(message: &str) {
     let text = CString::new(message).unwrap_or_else(|_| CString::new("error").unwrap());
     LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(text));
@@ -869,17 +909,7 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
         if index != last_line {
             last_line = index;
             if let (Some(lyrics), Some(index)) = (current.as_ref(), index) {
-                let line = &lyrics.lines[index];
-                shared.emit(
-                    LYR_EVENT_LINE,
-                    serde_json::json!({
-                        "index": index,
-                        "start_ms": line.start_ms,
-                        "end_ms": line.end_ms,
-                        "text": line.text,
-                        "translation": line.translation,
-                    }),
-                );
+                shared.emit(LYR_EVENT_LINE, line_payload(index, &lyrics.lines[index]));
             }
         }
 
@@ -1056,6 +1086,41 @@ mod tests {
         unsafe { lyr_destroy(engine) };
     }
 
+    #[test]
+    fn line_payload_carries_words_ruby_and_romanization() {
+        use lyr_model::{Line, Role, Ruby, Syllable};
+
+        let mut line = Line::from_syllables(
+            vec![
+                Syllable::new("Hel", 1_000, 300),
+                Syllable::new("lo", 1_300, 200),
+            ],
+            Role::DuetLeft,
+        );
+        line.translation = Some("你好".into());
+        line.romanization = Some("haro".into());
+        line.ruby.push(Ruby {
+            start: 0,
+            len: 2,
+            reading: "ハロー".into(),
+        });
+
+        let payload = line_payload(3, &line);
+        assert_eq!(payload["index"], 3);
+        assert_eq!(payload["text"], "Hello");
+        assert_eq!(payload["start_ms"], 1_000);
+        assert_eq!(payload["end_ms"], 1_500);
+        assert_eq!(payload["translation"], "你好");
+        assert_eq!(payload["romanization"], "haro");
+        assert_eq!(payload["role"], "duet-left");
+        assert_eq!(payload["words"][0]["text"], "Hel");
+        assert_eq!(payload["words"][0]["start_ms"], 1_000);
+        assert_eq!(payload["words"][0]["end_ms"], 1_300);
+        assert_eq!(payload["words"][1]["start_ms"], 1_300);
+        assert_eq!(payload["ruby"][0]["reading"], "ハロー");
+        assert_eq!(payload["ruby"][0]["start"], 0);
+        assert_eq!(payload["ruby"][0]["len"], 2);
+    }
     #[test]
     fn events_reach_the_callback() {
         unsafe extern "C" fn on_event(user: *mut c_void, kind: i32, _json: *const c_char) {

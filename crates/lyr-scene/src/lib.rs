@@ -146,6 +146,12 @@ pub struct Theme {
     pub center_vertically: bool,
     /// Optional panel behind the lyrics. `None` keeps the overlay transparent.
     pub backdrop: Option<Color>,
+    /// Corner radius of the backdrop panel, in pixels. Zero keeps the square
+    /// rectangle the overlay shipped with.
+    pub panel_radius: f32,
+    /// Border drawn around the panel, plus its width in pixels.
+    pub panel_border: Option<Color>,
+    pub panel_border_px: f32,
     /// Draw the current album art behind the lyrics when the backend has it.
     pub artwork: bool,
     /// Blur radius for the artwork backdrop, in canvas pixels.
@@ -175,6 +181,9 @@ impl Default for Theme {
             anchor: 0.62,
             center_vertically: false,
             backdrop: None,
+            panel_radius: 0.0,
+            panel_border: None,
+            panel_border_px: 0.0,
             artwork: true,
             artwork_blur: 32.0,
             artwork_scrim: 0.6,
@@ -268,6 +277,15 @@ pub enum Cmd {
         rect: Rect,
         color: Color,
     },
+    /// A panel behind the text: a rounded rectangle, optionally with a border.
+    /// A style package describes this; `radius` and `border_px` are in pixels.
+    Panel {
+        rect: Rect,
+        radius: f32,
+        fill: Color,
+        border: Color,
+        border_px: f32,
+    },
     Glyph {
         rect: Rect,
         ch: char,
@@ -352,7 +370,7 @@ impl Scene {
             .iter()
             .filter(|c| match c {
                 Cmd::Glyph { layer: l, .. } => *l == layer,
-                Cmd::Rect { .. } | Cmd::Backdrop { .. } => false,
+                Cmd::Rect { .. } | Cmd::Panel { .. } | Cmd::Backdrop { .. } => false,
             })
             .collect()
     }
@@ -382,6 +400,29 @@ impl Scene {
                 Cmd::Rect { rect, color } => out.push_str(&format!(
                     "rect {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2}\n",
                     rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a
+                )),
+                Cmd::Panel {
+                    rect,
+                    radius,
+                    fill,
+                    border,
+                    border_px,
+                } => out.push_str(&format!(
+                    "panel {:.1} {:.1} {:.1} {:.1} r={:.1} {:.2} {:.2} {:.2} {:.2} b={:.2} {:.2} {:.2} {:.2} bp={:.1}\n",
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    radius,
+                    fill.r,
+                    fill.g,
+                    fill.b,
+                    fill.a,
+                    border.r,
+                    border.g,
+                    border.b,
+                    border.a,
+                    border_px
                 )),
                 Cmd::Glyph {
                     rect,
@@ -472,10 +513,27 @@ impl<'a> Builder<'a> {
         }
 
         if let Some(backdrop) = self.theme.backdrop {
-            scene.cmds.push(Cmd::Rect {
-                rect: Rect::new(0.0, 0.0, self.width as f32, self.height as f32),
-                color: backdrop,
-            });
+            let rect = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+            let border = self.theme.panel_border.unwrap_or(Color::TRANSPARENT);
+            let border_px = if self.theme.panel_border.is_some() {
+                self.theme.panel_border_px
+            } else {
+                0.0
+            };
+            if self.theme.panel_radius > 0.0 || border_px > 0.0 {
+                scene.cmds.push(Cmd::Panel {
+                    rect,
+                    radius: self.theme.panel_radius,
+                    fill: backdrop,
+                    border,
+                    border_px,
+                });
+            } else {
+                scene.cmds.push(Cmd::Rect {
+                    rect,
+                    color: backdrop,
+                });
+            }
         }
 
         let Some(idx) = cursor.active(&self.lyrics.lines, time_ms) else {

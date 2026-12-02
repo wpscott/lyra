@@ -38,7 +38,7 @@ extern "C" {
 #define LYR_EVENT_READY 1   /* {"width":..,"height":..,"window":bool} */
 #define LYR_EVENT_TRACK 2   /* {"title","artist","album","duration_ms","app"} */
 #define LYR_EVENT_LYRICS 3  /* {"source","lines","detail"} or {"source":null,"lines":0} */
-#define LYR_EVENT_LINE 4    /* {"index","start_ms","end_ms","text","translation"} */
+#define LYR_EVENT_LINE 4    /* {"index","start_ms","end_ms","text","translation","romanization","role","words":[{"text","start_ms","end_ms"}],"ruby":[{"start","len","reading"}]} */
 #define LYR_EVENT_CLOSED 5  /* session went away */
 #define LYR_EVENT_ERROR 6   /* {"message": "..."} */
 #define LYR_EVENT_STOPPED 7 /* runtime thread finished */
@@ -47,6 +47,16 @@ extern "C" {
 #define LYR_FLAG_FOLLOW 1u  /* read the system media session */
 #define LYR_FLAG_RESOLVE 2u /* look lyrics up (local, cache, LRCLIB) */
 #define LYR_FLAG_WINDOW 4u  /* present a layered window */
+
+/*
+ * Event payloads are UTF-8 JSON, valid only for the duration of the callback.
+ *
+ * LYR_EVENT_LINE carries the whole line: `words` is the per-fragment timing
+ * (empty for a line-synced source), `ruby` indexes `text` by character
+ * (`start`/`len`), and `role` is one of "lead", "background", "duet-left",
+ * "duet-right". A style or a host can draw per-character effects from this
+ * event alone.
+ */
 
 typedef struct LyrEngine LyrEngine;
 

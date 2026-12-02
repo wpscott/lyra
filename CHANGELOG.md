@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0
+
+- `LYR_EVENT_LINE` carries the whole line: per-word timing in `words`, `ruby`
+  (character offsets), `romanization`, and `role` (`lead`, `background`,
+  `duet-left`, `duet-right`). A host can draw per-character effects from the
+  event alone; background vocals arrive as their own lines with a role.
+- TTML `ttm:role="x-roman"` and `x-romanization` now parse into
+  `Line::romanization` instead of being dropped.
+- The scene can draw a rounded panel: `Cmd::Panel` with radius, fill, border and
+  border width, rendered by `Canvas::panel`. The preview tool applies
+  `panel.radius_px` and `panel.border` from a style package, so the samples in
+  `styles/` now show real rounded corners.
+- 346 tests.
+
 ## 0.6.0
 
 - The preview tool reads a style package: `lyr-demo --style styles/folia-night`
