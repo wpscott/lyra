@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0
+
+- Two-stop gradients on the lyric text. `Gradient { from, to, x0, x1 }` carries
+  the line's span rather than a per-glyph one, so the colour runs continuously
+  through the words, and `Canvas::blit_gradient` samples it per pixel with the
+  karaoke wipe still taking the elapsed side. A style's `palette.sung` stops or
+  its `text.gradient` feed it, and the "gradients are not drawn yet" warning is
+  gone.
+- `pink-outline` now shows the recording's actual treatment: a pink ramp inside a
+  white stroke.
+- 364 tests.
+
 ## 0.11.0
 
 - Decorations: `Theme::decorations` places sprites against the frame, the panel,

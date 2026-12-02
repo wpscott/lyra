@@ -25,7 +25,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
-use lyr_scene::{Cmd, Color, Layer, Rect, Scene, TextMetrics, Wipe};
+use lyr_scene::{Cmd, Color, Gradient, Layer, Rect, Scene, TextMetrics, Wipe};
 
 pub mod spectrum;
 
@@ -356,6 +356,57 @@ impl Canvas {
         self.blit_wipe(mask, pen_x, baseline_y, color, None);
     }
 
+    /// Draw a mask with a colour ramp, and the wipe on top when it is present.
+    ///
+    /// The ramp is sampled per pixel from the line's span, so a glyph on the
+    /// left of the line is not the same colour as the same glyph on the right.
+    pub fn blit_gradient(
+        &mut self,
+        mask: &GlyphMask,
+        pen_x: f32,
+        baseline_y: f32,
+        color: Color,
+        gradient: Gradient,
+        wipe: Option<&Wipe>,
+    ) {
+        let origin_x = pen_x.round() as i32 + mask.left;
+        let origin_y = baseline_y.round() as i32 + mask.top;
+        for gy in 0..mask.height {
+            for gx in 0..mask.width {
+                let coverage = mask.sample(gx, gy) as f32 / 255.0;
+                if coverage <= 0.0 {
+                    continue;
+                }
+                let x = (origin_x + gx as i32) as f32 + 0.5;
+                // The ramp is the sung colour: the elapsed part of the line wears
+                // the gradient, the rest keeps the unsung colour it was given.
+                let base = color;
+                let sung = gradient.at(x);
+                let left = origin_x as f32;
+                let right = (origin_x + mask.width as i32) as f32;
+                let pixel = match wipe {
+                    None => base,
+                    Some(wipe) if left > wipe.x + wipe.feather * 0.5 => base,
+                    Some(wipe) if right < wipe.x - wipe.feather * 0.5 => sung,
+                    Some(wipe) => {
+                        let edge = wipe.feather.max(0.0);
+                        let t = if edge <= 0.0 {
+                            if x >= wipe.x {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            ((x - (wipe.x - edge * 0.5)) / edge).clamp(0.0, 1.0)
+                        };
+                        let t = t * t * (3.0 - 2.0 * t);
+                        Color::lerp(sung, base, t)
+                    }
+                };
+                self.blend(origin_x + gx as i32, origin_y + gy as i32, pixel, coverage);
+            }
+        }
+    }
     /// Draw a mask, blending from `color` to the wipe colour across the
     /// boundary. `None` draws a flat glyph.
     pub fn blit_wipe(
@@ -686,6 +737,7 @@ impl Renderer {
                     size_px,
                     wipe,
                     stroke_px,
+                    gradient,
                 } => {
                     if *layer == Layer::Shadow && color.a <= 0.0 {
                         continue;
@@ -702,7 +754,17 @@ impl Renderer {
                         }
                     });
                     if let Some(mask) = mask.as_ref() {
-                        canvas.blit_wipe(mask, rect.x, baseline, *color, wipe.as_ref());
+                        match gradient {
+                            Some(gradient) => canvas.blit_gradient(
+                                mask,
+                                rect.x,
+                                baseline,
+                                *color,
+                                *gradient,
+                                wipe.as_ref(),
+                            ),
+                            None => canvas.blit_wipe(mask, rect.x, baseline, *color, wipe.as_ref()),
+                        }
                     }
                 }
             }
@@ -1208,6 +1270,7 @@ mod tests {
                 size_px: 60.0,
                 wipe: Some(Wipe { x, feather, sung }),
                 stroke_px: 0.0,
+                gradient: None,
             }],
         }
     }
