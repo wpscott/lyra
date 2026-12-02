@@ -5,6 +5,7 @@ members = [
     "crates/lyr-parse",
     "crates/lyr-clock",
     "crates/lyr-scene",
+    "crates/lyr-style",
     "crates/lyr-smtc",
     "crates/lyr-render",
     "crates/lyr-resolve",
@@ -18,7 +19,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 

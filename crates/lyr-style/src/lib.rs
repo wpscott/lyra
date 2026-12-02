@@ -1,0 +1,753 @@
+//! Style packages: a JSON document plus images.
+//!
+//! A package is data, never code. This crate parses it into typed values,
+//! reports what it cannot honour instead of failing silently, and converts the
+//! supported subset into a [`lyr_scene::Theme`].
+
+use std::fmt;
+use std::path::Path;
+
+use lyr_scene::{Align, Color, Shadow, Theme};
+
+/// Schema version this build understands.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Why a package was rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleError {
+    pub message: String,
+}
+
+impl StyleError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for StyleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for StyleError {}
+
+/// A parsed style package.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Style {
+    pub name: String,
+    pub palette: Palette,
+    pub text: TextStyle,
+    pub panel: PanelStyle,
+    pub layout: LayoutStyle,
+    pub parts: Parts,
+    /// Pictures the package references, in declaration order. The renderer
+    /// resolves them by `image`; a missing file is a warning, not an error, so a
+    /// package still renders its text without its art.
+    pub decorations: Vec<Decoration>,
+    /// Everything the package asked for that this build cannot draw yet.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Palette {
+    /// Colour stops; the first is used until gradients exist.
+    pub sung: Vec<Color>,
+    pub unsung: Option<Color>,
+    pub idle: Option<Color>,
+    pub translation: Option<Color>,
+    pub accent: Option<Color>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextStyle {
+    pub family: Option<String>,
+    pub fallback_family: Option<String>,
+    pub size_px: Option<f32>,
+    pub bold: bool,
+    pub italic: bool,
+    pub glow: Option<f32>,
+    pub shadow: Option<Option<Shadow>>,
+    pub has_outline: bool,
+    pub gradient: Vec<Color>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PanelStyle {
+    pub fill: Option<Color>,
+    pub radius_px: f32,
+    pub border: Option<Color>,
+    pub border_px: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutStyle {
+    pub lines_ahead: usize,
+    pub anchor: f32,
+    pub margin_px: f32,
+    pub align: Align,
+    /// Not honoured yet: the builder wraps nothing.
+    pub max_width_pct: f32,
+}
+
+impl Default for LayoutStyle {
+    fn default() -> Self {
+        Self {
+            lines_ahead: 1,
+            anchor: 0.62,
+            margin_px: 80.0,
+            align: Align::Center,
+            max_width_pct: 100.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub size_pct: f32,
+    pub opacity: f32,
+}
+
+impl Default for Part {
+    fn default() -> Self {
+        Self {
+            size_pct: 100.0,
+            opacity: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Parts {
+    pub translation: Option<Part>,
+    pub romanization: Option<Part>,
+    pub interlude: Option<Part>,
+    pub bottom_line: Option<Part>,
+}
+
+/// A sprite the package wants drawn, anchored to a layout box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoration {
+    pub image: String,
+    /// `panel.top-left`, `line.center`, `frame.bottom`, … One of the nine
+    /// compass points of a named box.
+    pub anchor: String,
+    pub offset_px: (f32, f32),
+    pub size_px: (f32, f32),
+    /// `under-text` or `over-text`.
+    pub layer: DecorationLayer,
+    pub opacity: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecorationLayer {
+    UnderText,
+    OverText,
+}
+
+impl Style {
+    /// The look the overlay ships, expressed as a package.
+    pub fn default_style() -> Self {
+        Self {
+            name: "Default".into(),
+            palette: Palette::default(),
+            text: TextStyle {
+                size_px: Some(56.0),
+                ..TextStyle::default()
+            },
+            panel: PanelStyle::default(),
+            layout: LayoutStyle::default(),
+            parts: Parts::default(),
+            decorations: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    /// Parse a package from JSON text.
+    pub fn from_json(text: &str) -> Result<Self, StyleError> {
+        let value: serde_json::Value = serde_json::from_str(text)
+            .map_err(|err| StyleError::new(format!("not valid JSON: {err}")))?;
+        Self::from_value(&value)
+    }
+
+    /// Read and parse a package from a `style.json` path.
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, StyleError> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path)
+            .map_err(|err| StyleError::new(format!("cannot read {}: {err}", path.display())))?;
+        // The path is reported with the parse failure, so an author knows which
+        // file to open rather than which line of which buffer.
+        Self::from_json(&text)
+            .map_err(|err| StyleError::new(format!("{}: {}", path.display(), err.message)))
+    }
+
+    fn from_value(value: &serde_json::Value) -> Result<Self, StyleError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| StyleError::new("the package must be a JSON object"))?;
+        let mut warnings = Vec::new();
+
+        let version = object
+            .get("version")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(SCHEMA_VERSION as u64);
+        if version != SCHEMA_VERSION as u64 {
+            return Err(StyleError::new(format!(
+                "schema version {version} is not {SCHEMA_VERSION}"
+            )));
+        }
+
+        let name = object
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Untitled")
+            .to_string();
+
+        for key in object.keys() {
+            if !matches!(
+                key.as_str(),
+                "version"
+                    | "name"
+                    | "palette"
+                    | "text"
+                    | "panel"
+                    | "layout"
+                    | "parts"
+                    | "decorations"
+                    | "effects"
+                    | "behaviour"
+                    | "filters"
+            ) {
+                warnings.push(format!("unknown key {key:?}"));
+            }
+        }
+
+        let palette = parse_palette(object.get("palette"), &mut warnings)?;
+        let text = parse_text(object.get("text"), &mut warnings)?;
+        let panel = parse_panel(object.get("panel"), &mut warnings)?;
+        let layout = parse_layout(object.get("layout"), &mut warnings)?;
+        let parts = parse_parts(object.get("parts"), &mut warnings)?;
+        let decorations = parse_decorations(object.get("decorations"), &mut warnings)?;
+
+        if let Some(effects) = object.get("effects") {
+            for key in ["emit", "interlude", "emphasis", "line_in", "line_out"] {
+                if effects.get(key).is_some() {
+                    warnings.push(format!("effects.{key} is not drawn yet"));
+                }
+            }
+        }
+        if object.get("filters").is_some() {
+            warnings.push("filters are not applied yet".into());
+        }
+        if object.get("behaviour").is_some() {
+            warnings.push("behaviour is handled by the host, not the renderer".into());
+        }
+
+        Ok(Self {
+            name,
+            palette,
+            text,
+            panel,
+            layout,
+            parts,
+            decorations,
+            warnings,
+        })
+    }
+
+    /// Convert the supported subset into a fresh theme.
+    ///
+    /// `base_font_px` is the height-derived size the overlay uses when a package
+    /// does not name one; a package that does wins.
+    pub fn to_theme(&self, base_font_px: f32) -> Theme {
+        let mut theme = Theme {
+            font_px: base_font_px.clamp(8.0, 400.0),
+            ..Theme::default()
+        };
+        self.apply_to(&mut theme);
+        theme
+    }
+
+    /// Layer the package over an existing theme.
+    ///
+    /// Only fields the package names are touched, so a host can start from its
+    /// own base (options, window defaults) and let the package override it.
+    pub fn apply_to(&self, theme: &mut Theme) {
+        if let Some(size) = self.text.size_px {
+            theme.font_px = size.clamp(8.0, 400.0);
+        }
+        if let Some(stop) = self.palette.sung.first() {
+            theme.sung = *stop;
+        }
+        if let Some(color) = self.palette.unsung {
+            theme.unsung = color;
+        }
+        if let Some(color) = self.palette.idle {
+            // The idle colour keeps its own alpha: styles rely on a faint
+            // next-line preview, and the default's alpha would override it.
+            theme.idle = color;
+        }
+        if let Some(color) = self.palette.translation {
+            theme.translation = color;
+        }
+        if let Some(glow) = self.text.glow {
+            theme.glow = glow.clamp(0.0, 1.0);
+        }
+        if let Some(shadow) = self.text.shadow {
+            theme.shadow = shadow;
+        }
+        if let Some(fill) = self.panel.fill {
+            theme.backdrop = Some(fill);
+        }
+        theme.panel_radius = self.panel.radius_px.max(0.0);
+        theme.panel_border = self.panel.border;
+        theme.panel_border_px = self.panel.border_px.max(0.0);
+        theme.anchor = self.layout.anchor.clamp(0.0, 1.0);
+        theme.margin_px = self.layout.margin_px.max(0.0);
+        theme.lines_ahead = self.layout.lines_ahead.min(8);
+        theme.align = self.layout.align;
+        theme.translation_px = theme.font_px
+            * self
+                .parts
+                .translation
+                .as_ref()
+                .map(|p| p.size_pct)
+                .unwrap_or(100.0)
+            / 100.0;
+    }
+}
+fn hex(text: &str) -> Option<Color> {
+    let hex = text.trim().trim_start_matches("0x").trim_start_matches('#');
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    let channel = |shift: u32| ((value >> shift) & 0xFF) as f32 / 255.0;
+    match hex.len() {
+        6 => Some(Color::rgb(channel(16), channel(8), channel(0))),
+        8 => Some(Color::rgba(
+            channel(24),
+            channel(16),
+            channel(8),
+            channel(0),
+        )),
+        _ => None,
+    }
+}
+
+fn color(value: &serde_json::Value) -> Option<Color> {
+    value.as_str().and_then(hex)
+}
+
+fn stops(value: &serde_json::Value) -> Option<Vec<Color>> {
+    match value {
+        serde_json::Value::String(text) => hex(text).map(|c| vec![c]),
+        serde_json::Value::Array(items) => {
+            let colors: Vec<Color> = items.iter().filter_map(color).collect();
+            if colors.is_empty() {
+                None
+            } else {
+                Some(colors)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn number(value: &serde_json::Value) -> Option<f32> {
+    value.as_f64().map(|v| v as f32)
+}
+
+fn parse_palette(
+    value: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Palette, StyleError> {
+    let Some(value) = value else {
+        return Ok(Palette::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| StyleError::new("palette must be an object"))?;
+    let mut palette = Palette::default();
+
+    if let Some(field) = object.get("sung") {
+        match stops(field) {
+            Some(colors) => {
+                if colors.len() > 1 {
+                    warnings.push("palette.sung: gradients are not drawn yet".into());
+                }
+                palette.sung = colors;
+            }
+            None => warnings.push("palette.sung is not a colour".into()),
+        }
+    }
+    for (key, slot) in [
+        ("unsung", &mut palette.unsung),
+        ("idle", &mut palette.idle),
+        ("translation", &mut palette.translation),
+        ("accent", &mut palette.accent),
+    ] {
+        let Some(field) = object.get(key) else {
+            continue;
+        };
+        match color(field) {
+            Some(c) => *slot = Some(c),
+            None => warnings.push(format!("palette.{key} is not a colour")),
+        }
+    }
+    Ok(palette)
+}
+fn parse_text(
+    value: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<TextStyle, StyleError> {
+    let Some(value) = value else {
+        return Ok(TextStyle::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| StyleError::new("text must be an object"))?;
+    let mut text = TextStyle::default();
+    if let Some(family) = object.get("family").and_then(|v| v.as_str()) {
+        text.family = Some(family.to_string());
+    }
+    if let Some(family) = object.get("fallback_family").and_then(|v| v.as_str()) {
+        text.fallback_family = Some(family.to_string());
+    }
+    text.size_px = object.get("size_px").and_then(number);
+    text.bold = object
+        .get("bold")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    text.italic = object
+        .get("italic")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    text.glow = object.get("glow").and_then(number);
+    text.shadow = match object.get("shadow") {
+        Some(serde_json::Value::Bool(false)) => Some(None),
+        Some(serde_json::Value::Bool(true)) => Some(Some(Shadow::default())),
+        Some(serde_json::Value::Object(shadow)) => {
+            let mut out = Shadow::default();
+            if let Some(dx) = shadow.get("dx").and_then(number) {
+                out.dx = dx;
+            }
+            if let Some(dy) = shadow.get("dy").and_then(number) {
+                out.dy = dy;
+            }
+            if let Some(blur) = shadow.get("blur").and_then(number) {
+                out.blur_px = blur;
+            }
+            if let Some(c) = shadow.get("color").and_then(color) {
+                out.color = c;
+            }
+            Some(Some(out))
+        }
+        _ => None,
+    };
+    if object.get("outline").is_some() {
+        text.has_outline = true;
+        warnings.push("text.outline: the renderer has a glow, not a stroke".into());
+    }
+    if let Some(gradient) = object.get("gradient") {
+        match stops(gradient) {
+            Some(colors) => {
+                if colors.len() > 1 {
+                    warnings.push("text.gradient is not drawn yet".into());
+                }
+                text.gradient = colors;
+            }
+            None => warnings.push("text.gradient is not a colour list".into()),
+        }
+    }
+    Ok(text)
+}
+
+fn parse_panel(
+    value: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<PanelStyle, StyleError> {
+    let Some(value) = value else {
+        return Ok(PanelStyle::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| StyleError::new("panel must be an object"))?;
+    let mut panel = PanelStyle::default();
+    if let Some(fill) = object.get("fill") {
+        match color(fill) {
+            Some(c) => panel.fill = Some(c),
+            None => warnings.push("panel.fill is not a colour".into()),
+        }
+    }
+    panel.radius_px = object.get("radius_px").and_then(number).unwrap_or(0.0);
+    if let Some(border) = object.get("border").and_then(|v| v.as_object()) {
+        panel.border_px = border.get("px").and_then(number).unwrap_or(0.0);
+        panel.border = border.get("color").and_then(color);
+        if panel.border_px > 0.0 && panel.border.is_none() {
+            warnings.push("panel.border has no usable colour".into());
+        }
+    }
+    Ok(panel)
+}
+
+fn parse_layout(
+    value: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<LayoutStyle, StyleError> {
+    let Some(value) = value else {
+        return Ok(LayoutStyle::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| StyleError::new("layout must be an object"))?;
+    let mut layout = LayoutStyle::default();
+    layout.lines_ahead = object
+        .get("lines_ahead")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(layout.lines_ahead);
+    layout.anchor = object
+        .get("anchor")
+        .and_then(number)
+        .unwrap_or(layout.anchor);
+    layout.margin_px = object
+        .get("margin_px")
+        .and_then(number)
+        .unwrap_or(layout.margin_px);
+    layout.max_width_pct = object
+        .get("max_width_pct")
+        .and_then(number)
+        .unwrap_or(layout.max_width_pct);
+    if let Some(text) = object.get("align").and_then(|v| v.as_str()) {
+        layout.align = match text {
+            "left" => Align::Left,
+            "right" => Align::Right,
+            "center" => Align::Center,
+            other => {
+                warnings.push(format!(
+                    "layout.align {other:?} is not left, center or right"
+                ));
+                layout.align
+            }
+        };
+    }
+    if object.get("overflow").is_some() {
+        warnings.push("layout.overflow is not applied yet; long lines clip".into());
+    }
+    if object.get("fade_range_px").is_some() {
+        warnings.push("layout.fade_range_px is not applied yet".into());
+    }
+    Ok(layout)
+}
+
+fn parse_parts(
+    value: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Parts, StyleError> {
+    let Some(value) = value else {
+        return Ok(Parts::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| StyleError::new("parts must be an object"))?;
+    let mut parts = Parts::default();
+    let read = |key: &str| -> Option<Part> {
+        let part = object.get(key)?.as_object()?;
+        Some(Part {
+            size_pct: part.get("size_pct").and_then(number).unwrap_or(100.0),
+            opacity: part.get("opacity").and_then(number).unwrap_or(1.0),
+        })
+    };
+    parts.translation = read("translation");
+    parts.romanization = read("romanization");
+    parts.interlude = read("interlude");
+    parts.bottom_line = read("bottom_line");
+    if parts.romanization.is_some() {
+        warnings.push("parts.romanization is not drawn yet".into());
+    }
+    if parts.interlude.is_some() {
+        warnings.push("parts.interlude is not drawn yet".into());
+    }
+    if parts.bottom_line.is_some() {
+        warnings.push("parts.bottom_line is not drawn yet".into());
+    }
+    Ok(parts)
+}
+
+fn parse_decorations(
+    value: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Decoration>, StyleError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| StyleError::new("decorations must be an array"))?;
+    let mut out = Vec::new();
+    for item in items {
+        let Some(object) = item.as_object() else {
+            warnings.push("a decoration is not an object".into());
+            continue;
+        };
+        let Some(image) = object.get("image").and_then(|v| v.as_str()) else {
+            warnings.push("a decoration has no image".into());
+            continue;
+        };
+        let anchor = object
+            .get("anchor")
+            .and_then(|v| v.as_str())
+            .unwrap_or("panel.top-left")
+            .to_string();
+        let offset_px = object
+            .get("offset_px")
+            .and_then(|v| v.as_array())
+            .and_then(
+                |a| match (a.first().and_then(number), a.get(1).and_then(number)) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                },
+            )
+            .unwrap_or((0.0, 0.0));
+        let size_px = object
+            .get("size_px")
+            .and_then(|v| v.as_array())
+            .and_then(
+                |a| match (a.first().and_then(number), a.get(1).and_then(number)) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                },
+            )
+            .unwrap_or((0.0, 0.0));
+        let layer = match object.get("layer").and_then(|v| v.as_str()) {
+            Some("under-text") => DecorationLayer::UnderText,
+            _ => DecorationLayer::OverText,
+        };
+        let opacity = object.get("opacity").and_then(number).unwrap_or(1.0);
+        out.push(Decoration {
+            image: image.to_string(),
+            anchor,
+            offset_px,
+            size_px,
+            layer,
+            opacity,
+        });
+    }
+    if !out.is_empty() {
+        warnings.push("decorations are parsed but not drawn yet".into());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn package() -> &'static str {
+        r##"{
+            "version": 1,
+            "name": "Test",
+            "palette": {
+                "sung": ["#C8324E", "#E5536B"],
+                "unsung": "#7C6F76F0",
+                "idle": "#A79EA6",
+                "accent": "#E8D3A3"
+            },
+            "text": { "family": "Yu Mincho", "size_px": 40, "bold": true, "glow": 0.4 },
+            "panel": { "fill": "#FDFBF7F0", "border": { "px": 4, "color": "#463C42" }, "radius_px": 40 },
+            "layout": { "lines_ahead": 2, "anchor": 0.3, "margin_px": 40, "align": "right" },
+            "parts": { "translation": { "size_pct": 55, "opacity": 0.8 } },
+            "decorations": [
+                { "image": "rose.png", "anchor": "panel.top-left", "offset_px": [18, -62], "size_px": [190, 133], "layer": "over-text" }
+            ]
+        }"##
+    }
+
+    #[test]
+    fn a_package_parses_into_typed_fields() {
+        let style = Style::from_json(package()).expect("the sample package parses");
+        assert_eq!(style.name, "Test");
+        assert_eq!(style.palette.sung.len(), 2);
+        assert_eq!(style.palette.sung[0], hex("#C8324E").unwrap());
+        assert_eq!(style.palette.unsung.unwrap().a, 240.0 / 255.0);
+        assert_eq!(style.text.family.as_deref(), Some("Yu Mincho"));
+        assert!(style.text.bold);
+        assert_eq!(style.panel.radius_px, 40.0);
+        assert_eq!(style.panel.border_px, 4.0);
+        assert_eq!(style.layout.align, Align::Right);
+        assert_eq!(style.layout.lines_ahead, 2);
+        assert_eq!(style.parts.translation.as_ref().unwrap().size_pct, 55.0);
+        assert_eq!(style.decorations.len(), 1);
+        assert_eq!(style.decorations[0].image, "rose.png");
+        assert_eq!(style.decorations[0].offset_px, (18.0, -62.0));
+    }
+
+    #[test]
+    fn unsupported_fields_are_reported_not_ignored() {
+        let style = Style::from_json(package()).unwrap();
+        assert!(style.warnings.iter().any(|w| w.contains("gradient")));
+        assert!(style
+            .warnings
+            .iter()
+            .any(|w| w.contains("decorations are parsed")));
+    }
+
+    #[test]
+    fn the_theme_takes_the_supported_subset() {
+        let style = Style::from_json(package()).unwrap();
+        let theme = style.to_theme(64.0);
+        assert_eq!(theme.font_px, 40.0);
+        assert_eq!(theme.panel_radius, 40.0);
+        assert_eq!(theme.panel_border_px, 4.0);
+        assert!(theme.panel_border.is_some());
+        assert_eq!(theme.align, Align::Right);
+        assert_eq!(theme.anchor, 0.3);
+        assert_eq!(theme.translation_px, 40.0 * 0.55);
+        assert!((theme.glow - 0.4).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_missing_size_falls_back_to_the_caller() {
+        let style = Style::from_json(r#"{"version":1}"#).unwrap();
+        assert_eq!(style.to_theme(72.0).font_px, 72.0);
+    }
+
+    #[test]
+    fn a_future_schema_version_is_refused() {
+        let err = Style::from_json(r#"{"version": 9}"#).unwrap_err();
+        assert!(err.message.contains("schema version"));
+    }
+
+    #[test]
+    fn broken_json_names_the_problem() {
+        let err = Style::from_json("{").unwrap_err();
+        assert!(err.message.contains("not valid JSON"));
+    }
+
+    #[test]
+    fn unknown_keys_become_warnings() {
+        let style = Style::from_json(r#"{"version":1,"colours":"nope"}"#).unwrap();
+        assert!(style.warnings.iter().any(|w| w.contains("unknown key")));
+    }
+
+    #[test]
+    fn every_shipped_package_parses() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../styles");
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            eprintln!("no styles directory, skipping");
+            return;
+        };
+        let mut seen = 0;
+        for entry in entries.flatten() {
+            let path = entry.path().join("style.json");
+            if !path.is_file() {
+                continue;
+            }
+            let style =
+                Style::from_path(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            assert!(!style.name.is_empty(), "{} has no name", path.display());
+            seen += 1;
+        }
+        assert!(seen >= 4, "expected the shipped packages, saw {seen}");
+    }
+}

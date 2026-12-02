@@ -20,7 +20,7 @@
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -154,6 +154,12 @@ struct Shared {
     offset_ms: AtomicI64,
     lyrics: Mutex<Option<Arc<Lyrics>>>,
     callback: Mutex<Option<(usize, LyrEventFn)>>,
+    /// The loaded style package and a generation the runtime loop watches. The
+    /// caller's `lyr_set_style` bumps the generation, so the loop never has to
+    /// lock while rendering.
+    style: Mutex<Option<(u64, lyr_style::Style)>>,
+    style_path: Mutex<Option<String>>,
+    style_generation: AtomicU64,
 }
 
 // The user pointer is opaque to this crate; the contract puts the burden of
@@ -170,7 +176,23 @@ impl Shared {
             offset_ms: AtomicI64::new(0),
             lyrics: Mutex::new(None),
             callback: Mutex::new(None),
+            style: Mutex::new(None),
+            style_path: Mutex::new(None),
+            style_generation: AtomicU64::new(0),
         }
+    }
+
+    /// Load `path` as a style package and publish it to the runtime loop.
+    ///
+    /// Parsing happens on the caller's thread: a package is a few kilobytes, and
+    /// a bad one should fail to the caller rather than become a log line in the
+    /// loop.
+    fn load_style(&self, path: &str) -> Result<lyr_style::Style, String> {
+        let style = lyr_style::Style::from_path(path).map_err(|err| err.message)?;
+        let generation = self.style_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.style.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, style.clone()));
+        *self.style_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_string());
+        Ok(style)
     }
 
     fn emit(&self, kind: i32, payload: serde_json::Value) {
@@ -425,6 +447,116 @@ pub unsafe extern "C" fn lyr_is_running(engine: *mut LyrEngine) -> i32 {
     }
 }
 
+/// Load a style package from a `style.json` path.
+///
+/// Returns `LYR_OK`, or `LYR_E_INVALID` with the reason in `lyr_last_error`.
+/// The package is parsed on the calling thread; the runtime thread picks it up
+/// on its next frame.
+///
+/// # Safety
+/// `engine` must be a handle from `lyr_create`, and `path` must be a
+/// NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_set_style(engine: *mut LyrEngine, path: *const c_char) -> i32 {
+    let Some(engine) = (unsafe { engine.as_ref() }) else {
+        set_last_error("engine is null");
+        return LYR_E_INVALID;
+    };
+    if path.is_null() {
+        set_last_error("style path is null");
+        return LYR_E_INVALID;
+    }
+    let Ok(path) = (unsafe { CStr::from_ptr(path) }).to_str() else {
+        set_last_error("style path is not UTF-8");
+        return LYR_E_INVALID;
+    };
+    match engine.shared.load_style(path) {
+        Ok(style) => {
+            for warning in &style.warnings {
+                engine
+                    .shared
+                    .emit(LYR_EVENT_ERROR, serde_json::json!({ "message": warning }));
+            }
+            LYR_OK
+        }
+        Err(message) => {
+            set_last_error(&message);
+            LYR_E_INVALID
+        }
+    }
+}
+
+/// Re-read the package last passed to `lyr_set_style`.
+///
+/// # Safety
+/// `engine` must be a handle from `lyr_create`.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_reload_style(engine: *mut LyrEngine) -> i32 {
+    let Some(engine) = (unsafe { engine.as_ref() }) else {
+        set_last_error("engine is null");
+        return LYR_E_INVALID;
+    };
+    let path = engine
+        .shared
+        .style_path
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    match path {
+        Some(path) => match engine.shared.load_style(&path) {
+            Ok(_) => LYR_OK,
+            Err(message) => {
+                set_last_error(&message);
+                LYR_E_INVALID
+            }
+        },
+        None => {
+            set_last_error("no style package is loaded");
+            LYR_E_STATE
+        }
+    }
+}
+
+/// Describe the loaded package as JSON, or an empty object when none is loaded.
+///
+/// # Safety
+/// `engine` must be a handle from `lyr_create`; `buffer` must have room for
+/// `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_style_json(
+    engine: *mut LyrEngine,
+    buffer: *mut c_char,
+    capacity: u32,
+) -> i32 {
+    let Some(engine) = (unsafe { engine.as_ref() }) else {
+        set_last_error("engine is null");
+        return LYR_E_INVALID;
+    };
+    if buffer.is_null() || capacity == 0 {
+        set_last_error("style buffer is null or empty");
+        return LYR_E_INVALID;
+    }
+    let loaded = engine
+        .shared
+        .style
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|(_, style)| style.name.clone());
+    let name = loaded.clone().unwrap_or_default();
+    let is_loaded = loaded.is_some();
+    let text = serde_json::json!({ "name": name, "loaded": is_loaded }).to_string();
+    let bytes = text.as_bytes();
+    if bytes.len() + 1 > capacity as usize {
+        set_last_error("style buffer is too small");
+        return LYR_E_INVALID;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer as *mut u8, bytes.len());
+        *buffer.add(bytes.len()) = 0;
+    }
+    LYR_OK
+}
 /// Last error on the calling thread, or `NULL`.
 #[no_mangle]
 pub extern "C" fn lyr_last_error() -> *const c_char {
@@ -769,6 +901,11 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
     if let Some(rgb) = opts.idle {
         theme.idle = color_from_rgb(rgb).with_alpha(theme.idle.a);
     }
+    // A style package is applied on top of the option-derived base, so an
+    // explicit `LyrOptions` colour still wins over the package, and the package
+    // wins over the built-in look.
+    let option_theme = theme.clone();
+    let mut applied_generation = 0u64;
 
     shared.emit(
         LYR_EVENT_READY,
@@ -925,6 +1062,35 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                         serde_json::json!({ "message": "artwork did not decode" }),
                     );
                 }
+            }
+            let generation = shared.style_generation.load(Ordering::SeqCst);
+            if generation != applied_generation {
+                applied_generation = generation;
+                let loaded = shared
+                    .style
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                theme = match loaded {
+                    Some((_, style)) => {
+                        let mut styled = style.to_theme(option_theme.font_px);
+                        // Explicit options are the host's last word.
+                        if opts.font_px > 0.0 {
+                            styled.font_px = option_theme.font_px;
+                        }
+                        if opts.sung.is_some() {
+                            styled.sung = option_theme.sung;
+                        }
+                        if opts.unsung.is_some() {
+                            styled.unsung = option_theme.unsung;
+                        }
+                        if opts.idle.is_some() {
+                            styled.idle = option_theme.idle;
+                        }
+                        styled
+                    }
+                    None => option_theme.clone(),
+                };
             }
             let scene = {
                 // Bind the fallback first: unwrap_or_else with a static-lifetime
@@ -1120,6 +1286,68 @@ mod tests {
         assert_eq!(payload["ruby"][0]["reading"], "ハロー");
         assert_eq!(payload["ruby"][0]["start"], 0);
         assert_eq!(payload["ruby"][0]["len"], 2);
+    }
+    #[test]
+    fn a_style_package_loads_and_reports_its_name() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/style-tests")
+            .join(format!("ok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("style.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"name":"Test Package","text":{"size_px":33}}"#,
+        )
+        .unwrap();
+        let opts = options();
+        let engine = unsafe { lyr_create(&opts) };
+        let text = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { lyr_set_style(engine, text.as_ptr()) }, LYR_OK);
+
+        let mut buffer = [0i8; 128];
+        assert_eq!(
+            unsafe { lyr_style_json(engine, buffer.as_mut_ptr(), buffer.len() as u32) },
+            LYR_OK
+        );
+        let json = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(json.contains("Test Package"), "saw {json}");
+        unsafe { lyr_destroy(engine) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_style_package_is_refused_with_a_reason() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/style-tests")
+            .join(format!("bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("style.json");
+        std::fs::write(&path, "{\"version\": 7}").unwrap();
+        let opts = options();
+        let engine = unsafe { lyr_create(&opts) };
+        let text = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            unsafe { lyr_set_style(engine, text.as_ptr()) },
+            LYR_E_INVALID
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(lyr_last_error()) }
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(message.contains("schema version"), "saw {message}");
+        unsafe { lyr_destroy(engine) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reloading_without_a_package_is_a_state_error() {
+        let opts = options();
+        let engine = unsafe { lyr_create(&opts) };
+        assert_eq!(unsafe { lyr_reload_style(engine) }, LYR_E_STATE);
+        unsafe { lyr_destroy(engine) };
     }
     #[test]
     fn events_reach_the_callback() {
