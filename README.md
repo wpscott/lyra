@@ -47,6 +47,9 @@ cargo run -p lyr-demo -- fixtures/demo.lrc --window --follow
 # one frame to a PNG
 cargo run -p lyr-demo -- fixtures/demo.lrc --at 9800 --out frame.png
 
+# with a style package instead of ad-hoc flags
+cargo run -p lyr-demo -- fixtures/bilingual.lrc --at 2200 --out styled.png --style styles/folia-night/style.json
+
 # text-only preview of the same session
 cargo run -p lyr-cli -- fixtures/demo.lrc --follow
 ```

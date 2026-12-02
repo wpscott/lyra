@@ -16,6 +16,7 @@ lyr-parse = { path = "../../crates/lyr-parse" }
 lyr-render = { path = "../../crates/lyr-render" }
 lyr-spectrum = { path = "../../crates/lyr-spectrum" }
 lyr-scene = { path = "../../crates/lyr-scene" }
+serde_json = "1"
 lyr-resolve = { path = "../../crates/lyr-resolve" }
 
 [target.'cfg(windows)'.dependencies]

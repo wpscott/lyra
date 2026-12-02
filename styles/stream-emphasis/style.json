@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "Stream Emphasis",
+  "palette": {
+    "sung": "#FFFFFF",
+    "unsung": "#FFFFFF26",
+    "idle": "#FFFFFF14",
+    "translation": "#FFFFFF9E"
+  },
+  "text": { "size_px": 64, "glow": 0.2, "shadow": false, "outline": { "px": 0, "color": "#00000000" } },
+  "layout": { "lines_ahead": 0, "anchor": 0.82, "margin_px": 40, "align": "right", "max_width_pct": 62 },
+  "effects": {
+    "emphasis": { "kind": "travelling", "scale": 2.0, "neighbour_scale": 0.55, "neighbour_opacity": 0.3 }
+  }
+}
