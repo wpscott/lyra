@@ -584,6 +584,52 @@ mod tests {
         Renderer::new(400, 200, &source).ok()
     }
 
+    /// With the artwork backdrop switched off, the cover must not reach the
+    /// canvas: the OBS source's transparent background depends on this.
+    #[test]
+    fn disabling_the_artwork_backdrop_keeps_the_canvas_transparent() {
+        let Some(mut renderer) = renderer() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        let mut rgba = Vec::new();
+        for y in 0..8u32 {
+            for x in 0..8u32 {
+                rgba.extend_from_slice(&[(x * 31) as u8, (y * 31) as u8, 90, 255]);
+            }
+        }
+        let png = png::encode(8, 8, &rgba);
+        assert!(renderer.set_artwork(Some(&png)), "artwork loaded");
+
+        let metrics = renderer.metrics();
+        let lyrics = lyr_model::Lyrics::new();
+        let theme = lyr_scene::Theme {
+            artwork: false,
+            backdrop: None,
+            ..lyr_scene::Theme::default()
+        };
+        let scene = lyr_scene::Builder::new(&lyrics, &theme, &metrics, 96, 48)
+            .build(0, &mut lyr_model::Cursor::new());
+        assert!(
+            !scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::Backdrop { .. })),
+            "no backdrop command without the artwork theme"
+        );
+        let pixels = renderer.render(&scene).to_vec();
+        assert_eq!(pixels[3], 0, "the corner stays transparent over a cover");
+
+        let theme = lyr_scene::Theme {
+            artwork: true,
+            backdrop: None,
+            ..lyr_scene::Theme::default()
+        };
+        let scene = lyr_scene::Builder::new(&lyrics, &theme, &metrics, 96, 48)
+            .build(0, &mut lyr_model::Cursor::new());
+        let pixels = renderer.render(&scene).to_vec();
+        assert_eq!(pixels[3], 255, "the artwork backdrop is opaque");
+    }
     /// The OBS source relies on this: no backdrop means a canvas whose empty
     /// pixels keep zero alpha, so OBS composites the text over the scene.
     #[test]

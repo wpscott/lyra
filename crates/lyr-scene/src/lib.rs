@@ -134,7 +134,16 @@ pub struct Theme {
     /// How many upcoming lines to show under the active one.
     pub lines_ahead: usize,
     /// Vertical position of the active line, as a fraction of the height.
+    ///
+    /// Ignored when `center_vertically` is set.
     pub anchor: f32,
+    /// Shift the drawn text so its block sits in the middle of the frame.
+    ///
+    /// A strip anchored by `anchor` grows downwards from that point, so the
+    /// visible text sits below the middle whenever anything follows the active
+    /// line. A backend that owns its own rectangle - the OBS source - wants the
+    /// block centred instead.
+    pub center_vertically: bool,
     /// Optional panel behind the lyrics. `None` keeps the overlay transparent.
     pub backdrop: Option<Color>,
     /// Draw the current album art behind the lyrics when the backend has it.
@@ -164,6 +173,7 @@ impl Default for Theme {
             margin_px: 80.0,
             lines_ahead: 1,
             anchor: 0.62,
+            center_vertically: false,
             backdrop: None,
             artwork: true,
             artwork_blur: 32.0,
@@ -278,6 +288,33 @@ pub struct Scene {
     pub cmds: Vec<Cmd>,
 }
 
+/// Shift the drawn glyphs so their block is centred in the frame.
+///
+/// Only glyphs move: the panel and the artwork backdrop are full-frame by
+/// design, and the wipe's position is horizontal, so neither follows the text.
+fn centre_text(scene: &mut Scene) {
+    let mut top = f32::MAX;
+    let mut bottom = f32::MIN;
+    for cmd in &scene.cmds {
+        if let Cmd::Glyph { rect, .. } = cmd {
+            top = top.min(rect.y);
+            bottom = bottom.max(rect.y + rect.h);
+        }
+    }
+    if top > bottom {
+        return;
+    }
+
+    let offset = ((scene.height as f32 - (bottom - top)) / 2.0 - top).round();
+    if offset.abs() < 0.5 {
+        return;
+    }
+    for cmd in &mut scene.cmds {
+        if let Cmd::Glyph { rect, .. } = cmd {
+            rect.y += offset;
+        }
+    }
+}
 // The layout of one line and of one plain run, grouped so the helpers take
 // data instead of a long argument list.
 
@@ -409,6 +446,15 @@ impl<'a> Builder<'a> {
 
     /// Build the scene for `time_ms`, advancing `cursor` in place.
     pub fn build(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
+        let mut scene = self.build_anchored(time_ms, cursor);
+        if self.theme.center_vertically {
+            centre_text(&mut scene);
+        }
+        scene
+    }
+
+    /// Lay the scene out from `anchor`, before any centring.
+    fn build_anchored(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
         let mut scene = Scene {
             width: self.width,
             height: self.height,
@@ -867,6 +913,19 @@ pub fn shadow_offsets(shadow: Shadow) -> Vec<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emits_one_glyph_per_character() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme::default();
+        let scene = build_at(&lyrics, &theme, 1500);
+        assert_eq!(scene.line_index, Some(0));
+        // "hello world" + shadow, plus the idle next line + shadow.
+        let text_glyphs = scene.glyphs_in(Layer::Text).len();
+        assert!(text_glyphs >= "hello world".chars().count());
+        assert!(scene.digest().contains("scene 1920x1080 t=1500 line=0"));
+    }
+
     use lyr_model::{Line, Role, Syllable};
 
     fn lyrics_with_two_lines() -> Lyrics {
@@ -889,15 +948,48 @@ mod tests {
     }
 
     #[test]
-    fn emits_one_glyph_per_character() {
-        let lyrics = lyrics_with_two_lines();
-        let theme = Theme::default();
-        let scene = build_at(&lyrics, &theme, 1500);
-        assert_eq!(scene.line_index, Some(0));
-        // "hello world" + shadow, plus the idle next line + shadow.
-        let text_glyphs = scene.glyphs_in(Layer::Text).len();
-        assert!(text_glyphs >= "hello world".chars().count());
-        assert!(scene.digest().contains("scene 1920x1080 t=1500 line=0"));
+    fn centring_puts_the_block_in_the_middle() {
+        let mut lyrics = Lyrics {
+            lines: vec![Line::plain("one", 0, 1000), Line::plain("two", 1000, 2000)],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+
+        let centred = Theme {
+            center_vertically: true,
+            lines_ahead: 1,
+            ..Theme::default()
+        };
+        let scene = build_at(&lyrics, &centred, 100);
+        let (top, bottom) = text_bounds(&scene);
+        let centre = (top + bottom) / 2.0;
+        assert!(
+            (centre - 540.0).abs() <= 1.0,
+            "the block centre is {centre}, not the frame centre"
+        );
+
+        // Without the flag the same text hangs below the anchor, which is what
+        // made the OBS source look bottom-heavy.
+        let anchored = Theme {
+            center_vertically: false,
+            lines_ahead: 1,
+            ..Theme::default()
+        };
+        let scene = build_at(&lyrics, &anchored, 100);
+        let (top, _) = text_bounds(&scene);
+        assert!(top > 600.0, "anchored layout starts low, at {top}");
+    }
+
+    fn text_bounds(scene: &Scene) -> (f32, f32) {
+        let mut top = f32::MAX;
+        let mut bottom = f32::MIN;
+        for cmd in &scene.cmds {
+            if let Cmd::Glyph { rect, .. } = cmd {
+                top = top.min(rect.y);
+                bottom = bottom.max(rect.y + rect.h);
+            }
+        }
+        (top, bottom)
     }
 
     #[test]
