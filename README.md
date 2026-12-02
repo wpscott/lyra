@@ -51,6 +51,9 @@ cargo run -p lyr-demo -- fixtures/demo.lrc --at 9800 --out frame.png
 # with a style package instead of ad-hoc flags
 cargo run -p lyr-demo -- fixtures/bilingual.lrc --at 2200 --out styled.png --style styles/folia-night/style.json
 
+# validate a style package before sharing it
+cargo run -p lyr-style -- check styles/rose-garden
+
 # text-only preview of the same session
 cargo run -p lyr-cli -- fixtures/demo.lrc --follow
 ```
@@ -412,6 +415,7 @@ both versions.
 | [docs/lyric-effects.md](docs/lyric-effects.md) | What the wipe and the glow are made of |
 | [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) | The effect milestones, including the vertical layout spec |
 | [docs/lyric-style-plan.md](docs/lyric-style-plan.md) | How third parties author their own lyric styles: what the references teach, packages, schema, ABI additions, milestones |
+| [docs/style-authoring.md](docs/style-authoring.md) | Writing a style package: every field, decorations, particles, the `lyr-style` validator |
 | [docs/obs-plugin-refactor.md](docs/obs-plugin-refactor.md) | Making the OBS plugin the ABI's reference integration: what it duplicates, the frame API it needs, the stages |
 | [CHANGELOG.md](CHANGELOG.md) | What each release contains |
 

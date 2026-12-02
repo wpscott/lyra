@@ -434,6 +434,129 @@ fn at_of(anchor: &str) -> (f32, f32) {
     };
     (x, y)
 }
+/// How serious a package problem is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// The package will not render as intended.
+    Error,
+    /// It will render, but something is probably a mistake.
+    Warning,
+}
+
+/// One problem found in a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub severity: Severity,
+    pub message: String,
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        write!(f, "{label}: {}", self.message)
+    }
+}
+
+/// Larger than this and a sprite costs more than the frame it decorates.
+const MAX_IMAGE_SIDE: u32 = 4096;
+const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+impl Style {
+    /// Everything wrong with a package that is sitting in `directory`.
+    ///
+    /// Parsing already rejects an unreadable or malformed `style.json`; this
+    /// checks the things a parser cannot: that the files it names exist and are a
+    /// sane size, and that its anchors are ones the scene knows.
+    pub fn check(&self, directory: impl AsRef<Path>) -> Vec<Issue> {
+        let directory = directory.as_ref();
+        let mut issues = Vec::new();
+        for image in self.image_files() {
+            let path = directory.join(&image);
+            match std::fs::metadata(&path) {
+                Ok(meta) => {
+                    if meta.len() > MAX_IMAGE_BYTES {
+                        issues.push(Issue {
+                            severity: Severity::Error,
+                            message: format!(
+                                "{image} is {} bytes, over the {MAX_IMAGE_BYTES} limit",
+                                meta.len()
+                            ),
+                        });
+                    }
+                }
+                Err(_) => issues.push(Issue {
+                    severity: Severity::Error,
+                    message: format!("{image} is referenced but missing"),
+                }),
+            }
+        }
+        for decoration in &self.decorations {
+            if !anchor_is_known(&decoration.anchor) {
+                issues.push(Issue {
+                    severity: Severity::Error,
+                    message: format!(
+                        "anchor {:?} is not one of frame/panel/line/block with a compass point",
+                        decoration.anchor
+                    ),
+                });
+            }
+            if decoration.size_px.0 > MAX_IMAGE_SIDE as f32
+                || decoration.size_px.1 > MAX_IMAGE_SIDE as f32
+            {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "{} is drawn at {:?}, larger than {MAX_IMAGE_SIDE} px",
+                        decoration.image, decoration.size_px
+                    ),
+                });
+            }
+        }
+        if let Some(size) = self.text.size_px {
+            if !(8.0..=400.0).contains(&size) {
+                issues.push(Issue {
+                    severity: Severity::Error,
+                    message: format!("text.size_px {size} is outside 8..400"),
+                });
+            }
+        }
+        if let Some(emit) = self.emit {
+            if emit.count > 512 {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!("effects.emit.count {} is capped at 512", emit.count),
+                });
+            }
+        }
+        issues
+    }
+}
+
+/// `panel.top-left`, `line.center`, `frame.bottom`, …
+fn anchor_is_known(anchor: &str) -> bool {
+    let mut parts = anchor.split('.');
+    let place = parts.next().unwrap_or_default();
+    let point = parts.next().unwrap_or_default();
+    if !matches!(place, "frame" | "panel" | "line" | "block") {
+        return false;
+    }
+    matches!(
+        point,
+        "top-left"
+            | "top"
+            | "top-right"
+            | "left"
+            | "center"
+            | "centre"
+            | "right"
+            | "bottom-left"
+            | "bottom"
+            | "bottom-right"
+    )
+}
 fn hex(text: &str) -> Option<Color> {
     let hex = text.trim().trim_start_matches("0x").trim_start_matches('#');
     let value = u32::from_str_radix(hex, 16).ok()?;
@@ -1010,6 +1133,83 @@ mod tests {
         assert!(style.warnings.iter().any(|w| w.contains("unknown key")));
     }
 
+    fn temp_package(label: &str) -> std::path::PathBuf {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/style-tests")
+            .join(format!("check-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_missing_image_is_an_error() {
+        let dir = temp_package("missing");
+        std::fs::write(
+            dir.join("style.json"),
+            r#"{"version":1,"decorations":[{"image":"rose.png","anchor":"panel.top-left"}]}"#,
+        )
+        .unwrap();
+        let style = Style::from_path(dir.join("style.json")).unwrap();
+        let issues = style.check(&dir);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].severity, Severity::Error);
+        assert!(issues[0].message.contains("missing"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unknown_anchor_is_an_error() {
+        let dir = temp_package("anchor");
+        let png = crate::tests::tiny_png();
+        std::fs::write(dir.join("rose.png"), png).unwrap();
+        std::fs::write(
+            dir.join("style.json"),
+            r#"{"version":1,"decorations":[{"image":"rose.png","anchor":"banana.middle"}]}"#,
+        )
+        .unwrap();
+        let style = Style::from_path(dir.join("style.json")).unwrap();
+        let issues = style.check(&dir);
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.severity == Severity::Error && issue.message.contains("anchor")),
+            "{issues:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_shipped_package_validates_cleanly() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../styles");
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let manifest = entry.path().join("style.json");
+            if !manifest.is_file() {
+                continue;
+            }
+            let style = Style::from_path(&manifest).unwrap();
+            let issues = style.check(entry.path());
+            let errors: Vec<&Issue> = issues
+                .iter()
+                .filter(|issue| issue.severity == Severity::Error)
+                .collect();
+            assert!(errors.is_empty(), "{}: {errors:?}", entry.path().display());
+        }
+    }
+
+    /// A 1×1 transparent PNG, for tests that only need a file to exist.
+    fn tiny_png() -> Vec<u8> {
+        vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ]
+    }
     #[test]
     fn every_shipped_package_parses() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../styles");
