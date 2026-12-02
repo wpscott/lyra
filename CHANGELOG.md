@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Six spectrum styles, chosen from a drop-down instead of a number: **bars**,
+  **mirrored**, **segmented** (LED blocks), **caps** (a peak mark on each bar),
+  **line** (a curve with the area beneath it shaded) and **dots**. The stored
+  value is still an integer, so an existing scene keeps its look.
+
 ## 0.2.2
 
 - The spectrum source now reads its **low** and **high** colour properties.

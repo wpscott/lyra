@@ -361,9 +361,10 @@ and *Trust this track again* clears those refusals.
 
 The same DLL registers a second source, `Lyric Spectrum`. It reads the final
 audio mix through `obs_add_raw_audio_callback`, runs the 64-band analyser in
-`lyr-spectrum`, and draws bars in the low-to-high colours. Its properties are
-width, height, style (bars or mirrored), band count, sensitivity, the two
-colours and a background toggle. `LYR_SPECTRUM_DEBUG=1` logs the peak band
+`lyr-spectrum`, and draws them in the low-to-high colours. Six styles: bars,
+mirrored, segmented (LED blocks), caps (a peak mark on each bar), line (a curve
+with the area under it shaded) and dots. Its properties are width, height, style,
+band count, sensitivity, the two colours and a background toggle. `LYR_SPECTRUM_DEBUG=1` logs the peak band
 twice a second to stderr.
 
 `lyr-demo --frame <png> --frame-at <seconds>` writes the live frame once the

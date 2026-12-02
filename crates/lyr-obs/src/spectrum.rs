@@ -33,7 +33,7 @@ const KEY_BANDS: &[u8] = b"bands\0";
 
 const DESC_WIDTH: &[u8] = b"Width\0";
 const DESC_HEIGHT: &[u8] = b"Height\0";
-const DESC_STYLE: &[u8] = b"Style (0 bars, 1 mirrored)\0";
+const DESC_STYLE: &[u8] = b"Style\0";
 const DESC_LOW: &[u8] = b"Colour at the low end\0";
 const DESC_HIGH: &[u8] = b"Colour at the high end\0";
 const DESC_BACKGROUND: &[u8] = b"Draw a dark panel behind the bars\0";
@@ -134,7 +134,7 @@ struct Inner {
     width: u32,
     height: u32,
     bands: Vec<f32>,
-    style: i64,
+    style: lyr_render::spectrum::Style,
     sensitivity: f32,
     low: Color,
     high: Color,
@@ -189,7 +189,7 @@ unsafe extern "C" fn source_create(_settings: *mut c_void, source: *mut c_void) 
             width: 1280,
             height: 320,
             bands: vec![0.0; 64],
-            style: 0,
+            style: lyr_render::spectrum::Style::Bars,
             sensitivity: 1.0,
             low: Color::rgb(0.19, 0.62, 1.0),
             high: Color::rgb(1.0, 0.36, 0.62),
@@ -264,14 +264,19 @@ unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
         2160,
         10,
     );
-    let _ = obs_properties_add_int(
+    let style = obs_properties_add_list(
         props,
         KEY_STYLE.as_ptr() as *const c_char,
         crate::locale::label("SpectrumStyle", DESC_STYLE),
-        0,
-        1,
-        1,
+        OBS_COMBO_TYPE_LIST,
+        OBS_COMBO_FORMAT_INT,
     );
+    for option in lyr_render::spectrum::Style::ALL {
+        let name = crate::locale::string(option.locale_key(), option.label());
+        if let Ok(text) = std::ffi::CString::new(name) {
+            obs_property_list_add_int(style, text.as_ptr() as *const c_char, option.index());
+        }
+    }
     let _ = obs_properties_add_int(
         props,
         KEY_SENSITIVITY.as_ptr() as *const c_char,
@@ -312,7 +317,10 @@ unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
         obs_data_get_int(settings, KEY_WIDTH.as_ptr() as *const c_char).clamp(160, 7680) as u32;
     inner.height =
         obs_data_get_int(settings, KEY_HEIGHT.as_ptr() as *const c_char).clamp(40, 2160) as u32;
-    inner.style = obs_data_get_int(settings, KEY_STYLE.as_ptr() as *const c_char);
+    inner.style = lyr_render::spectrum::Style::from_index(obs_data_get_int(
+        settings,
+        KEY_STYLE.as_ptr() as *const c_char,
+    ));
     inner.sensitivity =
         obs_data_get_int(settings, KEY_SENSITIVITY.as_ptr() as *const c_char) as f32 / 100.0;
     inner.low = crate::color::from_bgr(obs_data_get_int(
