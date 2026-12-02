@@ -43,6 +43,8 @@ pub struct Style {
     pub panel: PanelStyle,
     pub layout: LayoutStyle,
     pub parts: Parts,
+    /// Travelling emphasis, when the package asked for it.
+    pub emphasis: Option<lyr_scene::Emphasis>,
     /// Pictures the package references, in declaration order. The renderer
     /// resolves them by `image`; a missing file is a warning, not an error, so a
     /// package still renders its text without its art.
@@ -160,6 +162,7 @@ impl Style {
             panel: PanelStyle::default(),
             layout: LayoutStyle::default(),
             parts: Parts::default(),
+            emphasis: None,
             decorations: Vec::new(),
             warnings: Vec::new(),
         }
@@ -230,9 +233,10 @@ impl Style {
         let layout = parse_layout(object.get("layout"), &mut warnings)?;
         let parts = parse_parts(object.get("parts"), &mut warnings)?;
         let decorations = parse_decorations(object.get("decorations"), &mut warnings)?;
+        let emphasis = parse_emphasis(object.get("effects"), &mut warnings)?;
 
         if let Some(effects) = object.get("effects") {
-            for key in ["emit", "interlude", "emphasis", "line_in", "line_out"] {
+            for key in ["emit", "interlude", "line_in", "line_out"] {
                 if effects.get(key).is_some() {
                     warnings.push(format!("effects.{key} is not drawn yet"));
                 }
@@ -252,6 +256,7 @@ impl Style {
             panel,
             layout,
             parts,
+            emphasis,
             decorations,
             warnings,
         })
@@ -311,6 +316,9 @@ impl Style {
             None
         };
         theme.gradient = ramp;
+        if let Some(emphasis) = self.emphasis {
+            theme.emphasis = Some(emphasis);
+        }
         theme.decorations = self
             .decorations
             .iter()
@@ -627,6 +635,47 @@ fn parse_parts(
     Ok(parts)
 }
 
+/// `effects.emphasis`: only `travelling` is drawn; anything else is reported.
+fn parse_emphasis(
+    effects: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<lyr_scene::Emphasis>, StyleError> {
+    let Some(emphasis) = effects.and_then(|effects| effects.get("emphasis")) else {
+        return Ok(None);
+    };
+    let kind = emphasis
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("none");
+    match kind {
+        "none" => Ok(None),
+        "travelling" => Ok(Some(lyr_scene::Emphasis {
+            scale: emphasis
+                .get("scale")
+                .and_then(number)
+                .unwrap_or(2.0)
+                .clamp(0.1, 4.0),
+            neighbour_scale: emphasis
+                .get("neighbour_scale")
+                .and_then(number)
+                .unwrap_or(0.55)
+                .clamp(0.1, 4.0),
+            neighbour_opacity: emphasis
+                .get("neighbour_opacity")
+                .and_then(number)
+                .unwrap_or(0.35)
+                .clamp(0.0, 1.0),
+        })),
+        "pulse" => {
+            warnings.push("effects.emphasis.pulse is not drawn yet; use travelling".into());
+            Ok(None)
+        }
+        other => {
+            warnings.push(format!("effects.emphasis {other:?} is not drawn"));
+            Ok(None)
+        }
+    }
+}
 fn parse_decorations(
     value: Option<&serde_json::Value>,
     warnings: &mut Vec<String>,

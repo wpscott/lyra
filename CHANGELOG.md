@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.0
+
+- Travelling emphasis. `Theme::emphasis` scales the character under the playhead
+  and shrinks and fades its neighbours; the advances follow the scaled glyphs so
+  the line re-centres as the focus moves, and the stroke, glow and shadow passes
+  scale with it. A style's `effects.emphasis.kind = "travelling"` reaches the
+  theme instead of a warning.
+- `styles/focus-emphasis` now reproduces the recording it came from, and ships a
+  `fixtures/emphasis.syl` fixture so the effect can be previewed without a
+  syllable-synced song.
+- The gallery grew a strip showing it.
+- 370 tests.
+
 ## 0.13.0
 
 - The OBS source has a **Style** combo. Packages are discovered under

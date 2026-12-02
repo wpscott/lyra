@@ -132,6 +132,29 @@ impl Default for Decoration {
     }
 }
 
+/// The current character grows while its neighbours shrink, and the emphasis
+/// travels through the line as it is sung.
+///
+/// The recording this comes from gives the focused glyph about twice the height
+/// and fades its neighbours to roughly a third, which is what makes the line
+/// read as being drawn rather than typeset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Emphasis {
+    pub scale: f32,
+    pub neighbour_scale: f32,
+    pub neighbour_opacity: f32,
+}
+
+impl Default for Emphasis {
+    fn default() -> Self {
+        Self {
+            scale: 2.0,
+            neighbour_scale: 0.55,
+            neighbour_opacity: 0.35,
+        }
+    }
+}
+
 /// A two-stop colour ramp across a line of text.
 ///
 /// The stops are absolute canvas positions rather than per-glyph ones, so every
@@ -220,6 +243,8 @@ pub struct Theme {
     pub decorations: Vec<Decoration>,
     /// Two-stop ramp applied to every line's fill, left to right.
     pub gradient: Option<(Color, Color)>,
+    /// Travelling emphasis on the active line.
+    pub emphasis: Option<Emphasis>,
     pub align: Align,
     pub margin_px: f32,
     /// How many upcoming lines to show under the active one.
@@ -269,6 +294,7 @@ impl Default for Theme {
             outline: None,
             decorations: Vec::new(),
             gradient: None,
+            emphasis: None,
             align: Align::Center,
             margin_px: 80.0,
             lines_ahead: 1,
@@ -795,10 +821,22 @@ impl<'a> Builder<'a> {
         }
         let size = self.theme.font_px;
         let h = self.metrics.line_height_px(size);
+        // The travelling emphasis scales one character and fades its neighbours;
+        // the advances follow, so the line re-centres as the focus moves.
+        let scales = if karaoke {
+            self.emphasis_scales(line, time_ms)
+        } else {
+            None
+        };
+        let advance_for = |index: usize, ch: char| {
+            let scale = scales.as_ref().map(|values| values[index]).unwrap_or(1.0);
+            self.metrics.advance_px(ch, size * scale)
+        };
         let advances: Vec<f32> = line
             .text
             .chars()
-            .map(|c| self.metrics.advance_px(c, size))
+            .enumerate()
+            .map(|(index, ch)| advance_for(index, ch))
             .collect();
         let total: f32 = advances.iter().sum();
         let align = self.align_for(line.role);
@@ -820,7 +858,17 @@ impl<'a> Builder<'a> {
                 feather: (size * self.theme.wipe_feather).max(0.0),
                 sung: self.theme.sung,
             };
-            (vec![self.theme.unsung; count], Some(wipe))
+            let mut colors = vec![self.theme.unsung; count];
+            if let Some(emphasis) = self.theme.emphasis {
+                if let Some(focus) = self.emphasis_focus(line, time_ms) {
+                    for (index, color) in colors.iter_mut().enumerate() {
+                        if index != focus {
+                            *color = color.with_alpha(color.a * emphasis.neighbour_opacity);
+                        }
+                    }
+                }
+            }
+            (colors, Some(wipe))
         } else {
             (vec![self.theme.idle; count], None)
         };
@@ -838,12 +886,48 @@ impl<'a> Builder<'a> {
             1.0,
             wipe,
             karaoke,
+            scales.as_deref(),
         );
         if !line.ruby.is_empty() {
             self.push_ruby(scene, line, &advances, x0, ruby_top);
         }
     }
 
+    /// The character index the emphasis is on, when there is one.
+    fn emphasis_focus(&self, line: &Line, time_ms: i64) -> Option<usize> {
+        let (index, _) = line.syllable_at(time_ms)?;
+        let start: usize = line
+            .syllables
+            .iter()
+            .take(index)
+            .map(|syllable| syllable.text.chars().count())
+            .sum();
+        (start < line.text.chars().count()).then_some(start)
+    }
+    /// Per-character scale for the travelling emphasis, or `None` when the theme
+    /// has none or the line has no syllable under the playhead.
+    fn emphasis_scales(&self, line: &Line, time_ms: i64) -> Option<Vec<f32>> {
+        let emphasis = self.theme.emphasis?;
+        let (index, _) = line.syllable_at(time_ms)?;
+        // Syllables carry their own text, so the focused syllable's first
+        // character index is the sum of the ones before it.
+        let start: usize = line
+            .syllables
+            .iter()
+            .take(index)
+            .map(|syllable| syllable.text.chars().count())
+            .sum();
+        let count = line.text.chars().count();
+        if count == 0 {
+            return None;
+        }
+        let neighbour = emphasis.neighbour_scale.clamp(0.1, 4.0);
+        let mut scales = vec![neighbour; count];
+        if start < count {
+            scales[start] = emphasis.scale.clamp(0.1, 4.0);
+        }
+        Some(scales)
+    }
     /// A single centred line explaining why there is nothing to show.
     fn push_notice(&self, scene: &mut Scene) {
         let Some(text) = self.notice else { return };
@@ -906,6 +990,7 @@ impl<'a> Builder<'a> {
                 1.0,
                 None,
                 false,
+                None,
             );
         }
     }
@@ -929,7 +1014,7 @@ impl<'a> Builder<'a> {
         let x0 = self.start_x(total, max_width, align);
         let colors = vec![color; text.chars().count()];
         self.emit_text(
-            scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None, false,
+            scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None, false, None,
         );
     }
 
@@ -953,7 +1038,15 @@ impl<'a> Builder<'a> {
         shadow_strength: f32,
         wipe: Option<Wipe>,
         glow: bool,
+        scales: Option<&[f32]>,
     ) {
+        let scale_at = |index: usize| scales.map(|values| values[index]).unwrap_or(1.0);
+        // A scaled glyph keeps its baseline centred in the line box, so the big
+        // character grows both ways instead of lifting off the text.
+        let glyph_top = |index: usize| {
+            let height = self.metrics.line_height_px(size * scale_at(index));
+            top + (h - height) * 0.5
+        };
         // A halo in the sung colour, drawn before the shadow so the shadow
         // sits over it. Eight copies at a wider radius read as a glow at these
         // sizes without a real blur pass.
@@ -971,9 +1064,11 @@ impl<'a> Builder<'a> {
                 let tint = colour.with_alpha(colour.a * weight);
                 for (ox, oy) in offsets {
                     let mut x = x0;
-                    for (ch, adv) in text.chars().zip(advances) {
+                    for (index, (ch, adv)) in text.chars().zip(advances).enumerate() {
+                        let size = size * scale_at(index);
+                        let height = self.metrics.line_height_px(size);
                         scene.cmds.push(Cmd::Glyph {
-                            rect: Rect::new(x + ox, top + oy, *adv, h),
+                            rect: Rect::new(x + ox, glyph_top(index) + oy, *adv, height),
                             ch,
                             color: tint,
                             layer: Layer::Shadow,
@@ -997,14 +1092,15 @@ impl<'a> Builder<'a> {
             );
             for (ox, oy) in shadow_offsets(shadow) {
                 let mut x = x0;
-                for (ch, adv) in text.chars().zip(advances) {
-                    let rect = Rect::new(x + ox, top + oy, *adv, h);
+                for (index, (ch, adv)) in text.chars().zip(advances).enumerate() {
+                    let glyph_size = size * scale_at(index);
+                    let height = self.metrics.line_height_px(glyph_size);
                     scene.cmds.push(Cmd::Glyph {
-                        rect,
+                        rect: Rect::new(x + ox, glyph_top(index) + oy, *adv, height),
                         ch,
                         color,
                         layer: Layer::Shadow,
-                        size_px: size,
+                        size_px: glyph_size,
                         wipe: None,
                         stroke_px: 0.0,
                         gradient: None,
@@ -1018,13 +1114,15 @@ impl<'a> Builder<'a> {
             let width = outline.px.max(0.0);
             if width > 0.0 && outline.color.a > 0.0 {
                 let mut x = x0;
-                for (ch, adv) in text.chars().zip(advances) {
+                for (index, (ch, adv)) in text.chars().zip(advances).enumerate() {
+                    let glyph_size = size * scale_at(index);
+                    let height = self.metrics.line_height_px(glyph_size);
                     scene.cmds.push(Cmd::Glyph {
-                        rect: Rect::new(x, top, *adv, h),
+                        rect: Rect::new(x, glyph_top(index), *adv, height),
                         ch,
                         color: outline.color,
                         layer,
-                        size_px: size,
+                        size_px: glyph_size,
                         wipe: None,
                         stroke_px: width,
                         gradient: None,
@@ -1043,13 +1141,16 @@ impl<'a> Builder<'a> {
             x1: x0 + advances.iter().sum::<f32>(),
         });
         let mut x = x0;
-        for ((ch, adv), color) in text.chars().zip(advances).zip(colors.iter()) {
+        for (index, ((ch, adv), color)) in text.chars().zip(advances).zip(colors.iter()).enumerate()
+        {
+            let glyph_size = size * scale_at(index);
+            let height = self.metrics.line_height_px(glyph_size);
             scene.cmds.push(Cmd::Glyph {
-                rect: Rect::new(x, top, *adv, h),
+                rect: Rect::new(x, glyph_top(index), *adv, height),
                 ch,
                 color: *color,
                 layer,
-                size_px: size,
+                size_px: glyph_size,
                 wipe,
                 stroke_px: 0.0,
                 gradient,
@@ -1249,6 +1350,76 @@ mod tests {
         let first = ramps.first().unwrap();
         assert!(ramps.iter().all(|r| r.x0 == first.x0 && r.x1 == first.x1));
         assert!(first.x1 > first.x0);
+    }
+    #[test]
+    fn the_emphasis_grows_one_character_and_fades_the_rest() {
+        let mut lyrics = Lyrics {
+            lines: vec![Line::from_syllables(
+                vec![Syllable::new("He", 0, 500), Syllable::new("llo", 500, 500)],
+                Role::Lead,
+            )],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = Theme {
+            emphasis: Some(Emphasis {
+                scale: 2.0,
+                neighbour_scale: 0.5,
+                neighbour_opacity: 0.4,
+            }),
+            ..Theme::default()
+        };
+        // Inside the first syllable: "H" is the focus, "ello" the neighbours.
+        let scene = build_at(&lyrics, &theme, 200);
+        let sizes: Vec<f32> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    layer: Layer::Text,
+                    size_px,
+                    ..
+                } => Some(*size_px),
+                _ => None,
+            })
+            .collect();
+        let largest = sizes.iter().cloned().fold(0.0f32, f32::max);
+        let smallest = sizes.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(
+            largest >= smallest * 3.5,
+            "one glyph at twice the size, the rest at half: {smallest}..{largest}"
+        );
+        // The neighbours are faded relative to a line without emphasis; the
+        // focus keeps the colour it was given.
+        let plain = build_at(&lyrics, &Theme::default(), 200);
+        let alphas = |scene: &Scene| -> (f32, f32) {
+            let values: Vec<f32> = scene
+                .cmds
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    Cmd::Glyph {
+                        layer: Layer::Text,
+                        color,
+                        ..
+                    } => Some(color.a),
+                    _ => None,
+                })
+                .collect();
+            (
+                values.iter().cloned().fold(f32::MAX, f32::min),
+                values.iter().cloned().fold(0.0, f32::max),
+            )
+        };
+        let (dim, bright) = alphas(&scene);
+        let (plain_dim, plain_bright) = alphas(&plain);
+        assert!(
+            dim < plain_dim,
+            "the neighbours fade: {dim} against {plain_dim}"
+        );
+        assert!(
+            (bright - plain_bright).abs() < f32::EPSILON,
+            "the focus keeps its colour: {bright} against {plain_bright}"
+        );
     }
     #[test]
     fn an_outline_adds_one_dilated_glyph_per_character() {
