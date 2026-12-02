@@ -89,6 +89,12 @@ extern "C" {
     pub fn gs_effect_set_texture(param: *mut c_void, texture: *mut c_void);
     pub fn gs_draw_sprite(texture: *mut c_void, flip: u32, width: u32, height: u32);
 
+    /// Draw a texture with the default effect, binding the vertex shader and the
+    /// technique for us. This is the only safe way to draw from a non-custom-draw
+    /// source: `gs_draw_sprite` on its own has no shader bound and libobs reports
+    /// "No vertex shader specified".
+    pub fn obs_source_draw(texture: *mut c_void, x: i32, y: i32, cx: u32, cy: u32, flip: bool);
+
     pub fn gs_texture_create(
         width: u32,
         height: u32,

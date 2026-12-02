@@ -20,7 +20,6 @@ use crate::obs::*;
 
 const ID: &[u8] = b"lyric_spectrum\0";
 const NAME: &[u8] = b"Lyric Spectrum\0";
-const IMAGE_PARAM: &[u8] = b"image\0";
 
 const KEY_WIDTH: &[u8] = b"width\0";
 const KEY_HEIGHT: &[u8] = b"height\0";
@@ -408,13 +407,11 @@ unsafe extern "C" fn source_render(data: *mut c_void, effect: *mut c_void) {
     }
     gs_texture_set_image(inner.texture, inner.bgra.as_ptr(), width * 4, false);
 
-    if effect.is_null() || inner.texture.is_null() {
+    if inner.texture.is_null() {
         return;
     }
-    let image = gs_effect_get_param_by_name(effect, IMAGE_PARAM.as_ptr() as *const c_char);
-    if image.is_null() {
-        return;
-    }
-    gs_effect_set_texture(image, inner.texture);
-    gs_draw_sprite(inner.texture, 0, width, height);
+    // `obs_source_draw` binds the effect and its vertex shader; `gs_draw_sprite`
+    // on its own draws with no shader bound.
+    let _ = effect;
+    obs_source_draw(inner.texture, 0, 0, width, height, false);
 }
