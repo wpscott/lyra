@@ -33,6 +33,12 @@ pub const GS_DYNAMIC: u32 = 1 << 1;
 /// `enum obs_text_type`: OBS_TEXT_DEFAULT
 pub const OBS_TEXT_DEFAULT: u32 = 0;
 
+/// `enum obs_combo_type`: a plain drop-down.
+pub const OBS_COMBO_TYPE_LIST: u32 = 0;
+
+/// `enum obs_combo_format`: the stored value is an integer.
+pub const OBS_COMBO_FORMAT_INT: u32 = 0;
+
 pub type GetNameFn = unsafe extern "C" fn(*mut c_void) -> *const c_char;
 pub type CreateFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
 pub type DestroyFn = unsafe extern "C" fn(*mut c_void);
@@ -149,6 +155,21 @@ extern "C" {
     pub fn obs_data_set_int(data: *mut c_void, name: *const c_char, value: i64);
     pub fn obs_data_set_default_obj(settings: *mut c_void, name: *const c_char, value: *mut c_void);
     pub fn obs_data_get_obj(settings: *mut c_void, name: *const c_char) -> *mut c_void;
+
+    /// `OBS_COMBO_TYPE_LIST`, for a plain drop-down.
+    pub fn obs_properties_add_list(
+        props: *mut c_void,
+        name: *const c_char,
+        description: *const c_char,
+        type_: u32,
+        format: u32,
+    ) -> *mut c_void;
+
+    pub fn obs_property_list_add_int(
+        property: *mut c_void,
+        name: *const c_char,
+        value: i64,
+    ) -> usize;
 
     /// A button that runs callback, with the source passed back as its data.
     pub fn obs_properties_add_button2(

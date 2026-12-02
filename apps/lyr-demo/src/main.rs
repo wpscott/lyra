@@ -43,6 +43,7 @@ struct Args {
     feather: Option<f32>,
     glow: Option<f32>,
     spectrum: Option<String>,
+    spectrum_style: i64,
     frame: Option<String>,
     frame_at: u64,
     no_translations: bool,
@@ -59,7 +60,7 @@ fn main() -> ExitCode {
     };
 
     if let Some(path) = &args.spectrum {
-        return match write_spectrum(path, args.width, args.height) {
+        return match write_spectrum(path, args.width, args.height, args.spectrum_style) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
@@ -347,6 +348,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         feather: None,
         glow: None,
         spectrum: None,
+        spectrum_style: 0,
         frame: None,
         frame_at: 6,
     };
@@ -456,6 +458,12 @@ fn parse_args() -> Result<Option<Args>, String> {
                 out.frame_at = value()?
                     .parse()
                     .map_err(|_| "--frame-at needs seconds".to_string())?;
+                i += 2;
+            }
+            "--spectrum-style" => {
+                out.spectrum_style = value()?
+                    .parse()
+                    .map_err(|_| "--spectrum-style wants a number")?;
                 i += 2;
             }
             "--spectrum" => {
@@ -801,33 +809,28 @@ fn run_window(
 
 /// Render the spectrum bars from a synthetic chord, so the drawing can be
 /// inspected without OBS. The analyser is the same one the plugin runs.
-fn write_spectrum(path: &str, width: u32, height: u32) -> Result<(), String> {
+fn write_spectrum(path: &str, width: u32, height: u32, style: i64) -> Result<(), String> {
     let mut analyzer = lyr_spectrum::Analyzer::new(48_000.0, 2048, 64);
     let mut samples = Vec::with_capacity(8192);
-    for i in 0..8192 {
-        let t = i as f32 / 48_000.0;
-        let mut sample = 0.0;
-        for (hz, gain) in [
-            (110.0, 0.9),
-            (220.0, 0.7),
-            (440.0, 0.5),
-            (880.0, 0.35),
-            (1760.0, 0.2),
-            (3520.0, 0.12),
-        ] {
-            sample += (std::f32::consts::TAU * hz * t).sin() * gain;
-        }
-        samples.push(sample * 0.25);
+    // Pink-ish noise, so every band has something to show; a handful of sine
+    // peaks would leave the top half of the display empty.
+    let mut noise: u32 = 0x1234_5678;
+    let mut smoothed = 0.0f32;
+    for _ in 0..8192 {
+        noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let white = (noise >> 8) as f32 / 8_388_608.0 - 1.0;
+        smoothed = smoothed * 0.86 + white * 0.14;
+        samples.push(smoothed * 3.0);
     }
     analyzer.push(&samples, 1);
     analyzer.tick();
 
     let mut canvas = lyr_render::Canvas::new(width, height);
-    lyr_render::spectrum::draw_bars(
-        &mut canvas,
-        analyzer.bands(),
-        &lyr_render::spectrum::Bars::default(),
-    );
+    let options = lyr_render::spectrum::Bars {
+        style: lyr_render::spectrum::Style::from_index(style),
+        ..lyr_render::spectrum::Bars::default()
+    };
+    lyr_render::spectrum::draw_bars(&mut canvas, analyzer.bands(), &options);
     let rgba = canvas.to_rgba();
     lyr_render::png::write_file(path, width, height, &rgba).map_err(|e| e.to_string())?;
     println!(
