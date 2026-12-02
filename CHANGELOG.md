@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.16.0
+
+- Particles. `Theme::emit` throws `count` sprites from random points along a line,
+  each a closed form of its age with velocity, gravity, fade and shrink. Nothing is
+  simulated, so the burst is deterministic and a dropped frame costs nothing; the
+  scene test pins that the same time gives the same digest.
+- A style's `effects.emit` reaches the theme, and `Style::image_files()` gives the
+  package's image order so the emit sprite shares the sprite table with the
+  decorations. Both hosts load that list.
+- `styles/rose-garden` sheds petals on each line, which is the effect the plan's
+  floor table asked for: enough particles, enough opacity, enough speed to read.
+- 372 tests.
+
 ## 0.15.0
 
 - Interlude dots. `Theme::interlude` draws three pulsing dots in a gap of at least

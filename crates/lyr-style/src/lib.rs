@@ -7,7 +7,7 @@
 use std::fmt;
 use std::path::Path;
 
-use lyr_scene::{Align, Color, Outline, Shadow, Theme};
+use lyr_scene::{Align, Color, Emit, Outline, Shadow, Theme};
 
 /// Schema version this build understands.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -47,6 +47,10 @@ pub struct Style {
     pub emphasis: Option<lyr_scene::Emphasis>,
     /// Dots for the gaps between lines.
     pub interlude: Option<lyr_scene::Interlude>,
+    /// Sprite particles emitted by a line.
+    pub emit: Option<Emit>,
+    /// The file `effects.emit.sprite` names, kept until the slots are known.
+    pub emit_sprite: Option<String>,
     /// Pictures the package references, in declaration order. The renderer
     /// resolves them by `image`; a missing file is a warning, not an error, so a
     /// package still renders its text without its art.
@@ -166,6 +170,8 @@ impl Style {
             parts: Parts::default(),
             emphasis: None,
             interlude: None,
+            emit: None,
+            emit_sprite: None,
             decorations: Vec::new(),
             warnings: Vec::new(),
         }
@@ -238,9 +244,16 @@ impl Style {
         let decorations = parse_decorations(object.get("decorations"), &mut warnings)?;
         let emphasis = parse_emphasis(object.get("effects"), &mut warnings)?;
         let interlude = parse_interlude(object.get("effects"), &mut warnings)?;
+        let emit = parse_emit(object.get("effects"), &mut warnings)?;
+        let emit_sprite = object
+            .get("effects")
+            .and_then(|effects| effects.get("emit"))
+            .and_then(|emit| emit.get("sprite"))
+            .and_then(|sprite| sprite.as_str())
+            .map(str::to_string);
 
         if let Some(effects) = object.get("effects") {
-            for key in ["emit", "line_in", "line_out"] {
+            for key in ["line_in", "line_out"] {
                 if effects.get(key).is_some() {
                     warnings.push(format!("effects.{key} is not drawn yet"));
                 }
@@ -262,11 +275,37 @@ impl Style {
             parts,
             emphasis,
             interlude,
+            emit,
+            emit_sprite,
             decorations,
             warnings,
         })
     }
 
+    /// The package's image files, in the order the backend's sprite slots use.
+    ///
+    /// Decorations come first, in declaration order, and the emit sprite is
+    /// appended when it is not already one of them. A host loads exactly this
+    /// list, so slot `n` is always the same file.
+    pub fn image_files(&self) -> Vec<String> {
+        let mut files: Vec<String> = self
+            .decorations
+            .iter()
+            .map(|decoration| decoration.image.clone())
+            .collect();
+        if let Some(sprite) = &self.emit_sprite {
+            if !files.iter().any(|file| file == sprite) {
+                files.push(sprite.clone());
+            }
+        }
+        files
+    }
+
+    /// The slot the emit sprite uses, once [`Self::image_files`] has been loaded.
+    pub fn emit_slot(&self) -> Option<usize> {
+        let sprite = self.emit_sprite.as_ref()?;
+        self.image_files().iter().position(|file| file == sprite)
+    }
     /// Convert the supported subset into a fresh theme.
     ///
     /// `base_font_px` is the height-derived size the overlay uses when a package
@@ -326,6 +365,10 @@ impl Style {
         }
         if let Some(interlude) = self.interlude {
             theme.interlude = Some(interlude);
+        }
+        if let (Some(mut emit), Some(slot)) = (self.emit, self.emit_slot()) {
+            emit.image = slot;
+            theme.emit = Some(emit);
         }
         theme.decorations = self
             .decorations
@@ -643,6 +686,81 @@ fn parse_parts(
     Ok(parts)
 }
 
+/// `effects.emit`: the sparks a line throws off.
+fn parse_emit(
+    effects: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Emit>, StyleError> {
+    let Some(emit) = effects.and_then(|effects| effects.get("emit")) else {
+        return Ok(None);
+    };
+    let sprite = emit
+        .get("sprite")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if sprite.is_empty() {
+        warnings.push("effects.emit has no sprite".into());
+        return Ok(None);
+    }
+    let count = emit.get("count").and_then(|v| v.as_u64()).unwrap_or(24);
+    if count > 512 {
+        warnings.push("effects.emit count is capped at 512".into());
+    }
+    let pair_u32 = |key: &str, fallback: (u32, u32)| -> (u32, u32) {
+        emit.get(key)
+            .and_then(|v| v.as_array())
+            .and_then(|a| {
+                match (
+                    a.first().and_then(|v| v.as_u64()),
+                    a.get(1).and_then(|v| v.as_u64()),
+                ) {
+                    (Some(low), Some(high)) => Some((low as u32, high as u32)),
+                    _ => None,
+                }
+            })
+            .unwrap_or(fallback)
+    };
+    let pair_f32 = |key: &str, fallback: (f32, f32)| -> (f32, f32) {
+        emit.get(key)
+            .and_then(|v| v.as_array())
+            .and_then(
+                |a| match (a.first().and_then(number), a.get(1).and_then(number)) {
+                    (Some(low), Some(high)) => Some((low, high)),
+                    _ => None,
+                },
+            )
+            .unwrap_or(fallback)
+    };
+    let velocity = emit
+        .get("velocity_px_s")
+        .and_then(|v| v.as_array())
+        .and_then(|axes| {
+            let x = axes.first()?.as_array()?;
+            let y = axes.get(1)?.as_array()?;
+            Some((
+                (x.first().and_then(number)?, x.get(1).and_then(number)?),
+                (y.first().and_then(number)?, y.get(1).and_then(number)?),
+            ))
+        })
+        .unwrap_or(Emit::default().velocity_px_s);
+    Ok(Some(Emit {
+        // Resolved by `apply_to` once the package's image order is known.
+        image: usize::MAX,
+        count: (count as usize).clamp(1, 512),
+        lifetime_ms: pair_u32("lifetime_ms", Emit::default().lifetime_ms),
+        velocity_px_s: velocity,
+        gravity_px_s2: emit
+            .get("gravity_px_s2")
+            .and_then(number)
+            .unwrap_or(Emit::default().gravity_px_s2),
+        size_px: pair_f32("size_px", Emit::default().size_px),
+        opacity: emit
+            .get("opacity")
+            .and_then(number)
+            .unwrap_or(Emit::default().opacity),
+    }))
+}
 /// `effects.interlude`: three dots while the music plays on.
 fn parse_interlude(
     effects: Option<&serde_json::Value>,
