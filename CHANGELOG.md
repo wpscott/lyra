@@ -1,0 +1,64 @@
+# Changelog
+
+## 0.2.0
+
+Word-level lyrics, a five-source resolver, caches that survive a restart, and an
+OBS plugin that fits OBS 33.
+
+### Lyrics
+
+- **QRC** (QQ Music): decrypted and parsed, per-character timing.
+- **KRC** (KuGou): XOR and zlib decode, per-character timing.
+- **YRC** (NetEase): reached through eapi anonymously, per-character timing when
+  the song has it.
+- **TTML** (Apple): parsed; the transport needs a subscriber token.
+- Five sources are queried in parallel and ranked word-level first, exact before
+  searched, so a slow service costs the slowest source instead of the sum.
+
+### Caching
+
+- A 1000-track LRU in memory and the same bound on disk, least-recently-used
+  eviction, one file per track plus an index.
+- A wrong match can be forgotten: `lyr-cache --forget` removes it and refuses
+  that exact document, and `--allow` trusts the track again.
+- Refusals are keyed by document digest, so a lyric the provider later fixes is
+  accepted without anyone clearing a flag.
+- The OBS plugin keeps its own cache, apart from the standalone overlay's.
+
+### OBS plugin
+
+- Ships in the OBS 33 plugin layout and the legacy one; OBS reads the first and
+  skips the second.
+- Font chosen through OBS's own font dialog.
+- Transparent background by default, with an optional solid colour.
+- Buttons to forget and re-allow the playing track.
+- Labels and on-frame notices translated (en-US, zh-CN), language following
+  Windows with `LYR_OBS_LANG` as an override.
+
+### Player time
+
+- Playheads read from KuGou and NetEase process memory when the build is known,
+  by code signature rather than a fixed address, falling back to the media
+  session and then a wall-clock estimate.
+
+### Fixed
+
+- The vendored QQ DES came from a GPL-3.0 project while the tree is MIT OR
+  Apache-2.0; it is now a port of the MIT reference, checked against it.
+- Three diagnostic exports no longer reach the shipped DLLs.
+- The OBS plugin folder name must match the module, which is why OBS 33 had been
+  loading the legacy copy.
+- README credits the projects the algorithms come from, and every document is
+  reachable from it.
+
+### Internal
+
+- `cargo fmt` and clippy clean.
+- 326 tests.
+
+## 0.1.0
+
+The first release: LRC and enhanced LRC parsing, SMTC discovery and a clock that
+survives sparse reports, a layered click-through overlay, karaoke wipe, duet and
+bilingual layout, furigana, artwork backdrop, the C ABI (`lyric_overlay.dll`) and
+the first OBS source (`lyric_obs.dll`).

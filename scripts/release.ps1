@@ -44,7 +44,7 @@ try {
     Copy-Item "target\release\lyric_overlay.dll" "$overlay\" -Force
     Copy-Item "target\release\lyric_overlay.dll.lib" "$overlay\lyric_overlay.lib" -Force
     Copy-Item "crates\lyr-abi\include\lyric_overlay.h" "$overlay\include\" -Force
-    Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" $overlay -Force
+    Copy-Item "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE" $overlay -Force
 
     # OBS 33 and later: one folder per plugin, the module beside its data.
     Copy-Item "target\release\lyric_obs.dll" "$obs\plugins\lyric_obs\" -Force
@@ -57,7 +57,7 @@ try {
     Copy-Item "crates\lyr-obs\data\locale\*.ini" "$obs\plugins\lyric_obs\data\locale\" -Force
     New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyric_obs\locale" | Out-Null
     Copy-Item "crates\lyr-obs\data\locale\*.ini" "$obs\data\obs-plugins\lyric_obs\locale\" -Force
-    Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" $obs -Force
+    Copy-Item "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE" $obs -Force
 
     $overlayZip = Join-Path $dist "lyric-overlay-$Version.zip"
     $obsZip = Join-Path $dist "lyric-obs-$Version.zip"
@@ -65,7 +65,7 @@ try {
     Compress-Archive -Path "$overlay\*" -DestinationPath $overlayZip
     # Both folders must sit at the archive root.
     Compress-Archive -Path "$obs\plugins", "$obs\obs-plugins", "$obs\data" -DestinationPath $obsZip
-    Compress-Archive -Path "$obs\README.md", "$obs\LICENSE-MIT", "$obs\LICENSE-APACHE" -DestinationPath $obsZip -Update
+    Compress-Archive -Path "$obs\README.md", "$obs\CHANGELOG.md", "$obs\LICENSE-MIT", "$obs\LICENSE-APACHE" -DestinationPath $obsZip -Update
 
     Get-ChildItem $dist -Filter "*.zip" | Select-Object Name, Length | Format-Table -AutoSize
 } finally {
