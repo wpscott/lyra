@@ -8,7 +8,10 @@
     "translation": "#FFFFFF9E"
   },
   "text": { "family": "Microsoft YaHei", "size_px": 62, "bold": false, "glow": 0.0, "shadow": false },
-  "parts": { "translation": { "size_pct": 52, "opacity": 0.62 } },
+  "parts": {
+    "translation": { "size_pct": 52, "opacity": 0.62 },
+    "romanization": { "size_pct": 34, "opacity": 0.45 }
+  },
   "layout": { "lines_ahead": 0, "anchor": 0.5, "margin_px": 60, "align": "left" },
   "effects": { "emphasis": { "kind": "travelling", "scale": 1.35, "neighbour_scale": 0.92, "neighbour_opacity": 0.35 } }
 }

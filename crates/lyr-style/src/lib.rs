@@ -805,9 +805,7 @@ fn parse_parts(
     parts.romanization = read("romanization");
     parts.interlude = read("interlude");
     parts.bottom_line = read("bottom_line");
-    if parts.romanization.is_some() {
-        warnings.push("parts.romanization is not drawn yet".into());
-    }
+
     if parts.interlude.is_some() {
         warnings.push("parts.interlude is not drawn yet".into());
     }

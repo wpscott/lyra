@@ -41,6 +41,14 @@ pub fn parse_with(text: &str, options: ParseOptions) -> Result<Lyrics> {
                 continue;
             }
         }
+        if line.romanization.is_some() {
+            // Same for the romanisation: it describes the line above, and a line
+            // of its own would be drawn as lyrics in a language nobody asked for.
+            if let Some(previous) = lyrics.lines.last_mut() {
+                previous.romanization = line.romanization;
+                continue;
+            }
+        }
         lyrics.lines.push(line);
     }
 
@@ -308,6 +316,29 @@ mod tests {
   </div></body>
 </tt>"#;
 
+    #[test]
+    fn a_romanisation_paragraph_attaches_to_the_line_above() {
+        let document = r#"<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+  <body><div>
+    <p begin="00:00:01.000" end="00:00:04.000">星降る夜に</p>
+    <p begin="00:00:01.000" end="00:00:04.000" ttm:role="x-translation">Under the falling stars</p>
+    <p begin="00:00:01.000" end="00:00:04.000" ttm:role="x-roman">hoshi furu yoru ni</p>
+    <p begin="00:00:05.000" end="00:00:08.000">second</p>
+  </div></body>
+</tt>"#;
+        let lyrics = parse_with(document, ParseOptions::default()).expect("parses");
+        assert_eq!(lyrics.lines.len(), 2, "two sung lines, not four paragraphs");
+        assert_eq!(lyrics.lines[0].text, "星降る夜に");
+        assert_eq!(
+            lyrics.lines[0].translation.as_deref(),
+            Some("Under the falling stars")
+        );
+        assert_eq!(
+            lyrics.lines[0].romanization.as_deref(),
+            Some("hoshi furu yoru ni")
+        );
+    }
     #[test]
     fn reads_paragraphs_and_syllables() {
         let lyrics = parse_with(SAMPLE, ParseOptions::default()).expect("parses");
