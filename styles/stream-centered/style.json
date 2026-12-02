@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "Stream Centered",
+  "palette": {
+    "sung": "#FFFFFF",
+    "unsung": "#FFFFFFF0",
+    "idle": "#FFFFFF73",
+    "translation": "#FFFFFFC4"
+  },
+  "text": { "size_px": 54, "bold": true, "glow": 0.0, "shadow": { "dx": 2, "dy": 3, "blur": 8, "color": "#000000CC" } },
+  "layout": { "lines_ahead": 0, "anchor": 0.86, "margin_px": 60, "align": "center" }
+}
