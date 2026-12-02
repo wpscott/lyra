@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.18.0
+
+- Line transitions. `Theme::transition` fades a line in over `fade_ms` and slides
+  it up `slide_px`, with every layer fading together: fill, stroke, shadow, glow
+  and the wipe's sung colour. The timeline does not move, so a transition can only
+  dim a line, never delay it.
+- A style's `effects.line_in` with `kind: "fade"` or `"fade-slide"` reaches the
+  theme; `scale-in`, `blur-in` and `line_out` still warn.
+- Fixed: the interlude dots appeared under *every* long line, because the gap test
+  asked whether the next line was far away and not whether one was still singing.
+  A regression test pins it.
+- 376 tests.
+
 ## 0.17.0
 
 - `lyr-style`, a validator for style packages: `check <path>` reports missing
