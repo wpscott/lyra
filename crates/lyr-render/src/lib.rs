@@ -149,6 +149,54 @@ impl Canvas {
         p[3] = ((alpha * 255.0 + p[3] as f32 * inv).clamp(0.0, 255.0)) as u8;
     }
 
+    /// Draw a sprite, scaled to `rect`, with its alpha multiplied by `opacity`.
+    ///
+    /// Bilinear sampling costs little for the handful of sprites a style uses
+    /// and avoids the jaggies a nearest-neighbour scale gives a 96 px rose at
+    /// 4K. A zero width or height means "the image's own size".
+    pub fn blit_sprite(&mut self, sprite: &artwork::Artwork, rect: Rect, opacity: f32) {
+        if opacity <= 0.0 || sprite.is_empty() {
+            return;
+        }
+        let width = if rect.w > 0.0 {
+            rect.w.round() as i32
+        } else {
+            sprite.width as i32
+        };
+        let height = if rect.h > 0.0 {
+            rect.h.round() as i32
+        } else {
+            sprite.height as i32
+        };
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let x0 = rect.x.round() as i32;
+        let y0 = rect.y.round() as i32;
+        for dy in 0..height {
+            let py = y0 + dy;
+            if py < 0 || py >= self.height as i32 {
+                continue;
+            }
+            let v = (dy as f32 + 0.5) / height as f32;
+            let sy = (v * sprite.height as f32).clamp(0.0, sprite.height as f32 - 1.0);
+            for dx in 0..width {
+                let px = x0 + dx;
+                if px < 0 || px >= self.width as i32 {
+                    continue;
+                }
+                let u = (dx as f32 + 0.5) / width as f32;
+                let sx = (u * sprite.width as f32).clamp(0.0, sprite.width as f32 - 1.0);
+                let texel = sample_bilinear(sprite, sx, sy);
+                let alpha = texel[3] * opacity;
+                if alpha <= 0.002 {
+                    continue;
+                }
+                let color = Color::rgba(texel[0], texel[1], texel[2], alpha);
+                self.blend(px, py, color, 1.0);
+            }
+        }
+    }
     /// Fill a rectangle with rounded corners, antialiased by coverage.
     ///
     /// The radius is clamped to half the shorter side, so a radius larger than
@@ -418,6 +466,7 @@ struct MaskKey {
 pub struct Renderer {
     font: Arc<FontVec>,
     masks: HashMap<MaskKey, Option<GlyphMask>>,
+    sprites: Vec<Option<artwork::Artwork>>,
     canvas: Canvas,
     artwork: Option<artwork::Artwork>,
     /// Composed backdrop, valid for `backdrop_key`.
@@ -446,6 +495,7 @@ impl Renderer {
         Ok(Self {
             font: Arc::new(font),
             masks: HashMap::new(),
+            sprites: Vec::new(),
             canvas: Canvas::new(width, height),
             artwork: None,
             backdrop: None,
@@ -530,6 +580,26 @@ impl Renderer {
             .as_ref()
     }
 
+    /// Load a sprite into `slot`, decoding PNG or JPEG bytes.
+    ///
+    /// A style package resolves its `decorations` to slot indexes; the renderer
+    /// only knows pixels. Returns false when the bytes do not decode, so a bad
+    /// image costs a warning rather than a frame.
+    pub fn set_sprite(&mut self, slot: usize, bytes: &[u8]) -> bool {
+        let Some(decoded) = artwork::decode(bytes) else {
+            return false;
+        };
+        if self.sprites.len() <= slot {
+            self.sprites.resize_with(slot + 1, || None);
+        }
+        self.sprites[slot] = Some(decoded);
+        true
+    }
+
+    /// Drop every sprite, which is what a style reload does before re-adding.
+    pub fn clear_sprites(&mut self) {
+        self.sprites.clear();
+    }
     /// Draw a scene into the canvas and return the premultiplied BGRA buffer.
     pub fn render(&mut self, scene: &Scene) -> &[u8] {
         if self.canvas.width != scene.width || self.canvas.height != scene.height {
@@ -561,6 +631,7 @@ impl Renderer {
         // The renderer writes pixels directly while the canvas is still empty,
         // which is what makes a full-frame panel cheap at 4K.
         let mut touched = false;
+        let sprites = std::mem::take(&mut self.sprites);
         for cmd in &scene.cmds {
             match cmd {
                 Cmd::Backdrop { opacity, .. } => {
@@ -583,6 +654,16 @@ impl Renderer {
                         canvas.fill_over_empty(*rect, *color);
                     }
                     touched = true;
+                }
+                Cmd::Sprite {
+                    rect,
+                    image,
+                    opacity,
+                } => {
+                    if let Some(sprite) = sprites.get(*image).and_then(|s| s.as_ref()) {
+                        canvas.blit_sprite(sprite, *rect, *opacity);
+                        touched = true;
+                    }
                 }
                 Cmd::Panel {
                     rect,
@@ -627,10 +708,40 @@ impl Renderer {
             }
         }
 
+        self.sprites = sprites;
         &canvas.pixels
     }
 }
 
+/// Bilinear sample of an RGBA image at fractional `(x, y)`, in `0.0..=1.0` channels.
+fn sample_bilinear(sprite: &artwork::Artwork, x: f32, y: f32) -> [f32; 4] {
+    let x0 = x.floor().max(0.0) as u32;
+    let y0 = y.floor().max(0.0) as u32;
+    let x1 = (x0 + 1).min(sprite.width.saturating_sub(1));
+    let y1 = (y0 + 1).min(sprite.height.saturating_sub(1));
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let texel = |tx: u32, ty: u32| -> [f32; 4] {
+        let index = ((ty * sprite.width + tx) * 4) as usize;
+        [
+            sprite.rgba[index] as f32 / 255.0,
+            sprite.rgba[index + 1] as f32 / 255.0,
+            sprite.rgba[index + 2] as f32 / 255.0,
+            sprite.rgba[index + 3] as f32 / 255.0,
+        ]
+    };
+    let a = texel(x0, y0);
+    let b = texel(x1, y0);
+    let c = texel(x0, y1);
+    let d = texel(x1, y1);
+    let mix = |p: f32, q: f32| p + (q - p) * fx;
+    [
+        mix(a[0], b[0]) * (1.0 - fy) + mix(c[0], d[0]) * fy,
+        mix(a[1], b[1]) * (1.0 - fy) + mix(c[1], d[1]) * fy,
+        mix(a[2], b[2]) * (1.0 - fy) + mix(c[2], d[2]) * fy,
+        mix(a[3], b[3]) * (1.0 - fy) + mix(c[3], d[3]) * fy,
+    ]
+}
 fn mask_key(ch: char, size_px: f32, stroke_px: f32) -> MaskKey {
     MaskKey {
         ch,

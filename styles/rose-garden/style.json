@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "Rose Garden",
+  "palette": {
+    "sung": "#E5536B",
+    "unsung": "#F7EFE1E0",
+    "idle": "#9FA8C88C",
+    "translation": "#E8D3A3C4"
+  },
+  "text": { "family": "Microsoft YaHei", "size_px": 46, "shadow": true, "glow": 0.0 },
+  "panel": { "fill": "#141019F0", "border": { "px": 2, "color": "#E8D3A355" }, "radius_px": 32 },
+  "decorations": [
+    { "image": "vine.png", "anchor": "panel.top-left", "offset_px": [14, -40], "size_px": [190, 133], "layer": "over-text", "opacity": 1.0 },
+    { "image": "badge.png", "anchor": "panel.top-right", "offset_px": [-26, -28], "size_px": [96, 96], "layer": "over-text", "opacity": 0.95 }
+  ],
+  "layout": { "lines_ahead": 1, "anchor": 0.5, "margin_px": 70, "align": "center" }
+}
