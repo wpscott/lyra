@@ -7,7 +7,7 @@
 use std::fmt;
 use std::path::Path;
 
-use lyr_scene::{Align, Color, Shadow, Theme};
+use lyr_scene::{Align, Color, Outline, Shadow, Theme};
 
 /// Schema version this build understands.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -70,7 +70,7 @@ pub struct TextStyle {
     pub italic: bool,
     pub glow: Option<f32>,
     pub shadow: Option<Option<Shadow>>,
-    pub has_outline: bool,
+    pub outline: Option<Outline>,
     pub gradient: Vec<Color>,
 }
 
@@ -298,6 +298,9 @@ impl Style {
         if let Some(shadow) = self.text.shadow {
             theme.shadow = shadow;
         }
+        if let Some(outline) = self.text.outline {
+            theme.outline = Some(outline);
+        }
         if let Some(fill) = self.panel.fill {
             theme.backdrop = Some(fill);
         }
@@ -444,9 +447,15 @@ fn parse_text(
         }
         _ => None,
     };
-    if object.get("outline").is_some() {
-        text.has_outline = true;
-        warnings.push("text.outline: the renderer has a glow, not a stroke".into());
+    if let Some(outline) = object.get("outline").and_then(|v| v.as_object()) {
+        let px = outline.get("px").and_then(number).unwrap_or(2.0);
+        let color = outline
+            .get("color")
+            .and_then(color)
+            .unwrap_or(Color::rgb(1.0, 1.0, 1.0));
+        if px > 0.0 {
+            text.outline = Some(Outline { px, color });
+        }
     }
     if let Some(gradient) = object.get("gradient") {
         match stops(gradient) {
@@ -680,6 +689,22 @@ mod tests {
         assert_eq!(style.decorations.len(), 1);
         assert_eq!(style.decorations[0].image, "rose.png");
         assert_eq!(style.decorations[0].offset_px, (18.0, -62.0));
+    }
+
+    #[test]
+    fn an_outline_parses_into_a_stroke() {
+        let style =
+            Style::from_json(r##"{"version":1,"text":{"outline":{"px":3,"color":"#FFF6EE"}}}"##)
+                .unwrap();
+        let outline = style.text.outline.expect("an outline");
+        assert_eq!(outline.px, 3.0);
+        assert_eq!(outline.color, hex("#FFF6EE").unwrap());
+        assert!(style.to_theme(40.0).outline.is_some());
+        assert!(
+            !style.warnings.iter().any(|w| w.contains("outline")),
+            "a supported field must not warn: {:?}",
+            style.warnings
+        );
     }
 
     #[test]

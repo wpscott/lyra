@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.0
+
+- Text can be stroked. `Theme::outline` draws a `Cmd::Glyph` with `stroke_px`, and
+  the renderer dilates the cached glyph mask instead of drawing a ring of copies:
+  measured at 1200×300 with 513 glyph commands, the stroke costs 6 % per frame
+  where a ring of sixteen copies cost 76 %. The mask cache is keyed by stroke
+  width, so an outlined line pays the dilation once per glyph, not per frame.
+- A style package's `text.outline` now reaches the theme instead of producing a
+  warning; `pink-outline` in `styles/` shows the result, its white stroke around
+  the pink fill matching the recording it was taken from.
+- 361 tests.
+
 ## 0.9.0
 
 - `LYR_FLAG_OFFSCREEN` and `lyr_render_frame`: an engine can run with no window

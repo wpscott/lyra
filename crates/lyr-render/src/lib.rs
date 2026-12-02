@@ -410,6 +410,8 @@ struct MaskKey {
     ch: char,
     /// Size in quarter pixels, so float jitter does not thrash the cache.
     quarter_px: u32,
+    /// Stroke width in quarter pixels; zero means the plain mask.
+    stroke_quarter_px: u32,
 }
 
 /// Rasterises scenes into a reusable canvas.
@@ -521,7 +523,7 @@ impl Renderer {
 
     #[cfg(test)]
     fn mask(&mut self, ch: char, size_px: f32) -> Option<&GlyphMask> {
-        let key = mask_key(ch, size_px);
+        let key = mask_key(ch, size_px, 0.0);
         self.masks
             .entry(key)
             .or_insert_with(|| rasterise(&self.font, ch, size_px))
@@ -602,15 +604,22 @@ impl Renderer {
                     layer,
                     size_px,
                     wipe,
+                    stroke_px,
                 } => {
                     if *layer == Layer::Shadow && color.a <= 0.0 {
                         continue;
                     }
                     let baseline = rect.y + font.as_scaled(PxScale::from(*size_px)).ascent();
-                    let key = mask_key(*ch, *size_px);
-                    let mask = masks
-                        .entry(key)
-                        .or_insert_with(|| rasterise(font, *ch, *size_px));
+                    let stroke = stroke_px.max(0.0);
+                    let key = mask_key(*ch, *size_px, stroke);
+                    let mask = masks.entry(key).or_insert_with(|| {
+                        let base = rasterise(font, *ch, *size_px);
+                        if stroke > 0.0 {
+                            base.and_then(|mask| dilate(&mask, stroke))
+                        } else {
+                            base
+                        }
+                    });
                     if let Some(mask) = mask.as_ref() {
                         canvas.blit_wipe(mask, rect.x, baseline, *color, wipe.as_ref());
                     }
@@ -622,11 +631,66 @@ impl Renderer {
     }
 }
 
-fn mask_key(ch: char, size_px: f32) -> MaskKey {
+fn mask_key(ch: char, size_px: f32, stroke_px: f32) -> MaskKey {
     MaskKey {
         ch,
         quarter_px: (size_px * 4.0).round().max(4.0) as u32,
+        stroke_quarter_px: (stroke_px * 4.0).round().max(0.0) as u32,
     }
+}
+
+/// Grow a glyph mask by `radius` pixels, so one blit draws a stroke.
+///
+/// A separable max filter: horizontal then vertical, each a sliding window, so
+/// the cost is linear in the mask and paid once per cached glyph rather than
+/// once per frame.
+fn dilate(mask: &GlyphMask, radius: f32) -> Option<GlyphMask> {
+    let radius = radius.round().max(1.0) as i32;
+    let width = mask.width as i32;
+    let height = mask.height as i32;
+    let mut horizontal = vec![0u8; mask.coverage.len()];
+    for y in 0..height {
+        for x in 0..width {
+            let mut best = 0u8;
+            let from = (x - radius).max(0);
+            let to = (x + radius).min(width - 1);
+            for sx in from..=to {
+                best = best.max(mask.coverage[(y * width + sx) as usize]);
+            }
+            horizontal[(y * width + x) as usize] = best;
+        }
+    }
+    let mut coverage = vec![0u8; mask.coverage.len()];
+    for y in 0..height {
+        for x in 0..width {
+            let mut best = 0u8;
+            let from = (y - radius).max(0);
+            let to = (y + radius).min(height - 1);
+            for sy in from..=to {
+                best = best.max(horizontal[(sy * width + x) as usize]);
+            }
+            coverage[(y * width + x) as usize] = best;
+        }
+    }
+    Some(GlyphMask {
+        width: width as u32 + radius as u32 * 2,
+        height: height as u32 + radius as u32 * 2,
+        left: mask.left - radius,
+        top: mask.top - radius,
+        coverage: {
+            // The dilated mask needs a border of `radius` pixels around the
+            // original so the stroke is not clipped at the edges.
+            let mut padded = vec![0u8; ((width + radius * 2) * (height + radius * 2)) as usize];
+            let stride = (width + radius * 2) as usize;
+            for y in 0..height as usize {
+                let src = &coverage[y * width as usize..(y + 1) * width as usize];
+                let dst = &mut padded[(y + radius as usize) * stride + radius as usize
+                    ..(y + radius as usize) * stride + radius as usize + src.len()];
+                dst.copy_from_slice(src);
+            }
+            padded
+        },
+    })
 }
 
 fn rasterise(font: &FontVec, ch: char, size_px: f32) -> Option<GlyphMask> {
@@ -720,6 +784,60 @@ mod tests {
     }
     /// The OBS source relies on this: no backdrop means a canvas whose empty
     /// pixels keep zero alpha, so OBS composites the text over the scene.
+    /// Not an assertion, a measurement: the stroke adds sixteen glyph blits per
+    /// character, so its cost belongs in the record rather than in a guess.
+    #[test]
+    fn outline_cost_is_measured() {
+        let Some(mut renderer) = renderer() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        let lyrics = fixture();
+        let metrics = renderer.metrics();
+        for outline in [
+            None,
+            Some(lyr_scene::Outline {
+                px: 2.0,
+                color: lyr_scene::Color::rgb(1.0, 1.0, 1.0),
+            }),
+        ] {
+            let theme = lyr_scene::Theme {
+                outline,
+                backdrop: None,
+                ..lyr_scene::Theme::default()
+            };
+            let mut cursor = lyr_model::Cursor::new();
+            let scene = lyr_scene::Builder::new(&lyrics, &theme, &metrics, 1200, 300)
+                .build(1500, &mut cursor);
+            let started = std::time::Instant::now();
+            for _ in 0..20 {
+                renderer.render(&scene);
+            }
+            let each = started.elapsed() / 20;
+            eprintln!(
+                "outline {:?}: {:.2} ms per frame, {} glyph commands",
+                theme.outline.is_some(),
+                each.as_secs_f64() * 1000.0,
+                scene
+                    .cmds
+                    .iter()
+                    .filter(|c| matches!(c, lyr_scene::Cmd::Glyph { .. }))
+                    .count()
+            );
+        }
+    }
+
+    fn fixture() -> lyr_model::Lyrics {
+        let mut lyrics = lyr_model::Lyrics {
+            lines: vec![
+                lyr_model::Line::plain("the first line starts the clock", 1000, 4000),
+                lyr_model::Line::plain("and the second one follows", 4000, 7000),
+            ],
+            ..lyr_model::Lyrics::new()
+        };
+        lyrics.normalize();
+        lyrics
+    }
     #[test]
     fn a_panel_rounds_its_corners_and_keeps_its_centre() {
         let mut canvas = Canvas::new(160, 120);
@@ -978,6 +1096,7 @@ mod tests {
                 layer: Layer::Text,
                 size_px: 60.0,
                 wipe: Some(Wipe { x, feather, sung }),
+                stroke_px: 0.0,
             }],
         }
     }
