@@ -1,25 +1,25 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/lyr-model",
-    "crates/lyr-parse",
-    "crates/lyr-clock",
-    "crates/lyr-scene",
-    "crates/lyr-style",
-    "crates/lyr-smtc",
-    "crates/lyr-render",
-    "crates/lyr-resolve",
-    "crates/lyr-abi",
-    "crates/lyr-obs",
-    "crates/lyr-spectrum",
-    "crates/lyr-players",
-    "apps/lyr-demo",
-    "apps/lyr-host",
-    "apps/lyr-cli",
+    "crates/lyra-model",
+    "crates/lyra-parse",
+    "crates/lyra-clock",
+    "crates/lyra-scene",
+    "crates/lyra-style",
+    "crates/lyra-smtc",
+    "crates/lyra-render",
+    "crates/lyra-resolve",
+    "crates/lyra-abi",
+    "crates/lyra-obs",
+    "crates/lyra-spectrum",
+    "crates/lyra-players",
+    "apps/lyra-demo",
+    "apps/lyra-host",
+    "apps/lyra-cli",
 ]
 
 [workspace.package]
-version = "0.21.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 

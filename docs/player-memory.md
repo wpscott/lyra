@@ -1,7 +1,7 @@
 # Reading a playhead from a player's memory
 
 NetEase and KuGou publish metadata to SMTC but never a position: the session
-says it is playing, and the position stays at zero with no length. `lyr-players`
+says it is playing, and the position stays at zero with no length. `lyra-players`
 reads the playhead from the player's own process instead, and the watcher falls
 back to it before the wall clock.
 
@@ -93,9 +93,9 @@ attach, so a machine without these players behaves as it did.
 ## Verifying
 
 ```text
-cargo run -p lyr-players --bin players_probe          # both, once
-cargo run -p lyr-players --bin players_probe kugou    # one
-cargo run -p lyr-players --bin players_probe --watch 5
+cargo run -p lyra-players --bin players_probe          # both, once
+cargo run -p lyra-players --bin players_probe kugou    # one
+cargo run -p lyra-players --bin players_probe --watch 5
 ```
 
 Against the players running on this machine, the readers returned:

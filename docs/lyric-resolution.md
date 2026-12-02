@@ -49,7 +49,7 @@ it is not a path this project takes.
    other does not have it. Duration is the cheapest discriminator available when
    the title is ambiguous, and it was the one signal our search under-used.
 
-## What changed in `lyr-resolve`
+## What changed in `lyra-resolve`
 
 **Duration rejects a candidate outright.** `matcher::duration_rejects` treats a
 gap of more than ten seconds as a different recording, and both the API score

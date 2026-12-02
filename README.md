@@ -1,33 +1,33 @@
-# lyric-overlay
+# Lyra
 
 A lyric renderer for Windows that reads playback state from the system media
 session (SMTC) instead of from a player plugin. The end goal is one core with two
 delivery vehicles: a standalone C ABI DLL that draws an overlay, and a native OBS
 source that renders the same scene through libobs.
 
-Status: start a song and either run `lyr-host` (the DLL overlay) or add the
-`Lyric Overlay` source in OBS. Both find the lyrics, follow the playhead and draw
+Status: start a song and either run `lyra-host` (the DLL overlay) or add the
+`Lyra Overlay` source in OBS. Both find the lyrics, follow the playhead and draw
 the same scene; only the presentation differs.
 
 ## Layout
 
 | Crate | Responsibility | Deps |
 | --- | --- | --- |
-| `lyr-model` | Line/syllable model, timeline cursor, validation | none |
-| `lyr-parse` | Format detection, LRC, enhanced LRC, Lyricify Syllable/Lines, QRC, KRC, YRC, TTML | `lyr-model`, `flate2` |
-| `lyr-clock` | Media clock: extrapolation, drift slew, seek detection | none |
-| `lyr-scene` | Layout and a backend-neutral draw list | `lyr-model` |
-| `lyr-style` | Style packages: schema, parsing, conversion to a theme | `lyr-scene` |
-| `lyr-resolve` | Local files, LRU caches, five lyric sources and matching | `serde_json`, `flate2`, `aes`, `md-5`, `windows` |
-| `lyr-smtc` | Session manager watcher, event stream, filetime age | `windows` |
-| `lyr-players` | Playhead from KuGou and NetEase process memory | `windows` |
-| `lyr-spectrum` | 64-band FFT analyser for the spectrum source | none |
-| `lyr-render` | Glyph rasteriser, font lookup, PNG writer, layered window | `ab_glyph`, `image`, `windows` |
-| `lyr-abi` | C ABI, engine lifecycle and the `lyric_overlay.dll` cdylib | all |
-| `lyr-cli` | Preview tool: dump, seek, digest, playback, live follow | all |
-| `lyr-demo` | Frame to PNG, or a live overlay window | all |
-| `lyr-obs` | OBS Studio source plugin, `lyric_obs.dll` | all + libobs |
-| `lyr-host` | Black-box C-style host that loads the DLL at run time | `windows` only |
+| `lyra-model` | Line/syllable model, timeline cursor, validation | none |
+| `lyra-parse` | Format detection, LRC, enhanced LRC, Lyricify Syllable/Lines, QRC, KRC, YRC, TTML | `lyra-model`, `flate2` |
+| `lyra-clock` | Media clock: extrapolation, drift slew, seek detection | none |
+| `lyra-scene` | Layout and a backend-neutral draw list | `lyra-model` |
+| `lyra-style` | Style packages: schema, parsing, conversion to a theme | `lyra-scene` |
+| `lyra-resolve` | Local files, LRU caches, five lyric sources and matching | `serde_json`, `flate2`, `aes`, `md-5`, `windows` |
+| `lyra-smtc` | Session manager watcher, event stream, filetime age | `windows` |
+| `lyra-players` | Playhead from KuGou and NetEase process memory | `windows` |
+| `lyra-spectrum` | 64-band FFT analyser for the spectrum source | none |
+| `lyra-render` | Glyph rasteriser, font lookup, PNG writer, layered window | `ab_glyph`, `image`, `windows` |
+| `lyra-abi` | C ABI, engine lifecycle and the `lyra_overlay.dll` cdylib | all |
+| `lyra-cli` | Preview tool: dump, seek, digest, playback, live follow | all |
+| `lyra-demo` | Frame to PNG, or a live overlay window | all |
+| `lyra-obs` | OBS Studio source plugin, `lyra_obs.dll` | all + libobs |
+| `lyra-host` | Black-box C-style host that loads the DLL at run time | `windows` only |
 
 The model, parsers, matcher and clock are pure `std`.
 
@@ -35,27 +35,27 @@ The model, parsers, matcher and clock are pure `std`.
 
 ```powershell
 cargo test --workspace                            # 326 tests
-cargo build -p lyr-abi                            # produces lyric_overlay.dll
-cargo run -p lyr-host -- --seconds 30              # drives the DLL through the C ABI
-cargo run -p lyr-resolve --bin cache_tool -- --help  # inspect or repair the lyric cache
+cargo build -p lyra-abi                            # produces lyra_overlay.dll
+cargo run -p lyra-host -- --seconds 30              # drives the DLL through the C ABI
+cargo run -p lyra-resolve --bin cache_tool -- --help  # inspect or repair the lyric cache
 
 # start something playing, then:
-cargo run -p lyr-demo -- --window --follow
+cargo run -p lyra-demo -- --window --follow
 
 # with a specific lyric file instead of lookup
-cargo run -p lyr-demo -- fixtures/demo.lrc --window --follow
+cargo run -p lyra-demo -- fixtures/demo.lrc --window --follow
 
 # one frame to a PNG
-cargo run -p lyr-demo -- fixtures/demo.lrc --at 9800 --out frame.png
+cargo run -p lyra-demo -- fixtures/demo.lrc --at 9800 --out frame.png
 
 # with a style package instead of ad-hoc flags
-cargo run -p lyr-demo -- fixtures/bilingual.lrc --at 2200 --out styled.png --style styles/folia-night/style.json
+cargo run -p lyra-demo -- fixtures/bilingual.lrc --at 2200 --out styled.png --style styles/folia-night/style.json
 
 # validate a style package before sharing it
-cargo run -p lyr-style -- check styles/rose-garden
+cargo run -p lyra-style -- check styles/rose-garden
 
 # text-only preview of the same session
-cargo run -p lyr-cli -- fixtures/demo.lrc --follow
+cargo run -p lyra-cli -- fixtures/demo.lrc --follow
 ```
 
 `--window` creates a borderless, click-through, always-on-top strip at 55 % of the
@@ -75,7 +75,7 @@ the cheap answers come first:
 2. **Local library.** Each `--library` directory, scored by file name, so
    `Taylor Swift - Cruel Summer.lrc` wins over anything fuzzy.
 3. **Disk cache.** The last 1000 tracks across runs, least-recently-used first to
-   be evicted. `%LOCALAPPDATA%\lyric-overlay\lyrics`, falling back to `%APPDATA%`
+   be evicted. `%LOCALAPPDATA%\lyra\lyrics`, falling back to `%APPDATA%`
    and `%TEMP%` when the profile is locked down, with an `index.json` holding the
    identity, source and use count.
 4. **Every network source at once**, one thread each:
@@ -100,8 +100,8 @@ A match that is still wrong can be removed and refused, see
 [docs/lyric-caching.md](docs/lyric-caching.md):
 
 ```powershell
-cargo run -p lyr-resolve --bin cache_tool -- --list
-cargo run -p lyr-resolve --bin cache_tool -- --forget "稻香"
+cargo run -p lyra-resolve --bin cache_tool -- --list
+cargo run -p lyra-resolve --bin cache_tool -- --forget "稻香"
 ```
 
 Resolution runs on its own thread, so five round trips in parallel never stall a
@@ -114,11 +114,11 @@ so the lookup path is exercised end to end:
 
 ```powershell
 # terminal 1: any audio file, but a session that looks like a real track
-cargo run -p lyr-smtc --bin fake-player -- "C:\path\track.flac" --seconds 60 --title "Cruel Summer" --artist "Taylor Swift"
+cargo run -p lyra-smtc --bin fake-player -- "C:\path\track.flac" --seconds 60 --title "Cruel Summer" --artist "Taylor Swift"
 
 # terminal 2
-cargo run -p lyr-demo -- --window --follow --seconds 60
-cargo run -p lyr-smtc --bin smtc-probe -- --seconds 20
+cargo run -p lyra-demo -- --window --follow --seconds 60
+cargo run -p lyra-smtc --bin smtc-probe -- --seconds 20
 ```
 
 Measured on this machine: MediaPlayer refreshes its timeline roughly every six
@@ -136,7 +136,7 @@ session at all, which is why the fixture exists.
   the player's own process memory when the build is known, and fall back to a
   wall-clock estimate otherwise; see [docs/player-memory.md](docs/player-memory.md).
   `smtc-probe --solo cloudmusic` pauses the others and plays that one, and
-  `LYR_SMTC_APP=cloudmusic` pins the watcher to it. `--play`, `--pause`,
+  `LYRA_SMTC_APP=cloudmusic` pins the watcher to it. `--play`, `--pause`,
   `--toggle`, `--next`, `--prev` and `--seek <ms>` address one player too.
 - A clock that survives sparse, sometimes stale reports, with seek detection and
   a decaying correction that never jumps.
@@ -174,7 +174,7 @@ session at all, which is why the fixture exists.
 
 ## Performance
 
-`lyr-demo --bench N` renders N frames and reports the cost. Release build,
+`lyra-demo --bench N` renders N frames and reports the cost. Release build,
 400 frames, 12900KS:
 
 | canvas | solid panel | artwork backdrop |
@@ -194,7 +194,7 @@ still empty. Those two paths keep a 4K panel under six milliseconds.
   not at 4K with a blurred background.
 - Vertical CJK layout: specified in [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md),
   not built.
-- Apple Music needs `LYR_APPLE_MEDIA_TOKEN`; nothing anonymous reaches its lyrics.
+- Apple Music needs `LYRA_APPLE_MEDIA_TOKEN`; nothing anonymous reaches its lyrics.
 - The C ABI cannot forget a cache entry or pick a source; the cache tool can.
 
 ## Design notes
@@ -212,7 +212,7 @@ reports, a seek, a pause and two rate changes. The first run drifted 142 seconds
 the multiplier without moving the anchor and rewrote the elapsed time. The fix
 re-anchors at the current instant before adopting a new rate.
 
-**Scenes are flat command lists.** `lyr-scene` never touches a device, so the same
+**Scenes are flat command lists.** `lyra-scene` never touches a device, so the same
 output goes to the CPU rasteriser, to a text digest in a test, and later to a
 `gs_*` backend inside OBS.
 
@@ -240,32 +240,32 @@ does not have.
 
 ## The C ABI
 
-`cargo build -p lyr-abi` produces `target/<profile>/lyric_overlay.dll` and its
-import library. The header is [lyric_overlay.h](crates/lyr-abi/include/lyric_overlay.h).
+`cargo build -p lyra-abi` produces `target/<profile>/lyra_overlay.dll` and its
+import library. The header is [lyra_overlay.h](crates/lyra-abi/include/lyra_overlay.h).
 
 ```c
-LyrOptions options = { .struct_size = sizeof(LyrOptions), .width = 1280, .height = 300,
+LyraOptions options = { .struct_size = sizeof(LyraOptions), .width = 1280, .height = 300,
                        .top_fraction = 0.55f,
-                       .flags = LYR_FLAG_FOLLOW | LYR_FLAG_RESOLVE | LYR_FLAG_WINDOW };
-LyrEngine *engine = lyr_create(&options);
-lyr_set_event_callback(engine, state, on_event);
-lyr_start(engine);
+                       .flags = LYRA_FLAG_FOLLOW | LYRA_FLAG_RESOLVE | LYRA_FLAG_WINDOW };
+LyraEngine *engine = lyra_create(&options);
+lyra_set_event_callback(engine, state, on_event);
+lyra_start(engine);
 /* ... */
-lyr_destroy(engine);   /* stops the runtime thread first */
+lyra_destroy(engine);   /* stops the runtime thread first */
 ```
 
 Ten exports, unmangled:
 
 ```text
-lyr_abi_version  lyr_create  lyr_destroy  lyr_start  lyr_stop
-lyr_is_running   lyr_set_event_callback  lyr_set_lyrics_text
-lyr_set_offset_ms  lyr_last_error
+lyra_abi_version  lyra_create  lyra_destroy  lyra_start  lyra_stop
+lyra_is_running   lyra_set_event_callback  lyra_set_lyrics_text
+lyra_set_offset_ms  lyra_last_error
 ```
 
 Contract details worth knowing:
 
 - Every entry point is wrapped in `catch_unwind`; a panic becomes
-  `LYR_E_INTERNAL` instead of unwinding into the host.
+  `LYRA_E_INTERNAL` instead of unwinding into the host.
 - `struct_size` is checked on create. The fields after `library_dir` are optional:
   a caller built against the shorter header passes that size and gets the
   defaults, while a full struct carries the font family, size and colours.
@@ -280,32 +280,32 @@ Contract details worth knowing:
   waits for the media session thumbnail.
 - `monitor` picks the display for the overlay window; `0` is the primary, and
   an index past the end falls back to it.
-- `LYR_FLAG_KEEP_TRANSLATION_LINES` (8) keeps bilingual pairs on the timeline
+- `LYRA_FLAG_KEEP_TRANSLATION_LINES` (8) keeps bilingual pairs on the timeline
   instead of merging them, for files where the same timestamp means two singers
   rather than two languages.
-- Errors are negative codes plus a thread-local message from `lyr_last_error`.
+- Errors are negative codes plus a thread-local message from `lyra_last_error`.
 - Events are JSON on the runtime thread: `READY`, `TRACK`, `LYRICS`, `LINE`,
   `CLOSED`, `ERROR`, `STOPPED`. A host that wants to draw its own UI can set no
   window flag and consume `LINE` events instead.
-- `lyr_destroy` joins the runtime thread, so a host never tears down while a frame
+- `lyra_destroy` joins the runtime thread, so a host never tears down while a frame
   is in flight.
 
-`lyr-host` is a 250-line host that resolves every symbol with `GetProcAddress`;
-`crates/lyr-abi/tests/abi_load.rs` does the same inside `cargo test`. Neither
+`lyra-host` is a 250-line host that resolves every symbol with `GetProcAddress`;
+`crates/lyra-abi/tests/abi_load.rs` does the same inside `cargo test`. Neither
 links against the workspace, which is the point: the layout, the calling
 convention and the lifecycle are exercised across the DLL boundary.
 
 ## The OBS plugin
 
-`lyr-obs` builds `lyric_obs.dll`, an OBS 30 source that renders the same
+`lyra-obs` builds `lyra_obs.dll`, an OBS 30 source that renders the same
 `Scene` the overlay does.
 
 ```powershell
 ./scripts/make-obs-lib.ps1      # import library from the installed obs.dll
-cargo build -p lyr-obs --release
-# OBS 33 and later: copy lyric_obs.dll into
-#   <obs>/plugins/lyric_obs/            (portable) or
-#   C:\ProgramData\obs-studio\plugins\lyric_obs\
+cargo build -p lyra-obs --release
+# OBS 33 and later: copy lyra_obs.dll into
+#   <obs>/plugins/lyra_obs/            (portable) or
+#   C:\ProgramData\obs-studio\plugins\lyra_obs\
 # OBS 32 and earlier: copy it into <obs>/obs-plugins/64bit/
 # then add a "Lyric Overlay" source to a scene
 ```
@@ -345,12 +345,12 @@ The background is transparent by default: the canvas keeps zero alpha around the
 text, so the source composites over the scene instead of painting a panel. Turn
 *Transparent background* off and pick a colour to get a solid strip instead.
 
-Its cache lives at `%LOCALAPPDATA%\lyric-overlay\obs\lyrics`, apart from the
+Its cache lives at `%LOCALAPPDATA%\lyra\obs\lyrics`, apart from the
 standalone overlay's as the two are separate programs; the path needs no
-configuration and is written to the OBS log at load. `lyr-cache --obs` reaches it.
+configuration and is written to the OBS log at load. `lyra-cache --obs` reaches it.
 
 Labels and the on-frame notices are translated. The language follows Windows;
-`LYR_OBS_LANG` overrides it, and an unsupported tag falls back to English. The
+`LYRA_OBS_LANG` overrides it, and an unsupported tag falls back to English. The
 catalogue ships as `data/locale/<tag>.ini` beside the module:
 
 ```ini
@@ -368,13 +368,13 @@ and *Trust this track again* clears those refusals.
 
 The same DLL registers a second source, `Lyric Spectrum`. It reads the final
 audio mix through `obs_add_raw_audio_callback`, runs the 64-band analyser in
-`lyr-spectrum`, and draws them in the low-to-high colours. Six styles: bars,
+`lyra-spectrum`, and draws them in the low-to-high colours. Six styles: bars,
 mirrored, segmented (LED blocks), caps (a peak mark on each bar), line (a curve
 with the area under it shaded) and dots. Its properties are width, height, style,
-band count, sensitivity, the two colours and a background toggle. `LYR_SPECTRUM_DEBUG=1` logs the peak band
+band count, sensitivity, the two colours and a background toggle. `LYRA_SPECTRUM_DEBUG=1` logs the peak band
 twice a second to stderr.
 
-`lyr-demo --frame <png> --frame-at <seconds>` writes the live frame once the
+`lyra-demo --frame <png> --frame-at <seconds>` writes the live frame once the
 lyrics have arrived, which is how each player is checked on its own.
 
 The frame is uploaded as one `GS_DYNAMIC` BGRA texture. libobs blends straight
@@ -384,10 +384,10 @@ alpha, so the premultiplied canvas is un-premultiplied on the way in.
 
 `scripts/release.ps1` builds the workspace and writes two archives to `dist/`:
 
-- `lyric-overlay-<version>.zip`: `lyric_overlay.dll`, `lyric_overlay.lib`,
-  `include/lyric_overlay.h`, the README and both licence files.
-- `lyric-obs-<version>.zip`: `lyric_obs.dll` in both layouts OBS accepts — the
-  `plugins/lyric_obs/` folder OBS 33 reads first, and the legacy
+- `lyra-<version>.zip`: `lyra_overlay.dll`, `lyra_overlay.lib`,
+  `include/lyra_overlay.h`, the README and both licence files.
+- `lyric-obs-<version>.zip`: `lyra_obs.dll` in both layouts OBS accepts — the
+  `plugins/lyra_obs/` folder OBS 33 reads first, and the legacy
   `obs-plugins/64bit/` one older versions read — with the same documents.
   The folder must be named after the module: OBS looks for
   `plugins/<name>/<name>.dll`.
@@ -395,7 +395,7 @@ alpha, so the premultiplied canvas is un-premultiplied on the way in.
 The OBS plugin is built against the 30.0.0 libobs ABI and loads unchanged on
 later versions: the source struct is registered with its size, so a newer host
 reads only the fields it knows. On OBS 33.0.3 the log shows
-`obs_init_module(lyric_obs.dll)` succeeding, with an informational line naming
+`obs_init_module(lyra_obs.dll)` succeeding, with an informational line naming
 both versions.
 ## Next
 
@@ -415,7 +415,7 @@ both versions.
 | [docs/lyric-effects.md](docs/lyric-effects.md) | What the wipe and the glow are made of |
 | [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) | The effect milestones, including the vertical layout spec |
 | [docs/lyric-style-plan.md](docs/lyric-style-plan.md) | How third parties author their own lyric styles: what the references teach, packages, schema, ABI additions, milestones |
-| [docs/style-authoring.md](docs/style-authoring.md) | Writing a style package: every field, decorations, particles, the `lyr-style` validator |
+| [docs/style-authoring.md](docs/style-authoring.md) | Writing a style package: every field, decorations, particles, the `lyra-style` validator |
 | [docs/obs-plugin-refactor.md](docs/obs-plugin-refactor.md) | Making the OBS plugin the ABI's reference integration: what it duplicates, the frame API it needs, the stages |
 | [CHANGELOG.md](CHANGELOG.md) | What each release contains |
 
@@ -430,7 +430,7 @@ because of it. Licences are the upstream ones.
 | --- | --- | --- |
 | [WXRIW/QQMusicDecoder](https://github.com/WXRIW/QQMusicDecoder) | MIT | QQ's DES variant (`qdec/des.rs`), ported and checked against its output |
 | [Lyricify-Lyrics-Helper](https://github.com/WXRIW/Lyricify-Lyrics-Helper) | Apache-2.0 | The KRC decode (XOR and zlib), the QRC and YRC grammars, and the shape of the QRC payload |
-| [af-desktop/AF-Media-Bar](https://github.com/af-desktop/AF-Media-Bar) | MIT | How KuGou and NetEase report a playhead: offsets, signatures, the DirectShow state check and the fail-closed rules (`lyr-players`) |
+| [af-desktop/AF-Media-Bar](https://github.com/af-desktop/AF-Media-Bar) | MIT | How KuGou and NetEase report a playhead: offsets, signatures, the DirectShow state check and the fail-closed rules (`lyra-players`) |
 | [Binaryify/NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi) | MIT | The eapi signing scheme (AES-128-ECB and the MD5 digest) used for YRC |
 | [B-Con/crypto-algorithms](https://github.com/B-Con/crypto-algorithms) | public domain | `des.c`, the ancestor of the QQ variant |
 

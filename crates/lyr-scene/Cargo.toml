@@ -1,9 +1,0 @@
-[package]
-name = "lyr-scene"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-description = "Renderer-agnostic scene construction for lyric overlays"
-
-[dependencies]
-lyr-model = { path = "../lyr-model" }

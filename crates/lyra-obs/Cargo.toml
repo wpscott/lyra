@@ -1,0 +1,26 @@
+[package]
+name = "lyra-obs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OBS Studio source plugin that draws lyric scenes"
+
+[lib]
+name = "lyra_obs"
+crate-type = ["cdylib"]
+
+[dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_Globalization",
+] }
+lyra-model = { path = "../lyra-model" }
+lyra-clock = { path = "../lyra-clock" }
+lyra-parse = { path = "../lyra-parse" }
+lyra-scene = { path = "../lyra-scene" }
+lyra-style = { path = "../lyra-style" }
+lyra-render = { path = "../lyra-render" }
+lyra-spectrum = { path = "../lyra-spectrum" }
+lyra-resolve = { path = "../lyra-resolve" }
+lyra-smtc = { path = "../lyra-smtc" }
