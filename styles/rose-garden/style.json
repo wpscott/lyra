@@ -14,6 +14,9 @@
     { "image": "badge.png", "anchor": "panel.top-right", "offset_px": [-26, -28], "size_px": [96, 96], "layer": "over-text", "opacity": 0.95 }
   ],
   "layout": { "lines_ahead": 1, "anchor": 0.5, "margin_px": 70, "align": "center" },
+  "overrides": [
+    { "line": 1, "sung": "#E8D3A3", "unsung": "#F7EFE1C0", "size_px": 52 }
+  ],
   "effects": {
     "emit": {
       "trigger": "line-start",

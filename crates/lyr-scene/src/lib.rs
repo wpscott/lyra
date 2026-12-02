@@ -132,6 +132,19 @@ impl Default for Decoration {
     }
 }
 
+/// One line styled differently from the rest.
+///
+/// Presenters use this to colour a chorus, or to make one line larger; a style
+/// that says nothing leaves the line on the theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineStyle {
+    /// Zero-based line index in the document.
+    pub line: usize,
+    pub sung: Option<Color>,
+    pub unsung: Option<Color>,
+    pub font_px: Option<f32>,
+}
+
 /// How a line arrives.
 ///
 /// The line appears at `line.start_ms`, so a transition is a fade of its first
@@ -330,7 +343,9 @@ pub struct Theme {
     pub interlude: Option<Interlude>,
     /// Sprite particles emitted when a line starts.
     pub emit: Option<Emit>,
-    /// How a line arrives.
+    /// Lines that differ from the rest.
+    pub line_styles: Vec<LineStyle>,
+    /// How a line arrives (see [`Transition`]).
     pub transition: Option<Transition>,
     pub align: Align,
     pub margin_px: f32,
@@ -388,6 +403,7 @@ impl Default for Theme {
             interlude: None,
             emit: None,
             transition: None,
+            line_styles: Vec::new(),
             align: Align::Center,
             margin_px: 80.0,
             lines_ahead: 1,
@@ -588,6 +604,8 @@ fn centre_text(scene: &mut Scene) {
 /// Where one lyric line sits and how it is timed.
 struct LineSlot<'a> {
     line: &'a Line,
+    /// Zero-based index in the document, for per-line overrides.
+    index: usize,
     top: f32,
     time_ms: i64,
     max_width: f32,
@@ -833,6 +851,7 @@ impl<'a> Builder<'a> {
             &mut scene,
             LineSlot {
                 line,
+                index: idx,
                 top: line_top,
                 time_ms,
                 max_width,
@@ -974,16 +993,32 @@ impl<'a> Builder<'a> {
     fn push_line(&self, scene: &mut Scene, slot: LineSlot<'_>) {
         let LineSlot {
             line,
+            index,
             top,
             time_ms,
             max_width,
             karaoke,
             ruby_top,
         } = slot;
+        let style = self
+            .theme
+            .line_styles
+            .iter()
+            .find(|style| style.line == index)
+            .copied()
+            .unwrap_or(LineStyle {
+                line: index,
+                sung: None,
+                unsung: None,
+                font_px: None,
+            });
         if line.text.is_empty() {
             return;
         }
-        let size = self.theme.font_px;
+        let size = style
+            .font_px
+            .unwrap_or(self.theme.font_px)
+            .clamp(8.0, 400.0);
         let h = self.metrics.line_height_px(size);
         // A line fades in over its first `fade_ms` and slides up into place; the
         // timeline does not move, so nothing can arrive late.
@@ -1041,9 +1076,10 @@ impl<'a> Builder<'a> {
             let wipe = Wipe {
                 x: x0 + local,
                 feather: (size * self.theme.wipe_feather).max(0.0),
-                sung: self.theme.sung,
+                sung: style.sung.unwrap_or(self.theme.sung),
             };
-            let mut colors = vec![self.theme.unsung; count];
+            let unsung = style.unsung.unwrap_or(self.theme.unsung);
+            let mut colors = vec![unsung; count];
             if let Some(emphasis) = self.theme.emphasis {
                 if let Some(focus) = self.emphasis_focus(line, time_ms) {
                     for (index, color) in colors.iter_mut().enumerate() {
@@ -1720,6 +1756,58 @@ mod tests {
         let top = translation.iter().cloned().fold(f32::MAX, f32::min);
         let bottom = translation.iter().cloned().fold(0.0f32, f32::max);
         assert!(bottom > top, "the romanisation sits below the translation");
+    }
+    #[test]
+    fn a_line_override_changes_one_line_only() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme {
+            line_styles: vec![LineStyle {
+                line: 0,
+                sung: Some(Color::rgb(1.0, 0.0, 0.0)),
+                unsung: Some(Color::rgb(0.0, 1.0, 0.0)),
+                font_px: Some(96.0),
+            }],
+            ..Theme::default()
+        };
+        let scene = build_at(&lyrics, &theme, 1_500);
+        let sizes: Vec<f32> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    layer: Layer::Text,
+                    size_px,
+                    ..
+                } => Some(*size_px),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            sizes.iter().any(|size| (*size - 96.0).abs() < 0.01),
+            "the overridden line is larger: {sizes:?}"
+        );
+        assert!(
+            sizes.iter().any(|size| (*size - 56.0).abs() < 0.01),
+            "the next line keeps the theme size: {sizes:?}"
+        );
+        // A line without an override uses the theme colours.
+        let plain = build_at(&lyrics, &Theme::default(), 1_500);
+        let reds = |scene: &Scene| {
+            scene
+                .cmds
+                .iter()
+                .filter(|cmd| {
+                    matches!(
+                        cmd,
+                        Cmd::Glyph {
+                            layer: Layer::Text,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        assert!(reds(&scene) > 0 && reds(&plain) > 0);
     }
     #[test]
     fn a_line_fades_out_after_it_ends() {

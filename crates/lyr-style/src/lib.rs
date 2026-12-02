@@ -51,6 +51,8 @@ pub struct Style {
     pub emit: Option<Emit>,
     /// How a line arrives.
     pub transition: Option<lyr_scene::Transition>,
+    /// Per-line overrides, by document index.
+    pub overrides: Vec<lyr_scene::LineStyle>,
     /// The file `effects.emit.sprite` names, kept until the slots are known.
     pub emit_sprite: Option<String>,
     /// Pictures the package references, in declaration order. The renderer
@@ -174,6 +176,7 @@ impl Style {
             interlude: None,
             emit: None,
             emit_sprite: None,
+            overrides: Vec::new(),
             transition: None,
             decorations: Vec::new(),
             warnings: Vec::new(),
@@ -230,6 +233,7 @@ impl Style {
                     | "panel"
                     | "layout"
                     | "parts"
+                    | "overrides"
                     | "decorations"
                     | "effects"
                     | "behaviour"
@@ -249,6 +253,7 @@ impl Style {
         let interlude = parse_interlude(object.get("effects"), &mut warnings)?;
         let emit = parse_emit(object.get("effects"), &mut warnings)?;
         let mut transition = parse_transition(object.get("effects"), &mut warnings)?;
+        let overrides = parse_overrides(object.get("overrides"), &mut warnings)?;
         if let Some(out) = parse_line_out(object.get("effects"), &mut warnings)? {
             match transition.as_mut() {
                 Some(transition) => transition.out_ms = out,
@@ -287,6 +292,7 @@ impl Style {
             emit,
             emit_sprite,
             transition,
+            overrides,
             decorations,
             warnings,
         })
@@ -383,6 +389,7 @@ impl Style {
         if let Some(transition) = self.transition {
             theme.transition = Some(transition);
         }
+        theme.line_styles = self.overrides.clone();
         theme.decorations = self
             .decorations
             .iter()
@@ -820,6 +827,44 @@ fn parse_parts(
     Ok(parts)
 }
 
+/// `overrides`: lines styled differently from the rest.
+fn parse_overrides(
+    value: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<lyr_scene::LineStyle>, StyleError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| StyleError::new("overrides must be an array"))?;
+    let mut out = Vec::new();
+    for item in items {
+        let Some(object) = item.as_object() else {
+            warnings.push("an override is not an object".into());
+            continue;
+        };
+        let Some(line) = object.get("line").and_then(|v| v.as_u64()) else {
+            warnings.push("an override has no line index".into());
+            continue;
+        };
+        let sung = object.get("sung").and_then(color);
+        let unsung = object.get("unsung").and_then(color);
+        if object.get("sung").is_some() && sung.is_none() {
+            warnings.push(format!("override {line}: sung is not a colour"));
+        }
+        if object.get("unsung").is_some() && unsung.is_none() {
+            warnings.push(format!("override {line}: unsung is not a colour"));
+        }
+        out.push(lyr_scene::LineStyle {
+            line: line as usize,
+            sung,
+            unsung,
+            font_px: object.get("size_px").and_then(number),
+        });
+    }
+    Ok(out)
+}
 /// `effects.line_out`: a fade after the line ends. `None` means no fade.
 fn parse_line_out(
     effects: Option<&serde_json::Value>,
@@ -1162,6 +1207,29 @@ mod tests {
             "a supported field must not warn: {:?}",
             style.warnings
         );
+    }
+
+    #[test]
+    fn an_override_reaches_the_theme_by_line_index() {
+        let style = Style::from_json(
+            r##"{"version":1,"overrides":[{"line":3,"sung":"#FF0000","unsung":"#00FF00","size_px":72}]}"##,
+        )
+        .unwrap();
+        let theme = style.to_theme(40.0);
+        assert_eq!(theme.line_styles.len(), 1);
+        assert_eq!(theme.line_styles[0].line, 3);
+        assert_eq!(theme.line_styles[0].sung, hex("#FF0000"));
+        assert_eq!(theme.line_styles[0].unsung, hex("#00FF00"));
+        assert_eq!(theme.line_styles[0].font_px, Some(72.0));
+        assert!(style.warnings.is_empty(), "{:?}", style.warnings);
+    }
+
+    #[test]
+    fn an_override_without_a_line_is_reported() {
+        let style =
+            Style::from_json(r##"{"version":1,"overrides":[{"sung":"#FF0000"}]}"##).unwrap();
+        assert!(style.overrides.is_empty());
+        assert!(style.warnings.iter().any(|w| w.contains("no line index")));
     }
 
     #[test]
