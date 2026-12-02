@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.1
+
+- Skipping to another song clears the lyric instead of leaving the previous words
+  on screen while the new track is looked up. The OBS source, the C ABI engine and
+  the demo all do it, and only for a genuinely different track: players republish
+  metadata while the same song plays, and clearing then would blink the words away
+  mid-line.
+- The artwork backdrop is a switch of its own: **Show the artwork as
+  background**. The OBS source now has three looks from two controls -
+  transparent, the cover, or the colour - and a track whose player publishes no
+  cover falls back to the colour instead of having no background at all.
+
 ## 0.3.1
 
 - Both sources draw through `obs_source_draw` instead of calling `gs_draw_sprite`

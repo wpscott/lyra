@@ -715,11 +715,21 @@ fn run_window(
                             album: info.album.clone(),
                             duration_ms: info.duration_ms,
                         };
-                        if key.is_usable() && last_key.as_ref() != Some(&key) {
-                            println!("looking up lyrics for {} - {}", key.artist, key.title);
+                        if last_key.as_ref() != Some(&key) {
                             last_key = Some(key.clone());
-                            let _ = request_tx.send(key);
-                            lookup = Lookup::Looking;
+                            // The previous song's words must not stay on screen
+                            // while the new track is looked up.
+                            lyrics = lyr_parse::Lyrics::new();
+                            cursor = lyrics.cursor();
+                            lookup = if key.is_usable() {
+                                Lookup::Looking
+                            } else {
+                                Lookup::Idle
+                            };
+                            if key.is_usable() {
+                                println!("looking up lyrics for {} - {}", key.artist, key.title);
+                                let _ = request_tx.send(key);
+                            }
                         }
                     }
                 }
