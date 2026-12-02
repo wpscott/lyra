@@ -45,7 +45,9 @@ pub fn obs_dir() -> Option<PathBuf> {
 
 fn default_dir_in(sub: &[&str]) -> Option<PathBuf> {
     for variable in ["LOCALAPPDATA", "APPDATA", "TEMP"] {
-        let Some(base) = std::env::var_os(variable) else { continue };
+        let Some(base) = std::env::var_os(variable) else {
+            continue;
+        };
         let mut dir = PathBuf::from(base).join("lyric-overlay");
         for part in sub {
             dir = dir.join(part);
@@ -62,7 +64,9 @@ pub fn path_for(dir: &Path, hash: u64) -> PathBuf {
 }
 
 pub fn read(dir: &Path, hash: u64) -> Option<String> {
-    fs::read_to_string(path_for(dir, hash)).ok().filter(|text| !text.trim().is_empty())
+    fs::read_to_string(path_for(dir, hash))
+        .ok()
+        .filter(|text| !text.trim().is_empty())
 }
 
 pub fn write(dir: &Path, hash: u64, text: &str) -> std::io::Result<PathBuf> {
@@ -92,7 +96,12 @@ mod tests {
     }
 
     fn key(title: &str, duration: Option<i64>) -> TrackKey {
-        TrackKey { title: title.into(), artist: "A".into(), album: String::new(), duration_ms: duration }
+        TrackKey {
+            title: title.into(),
+            artist: "A".into(),
+            album: String::new(),
+            duration_ms: duration,
+        }
     }
 
     #[test]
@@ -119,14 +128,27 @@ mod tests {
 
     #[test]
     fn hash_ignores_case_and_album() {
-        let a = TrackKey { title: "Song".into(), artist: "A".into(), album: "X".into(), duration_ms: Some(1000) };
-        let b = TrackKey { title: "song".into(), artist: "a".into(), album: "Y".into(), duration_ms: Some(1400) };
+        let a = TrackKey {
+            title: "Song".into(),
+            artist: "A".into(),
+            album: "X".into(),
+            duration_ms: Some(1000),
+        };
+        let b = TrackKey {
+            title: "song".into(),
+            artist: "a".into(),
+            album: "Y".into(),
+            duration_ms: Some(1400),
+        };
         assert_eq!(hash(&a), hash(&b));
     }
 
     #[test]
     fn hash_changes_with_duration() {
-        assert_ne!(hash(&key("Song", Some(1000))), hash(&key("Song", Some(200_000))));
+        assert_ne!(
+            hash(&key("Song", Some(1000))),
+            hash(&key("Song", Some(200_000)))
+        );
     }
 
     #[test]
@@ -204,7 +226,12 @@ struct Meta {
 
 impl Default for Index {
     fn default() -> Self {
-        Self { version: 1, clock: 0, entries: Vec::new(), blocked: Vec::new() }
+        Self {
+            version: 1,
+            clock: 0,
+            entries: Vec::new(),
+            blocked: Vec::new(),
+        }
     }
 }
 
@@ -220,7 +247,12 @@ impl DiskCache {
             .and_then(|text| serde_json::from_str::<Index>(&text).ok())
             .filter(|index| index.version == 1)
             .unwrap_or_default();
-        let mut cache = DiskCache { dir, capacity, index, dirty: false };
+        let mut cache = DiskCache {
+            dir,
+            capacity,
+            index,
+            dirty: false,
+        };
         cache.prune_missing();
         cache.enforce_capacity();
         cache
@@ -241,7 +273,11 @@ impl DiskCache {
     /// The document and where it came from, bumping its use.
     pub fn get(&mut self, key: &TrackKey) -> Option<(String, String, String)> {
         let hash = hash(key).to_string();
-        let position = self.index.entries.iter().position(|meta| meta.hash == hash)?;
+        let position = self
+            .index
+            .entries
+            .iter()
+            .position(|meta| meta.hash == hash)?;
         let text = read(&self.dir, hash_of(key))?;
 
         self.index.clock += 1;
@@ -315,7 +351,10 @@ impl DiskCache {
         let dir = self.dir.clone();
         let before = self.index.entries.len();
         self.index.entries.retain(|meta| {
-            meta.hash.parse::<u64>().map(|hash| path_for(&dir, hash).exists()).unwrap_or(false)
+            meta.hash
+                .parse::<u64>()
+                .map(|hash| path_for(&dir, hash).exists())
+                .unwrap_or(false)
         });
         if self.index.entries.len() != before {
             self.dirty = true;
@@ -343,7 +382,6 @@ impl DiskCache {
         }
     }
 }
-
 
 impl DiskCache {
     /// Forget one track: its entry, its file, and any block recorded for it.
@@ -379,7 +417,11 @@ impl DiskCache {
             artist: key.artist.clone(),
             source: source.to_string(),
             detail: detail.to_string(),
-            digest: if document.is_empty() { String::new() } else { digest(document) },
+            digest: if document.is_empty() {
+                String::new()
+            } else {
+                digest(document)
+            },
         };
         if self.index.blocked.contains(&block) {
             return;
@@ -395,7 +437,11 @@ impl DiskCache {
     /// revisions are exactly what a refusal should not outlive.
     pub fn is_blocked(&self, key: &TrackKey, source: &str, detail: &str, document: &str) -> bool {
         let hash = hash(key).to_string();
-        let current = if document.is_empty() { String::new() } else { digest(document) };
+        let current = if document.is_empty() {
+            String::new()
+        } else {
+            digest(document)
+        };
         self.index.blocked.iter().any(|block| {
             block.hash == hash
                 && block.source == source
@@ -440,7 +486,6 @@ impl DiskCache {
     }
 }
 
-
 impl DiskCache {
     /// Every entry, as `(title, artist, source, detail)`.
     pub fn entries(&self) -> Vec<(String, String, String, String)> {
@@ -449,7 +494,12 @@ impl DiskCache {
             .entries
             .iter()
             .map(|meta| {
-                (meta.title.clone(), meta.artist.clone(), meta.source.clone(), meta.detail.clone())
+                (
+                    meta.title.clone(),
+                    meta.artist.clone(),
+                    meta.source.clone(),
+                    meta.detail.clone(),
+                )
             })
             .collect();
         out.sort();
@@ -514,7 +564,12 @@ impl DiskCache {
             .blocked
             .iter()
             .map(|block| {
-                (block.title.clone(), block.artist.clone(), block.source.clone(), block.detail.clone())
+                (
+                    block.title.clone(),
+                    block.artist.clone(),
+                    block.source.clone(),
+                    block.detail.clone(),
+                )
             })
             .collect()
     }
@@ -578,7 +633,10 @@ mod disk_tests {
         assert_eq!(cache.len(), 2);
         assert!(cache.get(&key("a")).is_some(), "recently used survived");
         assert!(cache.get(&key("b")).is_none(), "oldest was dropped");
-        assert!(!path_for(&dir, hash(&key("b"))).exists(), "its file is gone too");
+        assert!(
+            !path_for(&dir, hash(&key("b"))).exists(),
+            "its file is gone too"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

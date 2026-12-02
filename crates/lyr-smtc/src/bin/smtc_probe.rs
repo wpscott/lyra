@@ -26,7 +26,15 @@ fn main() {
 
     // Control mode: smtc-probe --solo kugou, --pause all, --seek 30000 qq
     let argv: Vec<String> = std::env::args().collect();
-    if let Some(index) = argv.iter().position(|a| a.starts_with("--solo") || a.starts_with("--play") || a.starts_with("--pause") || a.starts_with("--toggle") || a.starts_with("--next") || a.starts_with("--prev") || a.starts_with("--seek")) {
+    if let Some(index) = argv.iter().position(|a| {
+        a.starts_with("--solo")
+            || a.starts_with("--play")
+            || a.starts_with("--pause")
+            || a.starts_with("--toggle")
+            || a.starts_with("--next")
+            || a.starts_with("--prev")
+            || a.starts_with("--seek")
+    }) {
         let verb = argv[index].trim_start_matches('-').to_string();
         let target = argv.get(index + 1).cloned().unwrap_or_default();
         let command = match verb.as_str() {
@@ -105,7 +113,9 @@ fn main() {
                     info.title,
                     info.artist,
                     info.album,
-                    info.duration_ms.map(|d| format!("{:.1}s", d as f64 / 1000.0)).unwrap_or_else(|| "-".into()),
+                    info.duration_ms
+                        .map(|d| format!("{:.1}s", d as f64 / 1000.0))
+                        .unwrap_or_else(|| "-".into()),
                     if info.app.is_empty() { "-" } else { &info.app },
                     if info.has_art { "yes" } else { "no" }
                 );
@@ -119,7 +129,12 @@ fn main() {
                     bytes.len()
                 );
             }
-            Ok(Event::Position { position_ms, updated_filetime, playing, rate }) => {
+            Ok(Event::Position {
+                position_ms,
+                updated_filetime,
+                playing,
+                rate,
+            }) => {
                 positions += 1;
                 let age_us = age_us_from(updated_filetime, filetime_now());
                 let observed = clock.observe_age(position_ms, age_us, playing, rate);
@@ -152,8 +167,13 @@ fn main() {
                 }
                 last = Some((now, started.elapsed().as_millis() as i64, playing));
             }
-            Ok(Event::Closed) => println!("[{:>6.2}s] session closed", started.elapsed().as_secs_f32()),
-            Ok(Event::Error(message)) => println!("[{:>6.2}s] error: {message}", started.elapsed().as_secs_f32()),
+            Ok(Event::Closed) => {
+                println!("[{:>6.2}s] session closed", started.elapsed().as_secs_f32())
+            }
+            Ok(Event::Error(message)) => println!(
+                "[{:>6.2}s] error: {message}",
+                started.elapsed().as_secs_f32()
+            ),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 println!("watcher thread exited");
@@ -166,8 +186,10 @@ fn main() {
 
     let snapshot = clock.snapshot();
     println!();
-    println!("sessions={sessions} positions={positions} artworks={arts} resyncs={} samples={}",
-        snapshot.resyncs, snapshot.samples);
+    println!(
+        "sessions={sessions} positions={positions} artworks={arts} resyncs={} samples={}",
+        snapshot.resyncs, snapshot.samples
+    );
     if !saw_session {
         println!("no media session was active (start something and run again)");
     }

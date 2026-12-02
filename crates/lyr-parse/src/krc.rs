@@ -22,12 +22,15 @@ pub fn is_encrypted(text: &str) -> bool {
     trimmed.len() > 32
         && !trimmed.contains('[')
         && !trimmed.contains('\n')
-        && trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
 }
 
 /// Decode the transport form: base64, drop the header, XOR, inflate.
 pub fn decrypt(encoded: &str) -> std::result::Result<String, String> {
-    let mut data = base64_decode(encoded.trim()).ok_or_else(|| "the payload is not base64".to_string())?;
+    let mut data =
+        base64_decode(encoded.trim()).ok_or_else(|| "the payload is not base64".to_string())?;
     if data.len() <= 4 {
         return Err("the payload is too short to be KRC".to_string());
     }
@@ -86,7 +89,9 @@ pub fn parse_with(text: &str, _options: ParseOptions) -> Result<Lyrics> {
 }
 
 fn apply_info(meta: &mut Meta, inner: &str) {
-    let Some((key, value)) = inner.split_once(':') else { return };
+    let Some((key, value)) = inner.split_once(':') else {
+        return;
+    };
     let value = value.trim();
     if value.is_empty() {
         return;
@@ -113,7 +118,9 @@ fn parse_line(line: &str) -> Option<Line> {
     let mut cursor = 0usize;
     while let Some(open_rel) = body[cursor..].find('<') {
         let open = cursor + open_rel;
-        let Some(close_rel) = body[open..].find('>') else { break };
+        let Some(close_rel) = body[open..].find('>') else {
+            break;
+        };
         let close = open + close_rel;
         let Some((offset, duration)) = parse_offset(&body[open + 1..close]) else {
             cursor = close + 1;
@@ -249,7 +256,8 @@ mod tests {
         // Build a payload the way KuGou does, then read it back.
         let mut plain = String::from("\u{feff}");
         plain.push_str(SAMPLE);
-        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         std::io::Write::write_all(&mut encoder, plain.as_bytes()).expect("compresses");
         let compressed = encoder.finish().expect("finishes");
 
@@ -260,8 +268,14 @@ mod tests {
         let encoded = base64_encode(&payload);
 
         let decoded = decrypt(&encoded).expect("decrypts");
-        assert!(decoded.contains("[ti:Test]"), "the document survives: {decoded:.40}");
-        assert!(decoded.starts_with("[ti:Test]"), "the marker character is dropped");
+        assert!(
+            decoded.contains("[ti:Test]"),
+            "the document survives: {decoded:.40}"
+        );
+        assert!(
+            decoded.starts_with("[ti:Test]"),
+            "the marker character is dropped"
+        );
     }
 
     #[test]
@@ -271,15 +285,28 @@ mod tests {
     }
 
     fn base64_encode(input: &[u8]) -> String {
-        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::new();
         for chunk in input.chunks(3) {
-            let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
             let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
             out.push(TABLE[(n >> 18) as usize & 63] as char);
             out.push(TABLE[(n >> 12) as usize & 63] as char);
-            out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
-            out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+            out.push(if chunk.len() > 1 {
+                TABLE[(n >> 6) as usize & 63] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[n as usize & 63] as char
+            } else {
+                '='
+            });
         }
         out
     }

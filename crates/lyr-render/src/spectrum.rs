@@ -71,16 +71,37 @@ mod tests {
     #[test]
     fn louder_bands_paint_more() {
         let mut quiet = Canvas::new(100, 100);
-        draw_bars(&mut quiet, &[0.1; 10], &Bars { background: None, ..Bars::default() });
+        draw_bars(
+            &mut quiet,
+            &[0.1; 10],
+            &Bars {
+                background: None,
+                ..Bars::default()
+            },
+        );
         let mut loud = Canvas::new(100, 100);
-        draw_bars(&mut loud, &[0.8; 10], &Bars { background: None, ..Bars::default() });
+        draw_bars(
+            &mut loud,
+            &[0.8; 10],
+            &Bars {
+                background: None,
+                ..Bars::default()
+            },
+        );
         assert!(covered_pixels(&loud) > covered_pixels(&quiet) * 3);
     }
 
     #[test]
     fn silence_paints_nothing_without_a_panel() {
         let mut canvas = Canvas::new(100, 100);
-        draw_bars(&mut canvas, &[0.0; 10], &Bars { background: None, ..Bars::default() });
+        draw_bars(
+            &mut canvas,
+            &[0.0; 10],
+            &Bars {
+                background: None,
+                ..Bars::default()
+            },
+        );
         assert_eq!(covered_pixels(&canvas), 0);
     }
 
@@ -97,7 +118,11 @@ mod tests {
         draw_bars(
             &mut canvas,
             &[0.5; 4],
-            &Bars { background: None, style: 1, ..Bars::default() },
+            &Bars {
+                background: None,
+                style: 1,
+                ..Bars::default()
+            },
         );
         // The top and bottom rows stay clear; the middle is painted.
         let row_alpha = |y: usize| canvas.pixels[(y * 100) * 4 + 3];
@@ -108,12 +133,23 @@ mod tests {
     #[test]
     fn sensitivity_scales_the_bars() {
         let mut normal = Canvas::new(100, 100);
-        draw_bars(&mut normal, &[0.3; 8], &Bars { background: None, ..Bars::default() });
+        draw_bars(
+            &mut normal,
+            &[0.3; 8],
+            &Bars {
+                background: None,
+                ..Bars::default()
+            },
+        );
         let mut boosted = Canvas::new(100, 100);
         draw_bars(
             &mut boosted,
             &[0.3; 8],
-            &Bars { background: None, sensitivity: 2.0, ..Bars::default() },
+            &Bars {
+                background: None,
+                sensitivity: 2.0,
+                ..Bars::default()
+            },
         );
         assert!(covered_pixels(&boosted) > covered_pixels(&normal));
     }

@@ -38,7 +38,12 @@ pub trait HttpGet: Send + Sync {
     }
 
     /// POST with extra headers, which some providers check before answering.
-    fn post_form_with(&self, url: &str, body: &str, _headers: &[(&str, &str)]) -> Result<Response, String> {
+    fn post_form_with(
+        &self,
+        url: &str,
+        body: &str,
+        _headers: &[(&str, &str)],
+    ) -> Result<Response, String> {
         self.post_form(url, body)
     }
 }

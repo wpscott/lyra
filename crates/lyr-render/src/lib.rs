@@ -21,11 +21,11 @@ pub mod window;
 pub mod png;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::path::Path;
+use std::sync::Arc;
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
-use lyr_scene::{Color, Cmd, Layer, Rect, Scene, TextMetrics, Wipe};
+use lyr_scene::{Cmd, Color, Layer, Rect, Scene, TextMetrics, Wipe};
 
 pub mod spectrum;
 
@@ -37,7 +37,10 @@ pub struct FontSource {
 
 impl FontSource {
     pub fn new(path: impl Into<String>) -> Self {
-        Self { path: path.into(), index: 0 }
+        Self {
+            path: path.into(),
+            index: 0,
+        }
     }
 
     /// Load a family by name, e.g. `Segoe UI` or `Microsoft YaHei`.
@@ -48,8 +51,10 @@ impl FontSource {
     /// Load a family in a given style, falling back to the closest face the
     /// family ships.
     pub fn styled(family: &str, bold: bool, italic: bool) -> Option<Self> {
-        fonts::resolve_style(family, bold, italic)
-            .map(|path| Self { path: path.to_string_lossy().into_owned(), index: 0 })
+        fonts::resolve_style(family, bold, italic).map(|path| Self {
+            path: path.to_string_lossy().into_owned(),
+            index: 0,
+        })
     }
 
     /// First font from a candidate list that exists on this machine.
@@ -63,7 +68,10 @@ impl FontSource {
         ];
         for (path, index) in CANDIDATES {
             if Path::new(path).exists() {
-                return Some(Self { path: (*path).to_string(), index: *index });
+                return Some(Self {
+                    path: (*path).to_string(),
+                    index: *index,
+                });
             }
         }
         None
@@ -99,7 +107,11 @@ impl Canvas {
     pub fn new(width: u32, height: u32) -> Self {
         let width = width.max(1);
         let height = height.max(1);
-        Self { width, height, pixels: vec![0; (width * height * 4) as usize] }
+        Self {
+            width,
+            height,
+            pixels: vec![0; (width * height * 4) as usize],
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -252,7 +264,11 @@ impl Canvas {
                         let x = (origin_x + gx as i32) as f32 + 0.5;
                         let edge = wipe.feather.max(0.0);
                         let t = if edge <= 0.0 {
-                            if x >= wipe.x { 1.0 } else { 0.0 }
+                            if x >= wipe.x {
+                                1.0
+                            } else {
+                                0.0
+                            }
                         } else {
                             ((x - (wipe.x - edge * 0.5)) / edge).clamp(0.0, 1.0)
                         };
@@ -398,7 +414,13 @@ impl Renderer {
     }
 
     fn ensure_backdrop(&mut self, width: u32, height: u32, blur: f32, scrim: f32) {
-        let key = BackdropKey { generation: self.artwork_generation, width, height, blur, scrim };
+        let key = BackdropKey {
+            generation: self.artwork_generation,
+            width,
+            height,
+            blur,
+            scrim,
+        };
         if self.backdrop_key == Some(key) && self.backdrop.is_some() {
             return;
         }
@@ -425,7 +447,10 @@ impl Renderer {
     #[cfg(test)]
     fn mask(&mut self, ch: char, size_px: f32) -> Option<&GlyphMask> {
         let key = mask_key(ch, size_px);
-        self.masks.entry(key).or_insert_with(|| rasterise(&self.font, ch, size_px)).as_ref()
+        self.masks
+            .entry(key)
+            .or_insert_with(|| rasterise(&self.font, ch, size_px))
+            .as_ref()
     }
 
     /// Draw a scene into the canvas and return the premultiplied BGRA buffer.
@@ -447,7 +472,13 @@ impl Renderer {
         // borrowed at the same time; going through `self` twice does not compile.
         let (drift_x, drift_y) = self.backdrop_offset(scene.time_ms);
         let backdrop_width = self.backdrop_width;
-        let Renderer { font, masks, canvas, backdrop, .. } = self;
+        let Renderer {
+            font,
+            masks,
+            canvas,
+            backdrop,
+            ..
+        } = self;
         canvas.clear();
 
         // The renderer writes pixels directly while the canvas is still empty,
@@ -457,7 +488,14 @@ impl Renderer {
             match cmd {
                 Cmd::Backdrop { opacity, .. } => {
                     if let Some(background) = backdrop.as_ref() {
-                        artwork::blit_window(canvas, background, backdrop_width, drift_x, drift_y, *opacity);
+                        artwork::blit_window(
+                            canvas,
+                            background,
+                            backdrop_width,
+                            drift_x,
+                            drift_y,
+                            *opacity,
+                        );
                         touched = true;
                     }
                 }
@@ -469,13 +507,22 @@ impl Renderer {
                     }
                     touched = true;
                 }
-                Cmd::Glyph { rect, ch, color, layer, size_px, wipe } => {
+                Cmd::Glyph {
+                    rect,
+                    ch,
+                    color,
+                    layer,
+                    size_px,
+                    wipe,
+                } => {
                     if *layer == Layer::Shadow && color.a <= 0.0 {
                         continue;
                     }
                     let baseline = rect.y + font.as_scaled(PxScale::from(*size_px)).ascent();
                     let key = mask_key(*ch, *size_px);
-                    let mask = masks.entry(key).or_insert_with(|| rasterise(font, *ch, *size_px));
+                    let mask = masks
+                        .entry(key)
+                        .or_insert_with(|| rasterise(font, *ch, *size_px));
                     if let Some(mask) = mask.as_ref() {
                         canvas.blit_wipe(mask, rect.x, baseline, *color, wipe.as_ref());
                     }
@@ -488,7 +535,10 @@ impl Renderer {
 }
 
 fn mask_key(ch: char, size_px: f32) -> MaskKey {
-    MaskKey { ch, quarter_px: (size_px * 4.0).round().max(4.0) as u32 }
+    MaskKey {
+        ch,
+        quarter_px: (size_px * 4.0).round().max(4.0) as u32,
+    }
 }
 
 fn rasterise(font: &FontVec, ch: char, size_px: f32) -> Option<GlyphMask> {
@@ -545,8 +595,12 @@ mod tests {
         let metrics = renderer.metrics();
         let lyrics = lyr_model::Lyrics::new();
 
-        let theme = lyr_scene::Theme { backdrop: None, ..lyr_scene::Theme::default() };
-        let scene = lyr_scene::Builder::new(&lyrics, &theme, &metrics, 200, 100).build(0, &mut lyr_model::Cursor::new());
+        let theme = lyr_scene::Theme {
+            backdrop: None,
+            ..lyr_scene::Theme::default()
+        };
+        let scene = lyr_scene::Builder::new(&lyrics, &theme, &metrics, 200, 100)
+            .build(0, &mut lyr_model::Cursor::new());
         let pixels = renderer.render(&scene).to_vec();
         assert_eq!(pixels[3], 0, "the top-left corner is fully transparent");
         assert!(
@@ -554,8 +608,12 @@ mod tests {
             "nothing is drawn, so nothing is opaque"
         );
 
-        let theme = lyr_scene::Theme { backdrop: Some(lyr_scene::Color::rgb(0.1, 0.2, 0.3)), ..lyr_scene::Theme::default() };
-        let scene = lyr_scene::Builder::new(&lyrics, &theme, &metrics, 200, 100).build(0, &mut lyr_model::Cursor::new());
+        let theme = lyr_scene::Theme {
+            backdrop: Some(lyr_scene::Color::rgb(0.1, 0.2, 0.3)),
+            ..lyr_scene::Theme::default()
+        };
+        let scene = lyr_scene::Builder::new(&lyrics, &theme, &metrics, 200, 100)
+            .build(0, &mut lyr_model::Cursor::new());
         let pixels = renderer.render(&scene).to_vec();
         assert_eq!(pixels[3], 255, "a backdrop fills the frame");
     }
@@ -572,7 +630,10 @@ mod tests {
     #[test]
     fn rects_are_clipped_to_the_canvas() {
         let mut canvas = Canvas::new(4, 4);
-        canvas.fill_rect(Rect::new(-10.0, -10.0, 100.0, 100.0), Color::rgb(1.0, 1.0, 1.0));
+        canvas.fill_rect(
+            Rect::new(-10.0, -10.0, 100.0, 100.0),
+            Color::rgb(1.0, 1.0, 1.0),
+        );
         assert_eq!(canvas.covered_pixels(), 16);
     }
 
@@ -600,7 +661,10 @@ mod tests {
         let mut cursor = lyrics.cursor();
         let scene = builder.build(1_000, &mut cursor);
         renderer.render(&scene);
-        assert!(renderer.canvas().covered_pixels() > 100, "expected visible text");
+        assert!(
+            renderer.canvas().covered_pixels() > 100,
+            "expected visible text"
+        );
     }
 
     #[test]
@@ -615,25 +679,43 @@ mod tests {
             ..lyr_model::Lyrics::new()
         };
         lyrics.normalize();
-        let theme = Theme { font_px: 48.0, shadow: None, lines_ahead: 0, ..Theme::default() };
+        let theme = Theme {
+            font_px: 48.0,
+            shadow: None,
+            lines_ahead: 0,
+            ..Theme::default()
+        };
         let builder = Builder::new(&lyrics, &theme, &metrics, 400, 100);
         let mut cursor = lyrics.cursor();
         let scene = builder.build(1_000, &mut cursor);
         renderer.render(&scene);
-        assert!(renderer.canvas().covered_pixels() > 200, "expected visible CJK text");
+        assert!(
+            renderer.canvas().covered_pixels() > 200,
+            "expected visible CJK text"
+        );
     }
 
     #[test]
     fn empty_scene_is_transparent() {
-        let Some(mut renderer) = renderer() else { return };
-        let scene = Scene { width: 10, height: 10, time_ms: 0, line_index: None, cmds: Vec::new() };
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let scene = Scene {
+            width: 10,
+            height: 10,
+            time_ms: 0,
+            line_index: None,
+            cmds: Vec::new(),
+        };
         renderer.render(&scene);
         assert_eq!(renderer.canvas().covered_pixels(), 0);
     }
 
     #[test]
     fn masks_are_cached_per_size() {
-        let Some(mut renderer) = renderer() else { return };
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
         let a = renderer.mask('A', 20.0).is_some();
         let b = renderer.mask('A', 20.0).is_some();
         assert_eq!(a, b);
@@ -650,7 +732,9 @@ mod tests {
 
     #[test]
     fn missing_glyphs_do_not_panic() {
-        let Some(mut renderer) = renderer() else { return };
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
         let _ = renderer.mask('\u{10FFFD}', 20.0);
         let _ = renderer.mask('\0', 20.0);
     }
@@ -677,7 +761,11 @@ mod tests {
             height: 48,
             time_ms,
             line_index: None,
-            cmds: vec![Cmd::Backdrop { opacity: 1.0, blur: 4.0, scrim: 0.2 }],
+            cmds: vec![Cmd::Backdrop {
+                opacity: 1.0,
+                blur: 4.0,
+                scrim: 0.2,
+            }],
         };
 
         let first = renderer.render(&scene_at(0)).to_vec();
@@ -709,12 +797,18 @@ mod tests {
     }
 
     fn red_of(frame: &[u8]) -> Vec<u8> {
-        frame.chunks_exact(4).filter(|p| p[3] > 0).map(|p| p[2]).collect()
+        frame
+            .chunks_exact(4)
+            .filter(|p| p[3] > 0)
+            .map(|p| p[2])
+            .collect()
     }
 
     #[test]
     fn a_wipe_colours_the_far_side_of_the_boundary() {
-        let Some(mut renderer) = renderer() else { return };
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
         let base = Color::rgb(0.0, 0.0, 0.0);
         let sung = Color::rgb(1.0, 0.0, 0.0);
         // Pixels to the right of the boundary are sung, so a boundary at the
@@ -724,12 +818,17 @@ mod tests {
         let ahead = red_of(renderer.render(&wipe_scene(120.0, 0.0, base, sung)));
         let sum = |values: &[u8]| values.iter().map(|v| *v as u32).sum::<u32>();
         assert!(!past.is_empty(), "the glyph is drawn");
-        assert!(sum(&past) > sum(&ahead) * 2, "a boundary behind the glyph lights it");
+        assert!(
+            sum(&past) > sum(&ahead) * 2,
+            "a boundary behind the glyph lights it"
+        );
     }
 
     #[test]
     fn a_feathered_wipe_produces_intermediate_colours() {
-        let Some(mut renderer) = renderer() else { return };
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
         let base = Color::rgb(0.0, 0.0, 0.0);
         let sung = Color::rgb(1.0, 0.0, 0.0);
         let mut distinct = |x: f32, feather: f32| {

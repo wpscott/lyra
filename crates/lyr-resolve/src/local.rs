@@ -28,7 +28,9 @@ pub fn find(dir: &Path, key: &TrackKey, min_score: f32) -> Option<Hit> {
     walk(dir, 0, &mut files);
     let mut best: Option<Hit> = None;
     for path in files {
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
         let score = matcher::score_file(stem, &key.title, &key.artist, key.duration_ms);
         if score < min_score {
             continue;
@@ -45,20 +47,28 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH || out.len() >= MAX_FILES {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         if out.len() >= MAX_FILES {
             return;
         }
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             walk(&path, depth + 1, out);
         } else if kind.is_file() {
             let is_lyric = path
                 .extension()
                 .and_then(|e| e.to_str())
-                .map(|e| EXTENSIONS.iter().any(|allowed| allowed.eq_ignore_ascii_case(e)))
+                .map(|e| {
+                    EXTENSIONS
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(e))
+                })
                 .unwrap_or(false);
             if is_lyric {
                 out.push(path);
@@ -80,7 +90,12 @@ mod tests {
         fs::create_dir_all(dir.join("nested")).unwrap();
         fs::write(dir.join("Taylor Swift - Cruel Summer.lrc"), "[00:01.00]x").unwrap();
         fs::write(dir.join("Someone Else - Other Song.lrc"), "[00:01.00]y").unwrap();
-        fs::write(dir.join("nested").join("Taylor Swift - Cruel Summer (Live).lrc"), "[00:01.00]z").unwrap();
+        fs::write(
+            dir.join("nested")
+                .join("Taylor Swift - Cruel Summer (Live).lrc"),
+            "[00:01.00]z",
+        )
+        .unwrap();
         fs::write(dir.join("notes.md"), "ignore me").unwrap();
         dir
     }

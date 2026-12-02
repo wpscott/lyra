@@ -10,11 +10,7 @@
 //! `Decrypter/Qrc/Decrypter.cs`), which in turn follows the format QQ Music
 //! itself uses.
 
-
-
 use crate::{Line, Lyrics, Meta, ParseError, ParseOptions, Result, Role, Syllable, SyncKind};
-
-
 
 /// Whether `text` looks like the encrypted transport form rather than a lyric.
 ///
@@ -40,8 +36,12 @@ pub fn decrypt(text: &str) -> std::result::Result<String, String> {
     let mut bytes = Vec::with_capacity(hex.len() / 2);
     let raw = hex.as_bytes();
     for pair in raw.chunks(2) {
-        let high = (pair[0] as char).to_digit(16).ok_or_else(|| "the payload is not hex".to_string())?;
-        let low = (pair[1] as char).to_digit(16).ok_or_else(|| "the payload is not hex".to_string())?;
+        let high = (pair[0] as char)
+            .to_digit(16)
+            .ok_or_else(|| "the payload is not hex".to_string())?;
+        let low = (pair[1] as char)
+            .to_digit(16)
+            .ok_or_else(|| "the payload is not hex".to_string())?;
         bytes.push((high * 16 + low) as u8);
     }
     if bytes.len() % 8 != 0 {
@@ -120,7 +120,9 @@ fn is_info_line(line: &str) -> bool {
 fn apply_info(meta: &mut Meta, line: &str) {
     let Some(close) = line.find(']') else { return };
     let inner = &line[1..close];
-    let Some((key, value)) = inner.split_once(':') else { return };
+    let Some((key, value)) = inner.split_once(':') else {
+        return;
+    };
     let value = value.trim();
     if value.is_empty() {
         return;
@@ -160,11 +162,7 @@ fn parse_line(line: &str) -> Option<Line> {
         .unwrap_or(0);
     let end_ms = header
         .map(|(start, duration)| start + duration)
-        .or_else(|| {
-            syllables
-                .last()
-                .map(|s| s.start_ms + s.dur_ms as i64)
-        })
+        .or_else(|| syllables.last().map(|s| s.start_ms + s.dur_ms as i64))
         .unwrap_or(start_ms);
 
     let text: String = syllables.iter().map(|s| s.text.as_str()).collect();
@@ -225,7 +223,6 @@ fn parse_syllables(body: &str) -> Vec<Syllable> {
     }
     out
 }
-
 
 /// The `LyricContent` attribute of a decrypted QRC document, if this is one.
 ///
@@ -292,7 +289,8 @@ mod tests {
 
     #[test]
     fn text_between_groups_is_kept() {
-        let lyrics = parse_with("[0,1000]a(0,300)b(300,700)", ParseOptions::default()).expect("parses");
+        let lyrics =
+            parse_with("[0,1000]a(0,300)b(300,700)", ParseOptions::default()).expect("parses");
         let line = &lyrics.lines[0];
         assert_eq!(line.syllables.len(), 2);
         assert_eq!(line.syllables[0].text, "a");
@@ -338,7 +336,8 @@ mod tests {
     fn decryption_undoes_hex_3des_and_zlib() {
         // Build a payload the way the transport does, then read it back.
         let plain = format!("\u{feff}{SAMPLE}");
-        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         std::io::Write::write_all(&mut encoder, plain.as_bytes()).expect("compresses");
         let compressed = encoder.finish().expect("finishes");
         assert_eq!(compressed.len() % 8, 0, "zlib output here is block aligned");
@@ -356,7 +355,10 @@ mod tests {
         });
 
         let decrypted = decrypt(&hex).expect("decrypts");
-        assert_eq!(decrypted, SAMPLE, "the BOM is stripped and the text survives");
+        assert_eq!(
+            decrypted, SAMPLE,
+            "the BOM is stripped and the text survives"
+        );
     }
 
     #[test]
@@ -367,13 +369,19 @@ mod tests {
         assert!(Format::Qrc.is_supported());
 
         // A Lyricify line starts with a bare preset number, not a pair.
-        assert_eq!(detect("[0]hello (0,500)\n[1]there (500,400)\n"), Format::LyricifySyllable);
+        assert_eq!(
+            detect("[0]hello (0,500)\n[1]there (500,400)\n"),
+            Format::LyricifySyllable
+        );
         assert_eq!(detect("[00:01.00]hello\n[00:02.00]world\n"), Format::Lrc);
     }
     #[test]
     fn junk_is_refused_rather_than_guessed() {
         assert!(decrypt("abc").is_err(), "odd length");
         assert!(decrypt(&"zz".repeat(8)).is_err(), "not hex");
-        assert!(decrypt(&"00".repeat(8)).is_err(), "decrypts to nothing zlib can read");
+        assert!(
+            decrypt(&"00".repeat(8)).is_err(),
+            "decrypts to nothing zlib can read"
+        );
     }
 }

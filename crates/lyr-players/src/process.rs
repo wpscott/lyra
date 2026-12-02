@@ -66,13 +66,19 @@ impl Process {
                 let _ = CloseHandle(handle);
                 e
             })?;
-            Ok(Process { handle, pid, modules })
+            Ok(Process {
+                handle,
+                pid,
+                modules,
+            })
         }
     }
 
     pub fn module(&self, name: &str) -> Option<&Module> {
         let wanted = name.to_lowercase();
-        self.modules.iter().find(|m| m.name.to_lowercase() == wanted)
+        self.modules
+            .iter()
+            .find(|m| m.name.to_lowercase() == wanted)
     }
 
     /// Read `size` bytes, or `None` if the address is not mapped.
@@ -115,9 +121,7 @@ impl Process {
 pub(crate) fn enum_pids() -> Vec<u32> {
     let mut pids = vec![0u32; 4096];
     let mut needed = 0u32;
-    let ok = unsafe {
-        EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut needed)
-    };
+    let ok = unsafe { EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut needed) };
     if ok.is_err() {
         return Vec::new();
     }
@@ -156,7 +160,10 @@ fn modules_of(pid: u32) -> Result<Vec<Module>, String> {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)
             .map_err(|e| format!("cannot snapshot modules: {e}"))?;
-        let mut entry = MODULEENTRY32W { dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
+        let mut entry = MODULEENTRY32W {
+            dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
+            ..Default::default()
+        };
         let mut modules = Vec::new();
         if Module32FirstW(snapshot, &mut entry).is_ok() {
             loop {

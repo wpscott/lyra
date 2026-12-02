@@ -48,9 +48,7 @@ pub(crate) fn string(key: &str, fallback: &str) -> String {
 
 /// The language the plugin is speaking, as a tag like `zh-CN`.
 pub(crate) fn language() -> &'static str {
-    LANGUAGE.get_or_init(|| {
-        std::env::var("LYR_OBS_LANG").unwrap_or_else(|_| system_language())
-    })
+    LANGUAGE.get_or_init(|| std::env::var("LYR_OBS_LANG").unwrap_or_else(|_| system_language()))
 }
 
 fn load() -> HashMap<String, CString> {
@@ -61,7 +59,10 @@ fn load() -> HashMap<String, CString> {
         // A missing file is not an error: English text ships in the binary.
         let candidates = [
             dir.join(format!("{language}.ini")),
-            dir.join(format!("{}.ini", language.split('-').next().unwrap_or(language))),
+            dir.join(format!(
+                "{}.ini",
+                language.split('-').next().unwrap_or(language)
+            )),
             dir.join("en-US.ini"),
         ];
         for path in candidates {
@@ -97,7 +98,11 @@ fn locale_dir() -> Option<PathBuf> {
     // <install>/obs-plugins/64bit/x.dll -> <install>/data/obs-plugins/<module>/locale
     let install = folder.parent()?.parent()?;
     let name = module.file_stem()?.to_string_lossy().into_owned();
-    let legacy = install.join("data").join("obs-plugins").join(name).join("locale");
+    let legacy = install
+        .join("data")
+        .join("obs-plugins")
+        .join(name)
+        .join("locale");
     if legacy.is_dir() {
         return Some(legacy);
     }
@@ -126,7 +131,9 @@ fn module_path() -> Option<PathBuf> {
         if length == 0 {
             return None;
         }
-        Some(PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize])))
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buffer[..length as usize],
+        )))
     }
 }
 
@@ -165,7 +172,11 @@ pub(crate) fn parse_ini(text: &str) -> HashMap<String, String> {
     let mut entries = HashMap::new();
     for line in text.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with(';') || line.starts_with('#') || line.starts_with('[') {
+        if line.is_empty()
+            || line.starts_with(';')
+            || line.starts_with('#')
+            || line.starts_with('[')
+        {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {

@@ -97,7 +97,12 @@ pub struct Shadow {
 
 impl Default for Shadow {
     fn default() -> Self {
-        Self { dx: 0.0, dy: 2.0, blur_px: 2.0, color: Color::rgba(0.0, 0.0, 0.0, 0.33) }
+        Self {
+            dx: 0.0,
+            dy: 2.0,
+            blur_px: 2.0,
+            color: Color::rgba(0.0, 0.0, 0.0, 0.33),
+        }
     }
 }
 
@@ -112,7 +117,6 @@ pub struct Wipe {
     pub feather: f32,
     pub sung: Color,
 }
-
 
 /// Everything the scene builder needs to know about appearance.
 #[derive(Debug, Clone, PartialEq)]
@@ -190,13 +194,20 @@ pub struct ApproxMetrics {
 
 impl Default for ApproxMetrics {
     fn default() -> Self {
-        Self { latin_ratio: 0.55, line_ratio: 1.35 }
+        Self {
+            latin_ratio: 0.55,
+            line_ratio: 1.35,
+        }
     }
 }
 
 impl TextMetrics for ApproxMetrics {
     fn advance_px(&self, ch: char, size_px: f32) -> f32 {
-        let w = if is_wide(ch) { size_px } else { size_px * self.latin_ratio };
+        let w = if is_wide(ch) {
+            size_px
+        } else {
+            size_px * self.latin_ratio
+        };
         w.max(1.0)
     }
 
@@ -238,9 +249,23 @@ pub enum Layer {
 pub enum Cmd {
     /// Album art backdrop. The backend owns the artwork; this command only says
     /// how to compose it, which keeps the scene free of image data.
-    Backdrop { opacity: f32, blur: f32, scrim: f32 },
-    Rect { rect: Rect, color: Color },
-    Glyph { rect: Rect, ch: char, color: Color, layer: Layer, size_px: f32, wipe: Option<Wipe> },
+    Backdrop {
+        opacity: f32,
+        blur: f32,
+        scrim: f32,
+    },
+    Rect {
+        rect: Rect,
+        color: Color,
+    },
+    Glyph {
+        rect: Rect,
+        ch: char,
+        color: Color,
+        layer: Layer,
+        size_px: f32,
+        wipe: Option<Wipe>,
+    },
 }
 
 /// A frame worth of commands.
@@ -279,7 +304,10 @@ struct PlainText<'a> {
 
 impl Scene {
     pub fn glyph_count(&self) -> usize {
-        self.cmds.iter().filter(|c| matches!(c, Cmd::Glyph { .. })).count()
+        self.cmds
+            .iter()
+            .filter(|c| matches!(c, Cmd::Glyph { .. }))
+            .count()
     }
 
     pub fn glyphs_in(&self, layer: Layer) -> Vec<&Cmd> {
@@ -300,11 +328,17 @@ impl Scene {
             self.width,
             self.height,
             self.time_ms,
-            self.line_index.map(|i| i.to_string()).unwrap_or_else(|| "-".into())
+            self.line_index
+                .map(|i| i.to_string())
+                .unwrap_or_else(|| "-".into())
         ));
         for cmd in &self.cmds {
             match cmd {
-                Cmd::Backdrop { opacity, blur, scrim } => out.push_str(&format!(
+                Cmd::Backdrop {
+                    opacity,
+                    blur,
+                    scrim,
+                } => out.push_str(&format!(
                     "backdrop {:.2} {:.1} {:.2}\n",
                     opacity, blur, scrim
                 )),
@@ -312,9 +346,26 @@ impl Scene {
                     "rect {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2}\n",
                     rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a
                 )),
-                Cmd::Glyph { rect, ch, color, layer, size_px, .. } => out.push_str(&format!(
+                Cmd::Glyph {
+                    rect,
+                    ch,
+                    color,
+                    layer,
+                    size_px,
+                    ..
+                } => out.push_str(&format!(
                     "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2} {:.1}\n",
-                    layer, ch, rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a, size_px
+                    layer,
+                    ch,
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    color.r,
+                    color.g,
+                    color.b,
+                    color.a,
+                    size_px
                 )),
             }
         }
@@ -340,7 +391,14 @@ impl<'a> Builder<'a> {
         width: u32,
         height: u32,
     ) -> Self {
-        Self { lyrics, theme, metrics, width, height, notice: None }
+        Self {
+            lyrics,
+            theme,
+            metrics,
+            width,
+            height,
+            notice: None,
+        }
     }
 
     /// Text to show while no line is active, e.g. why nothing resolved yet.
@@ -348,7 +406,6 @@ impl<'a> Builder<'a> {
         self.notice = notice;
         self
     }
-
 
     /// Build the scene for `time_ms`, advancing `cursor` in place.
     pub fn build(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
@@ -397,7 +454,14 @@ impl<'a> Builder<'a> {
         };
         self.push_line(
             &mut scene,
-            LineSlot { line, top: y + ruby_h, time_ms, max_width, karaoke: true, ruby_top: y },
+            LineSlot {
+                line,
+                top: y + ruby_h,
+                time_ms,
+                max_width,
+                karaoke: true,
+                ruby_top: y,
+            },
         );
         y += ruby_h;
 
@@ -422,7 +486,9 @@ impl<'a> Builder<'a> {
         }
 
         for offset in 1..=self.theme.lines_ahead {
-            let Some(next) = self.lyrics.lines.get(idx + offset) else { break };
+            let Some(next) = self.lyrics.lines.get(idx + offset) else {
+                break;
+            };
             if next.text.trim().is_empty() {
                 continue;
             }
@@ -446,13 +512,24 @@ impl<'a> Builder<'a> {
     }
 
     fn push_line(&self, scene: &mut Scene, slot: LineSlot<'_>) {
-        let LineSlot { line, top, time_ms, max_width, karaoke, ruby_top } = slot;
+        let LineSlot {
+            line,
+            top,
+            time_ms,
+            max_width,
+            karaoke,
+            ruby_top,
+        } = slot;
         if line.text.is_empty() {
             return;
         }
         let size = self.theme.font_px;
         let h = self.metrics.line_height_px(size);
-        let advances: Vec<f32> = line.text.chars().map(|c| self.metrics.advance_px(c, size)).collect();
+        let advances: Vec<f32> = line
+            .text
+            .chars()
+            .map(|c| self.metrics.advance_px(c, size))
+            .collect();
         let total: f32 = advances.iter().sum();
         let align = self.align_for(line.role);
         let x0 = self.start_x(total, max_width, align);
@@ -478,7 +555,20 @@ impl<'a> Builder<'a> {
             (vec![self.theme.idle; count], None)
         };
 
-        self.emit_text(scene, &line.text, &advances, x0, top, size, h, &colors, Layer::Text, 1.0, wipe, karaoke);
+        self.emit_text(
+            scene,
+            &line.text,
+            &advances,
+            x0,
+            top,
+            size,
+            h,
+            &colors,
+            Layer::Text,
+            1.0,
+            wipe,
+            karaoke,
+        );
         if !line.ruby.is_empty() {
             self.push_ruby(scene, line, &advances, x0, ruby_top);
         }
@@ -523,25 +613,54 @@ impl<'a> Builder<'a> {
             let span: f32 = advances[start..end].iter().sum();
             let run_start: f32 = advances[..start].iter().sum();
             let reading: Vec<char> = ruby.reading.chars().collect();
-            let radv: Vec<f32> = reading.iter().map(|c| self.metrics.advance_px(*c, size)).collect();
+            let radv: Vec<f32> = reading
+                .iter()
+                .map(|c| self.metrics.advance_px(*c, size))
+                .collect();
             let width: f32 = radv.iter().sum();
             let mut x = x0 + run_start + (span - width) * 0.5;
             if width > span {
                 x = x0 + run_start;
             }
             let colours = vec![colour; reading.len()];
-            self.emit_text(scene, &ruby.reading, &radv, x, top, size, h, &colours, Layer::Translation, 1.0, None, false);
+            self.emit_text(
+                scene,
+                &ruby.reading,
+                &radv,
+                x,
+                top,
+                size,
+                h,
+                &colours,
+                Layer::Translation,
+                1.0,
+                None,
+                false,
+            );
         }
     }
 
     fn push_plain(&self, scene: &mut Scene, plain: PlainText<'_>) {
-        let PlainText { text, top, size, color, layer, max_width, align } = plain;
+        let PlainText {
+            text,
+            top,
+            size,
+            color,
+            layer,
+            max_width,
+            align,
+        } = plain;
         let h = self.metrics.line_height_px(size);
-        let advances: Vec<f32> = text.chars().map(|c| self.metrics.advance_px(c, size)).collect();
+        let advances: Vec<f32> = text
+            .chars()
+            .map(|c| self.metrics.advance_px(c, size))
+            .collect();
         let total: f32 = advances.iter().sum();
         let x0 = self.start_x(total, max_width, align);
         let colors = vec![color; text.chars().count()];
-        self.emit_text(scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None, false);
+        self.emit_text(
+            scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None, false,
+        );
     }
 
     /// Emit the shadow copies and then the glyph run.
@@ -598,7 +717,12 @@ impl<'a> Builder<'a> {
         }
 
         if let Some(shadow) = self.theme.shadow {
-            let color = Color::rgba(shadow.color.r, shadow.color.g, shadow.color.b, shadow.color.a * shadow_strength);
+            let color = Color::rgba(
+                shadow.color.r,
+                shadow.color.g,
+                shadow.color.b,
+                shadow.color.a * shadow_strength,
+            );
             for (ox, oy) in shadow_offsets(shadow) {
                 let mut x = x0;
                 for (ch, adv) in text.chars().zip(advances) {
@@ -781,7 +905,10 @@ mod tests {
         let lyrics = lyrics_with_two_lines();
         // Artwork is on by default and legitimately paints before the first
         // line, so pin it off to assert the "nothing at all" case.
-        let theme = Theme { artwork: false, ..Theme::default() };
+        let theme = Theme {
+            artwork: false,
+            ..Theme::default()
+        };
         let scene = build_at(&lyrics, &theme, 0);
         assert!(scene.cmds.is_empty());
         assert_eq!(scene.line_index, None);
@@ -843,7 +970,9 @@ mod tests {
                 .glyphs_in(Layer::Text)
                 .into_iter()
                 .find_map(|c| match c {
-                    Cmd::Glyph { wipe: Some(wipe), .. } => Some(wipe.x),
+                    Cmd::Glyph {
+                        wipe: Some(wipe), ..
+                    } => Some(wipe.x),
                     _ => None,
                 })
                 .expect("a karaoke line has a wipe")
@@ -884,7 +1013,10 @@ mod tests {
             lines: vec![Line::plain("abcd", 0, 1000)],
             ..Lyrics::new()
         };
-        let theme = Theme { align: Align::Center, ..Theme::default() };
+        let theme = Theme {
+            align: Align::Center,
+            ..Theme::default()
+        };
         let scene = build_at(&lyrics, &theme, 500);
         let glyphs = scene.glyphs_in(Layer::Text);
         let first = match glyphs[0] {
@@ -924,12 +1056,28 @@ mod tests {
         let first_shadow = scene
             .cmds
             .iter()
-            .position(|c| matches!(c, Cmd::Glyph { layer: Layer::Shadow, .. }))
+            .position(|c| {
+                matches!(
+                    c,
+                    Cmd::Glyph {
+                        layer: Layer::Shadow,
+                        ..
+                    }
+                )
+            })
             .unwrap();
         let first_text = scene
             .cmds
             .iter()
-            .position(|c| matches!(c, Cmd::Glyph { layer: Layer::Text, .. }))
+            .position(|c| {
+                matches!(
+                    c,
+                    Cmd::Glyph {
+                        layer: Layer::Text,
+                        ..
+                    }
+                )
+            })
             .unwrap();
         assert!(first_shadow < first_text);
     }
@@ -938,7 +1086,12 @@ mod tests {
     fn blur_produces_a_ring_of_shadow_copies() {
         let lyrics = lyrics_with_two_lines();
         let theme = Theme {
-            shadow: Some(Shadow { dx: 0.0, dy: 0.0, blur_px: 2.0, color: Color::rgb(0.0, 0.0, 0.0) }),
+            shadow: Some(Shadow {
+                dx: 0.0,
+                dy: 0.0,
+                blur_px: 2.0,
+                color: Color::rgb(0.0, 0.0, 0.0),
+            }),
             lines_ahead: 0,
             ..Theme::default()
         };
@@ -950,12 +1103,24 @@ mod tests {
 
     #[test]
     fn sharp_shadow_is_a_single_copy() {
-        let offsets = shadow_offsets(Shadow { dx: 2.0, dy: 3.0, blur_px: 0.0, color: Color::rgb(0.0, 0.0, 0.0) });
+        let offsets = shadow_offsets(Shadow {
+            dx: 2.0,
+            dy: 3.0,
+            blur_px: 0.0,
+            color: Color::rgb(0.0, 0.0, 0.0),
+        });
         assert_eq!(offsets, vec![(2.0, 3.0)]);
-        let offsets = shadow_offsets(Shadow { dx: 0.0, dy: 0.0, blur_px: 2.0, color: Color::rgb(0.0, 0.0, 0.0) });
+        let offsets = shadow_offsets(Shadow {
+            dx: 0.0,
+            dy: 0.0,
+            blur_px: 2.0,
+            color: Color::rgb(0.0, 0.0, 0.0),
+        });
         assert_eq!(offsets.len(), 8);
         // The ring radius is half the blur, so the rightmost copy sits at 1 px.
-        assert!(offsets.iter().any(|(x, y)| (*x - 1.0).abs() < 0.001 && y.abs() < 0.001));
+        assert!(offsets
+            .iter()
+            .any(|(x, y)| (*x - 1.0).abs() < 0.001 && y.abs() < 0.001));
     }
 
     #[test]
@@ -969,7 +1134,10 @@ mod tests {
     #[test]
     fn notice_fills_a_scene_that_has_no_lines() {
         let lyrics = Lyrics::new();
-        let theme = Theme { artwork: false, ..Theme::default() };
+        let theme = Theme {
+            artwork: false,
+            ..Theme::default()
+        };
         let metrics = ApproxMetrics::default();
         let builder = Builder::new(&lyrics, &theme, &metrics, 1920, 1080)
             .with_notice(Some("looking up lyrics"));
@@ -978,14 +1146,23 @@ mod tests {
 
         assert!(scene.line_index.is_none());
         let glyphs = scene.glyphs_in(Layer::Text).len();
-        assert!(glyphs >= "looking up lyrics".chars().filter(|c| !c.is_whitespace()).count());
+        assert!(
+            glyphs
+                >= "looking up lyrics"
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .count()
+        );
         assert!(scene.digest().contains("line=-"));
     }
 
     #[test]
     fn notice_never_overlays_an_active_line() {
         let lyrics = lyrics_with_two_lines();
-        let theme = Theme { artwork: false, ..Theme::default() };
+        let theme = Theme {
+            artwork: false,
+            ..Theme::default()
+        };
         let metrics = ApproxMetrics::default();
 
         let mut with_notice_cursor = lyrics.cursor();
@@ -994,8 +1171,8 @@ mod tests {
             .build(1500, &mut with_notice_cursor);
 
         let mut plain_cursor = lyrics.cursor();
-        let plain = Builder::new(&lyrics, &theme, &metrics, 1920, 1080)
-            .build(1500, &mut plain_cursor);
+        let plain =
+            Builder::new(&lyrics, &theme, &metrics, 1920, 1080).build(1500, &mut plain_cursor);
 
         assert_eq!(with_notice.line_index, Some(0));
         assert_eq!(
@@ -1005,11 +1182,18 @@ mod tests {
     }
     #[test]
     fn duet_lines_hug_their_side() {
-        let theme = Theme { artwork: false, backdrop: None, ..Theme::default() };
+        let theme = Theme {
+            artwork: false,
+            backdrop: None,
+            ..Theme::default()
+        };
         let margin = theme.margin_px;
         let width = 1920.0f32;
 
-        let only = |line: Line| Lyrics { lines: vec![line], ..Lyrics::new() };
+        let only = |line: Line| Lyrics {
+            lines: vec![line],
+            ..Lyrics::new()
+        };
         let bounds = |lyrics: &Lyrics, t: i64| {
             let scene = build_at(lyrics, &theme, t);
             let glyph_rect = |cmd: &&Cmd| -> Rect {
@@ -1042,16 +1226,33 @@ mod tests {
 
         let lead = Line::plain("lead", 1000, 3000);
         let (lead_start, lead_end) = bounds(&only(lead), 1500);
-        assert!(lead_start > margin + 1.0, "lead is not pushed to the margin");
-        assert!(lead_end < width - margin - 1.0, "lead is not pushed to the far margin");
+        assert!(
+            lead_start > margin + 1.0,
+            "lead is not pushed to the margin"
+        );
+        assert!(
+            lead_end < width - margin - 1.0,
+            "lead is not pushed to the far margin"
+        );
     }
 
     #[test]
     fn ruby_is_drawn_above_the_line_at_a_smaller_size() {
         let mut line = Line::plain("東京の夜", 1000, 3000);
-        line.ruby = vec![lyr_model::Ruby { start: 0, len: 2, reading: "とうきょう".into() }];
-        let lyrics = Lyrics { lines: vec![line], ..Lyrics::new() };
-        let theme = Theme { artwork: false, backdrop: None, ..Theme::default() };
+        line.ruby = vec![lyr_model::Ruby {
+            start: 0,
+            len: 2,
+            reading: "とうきょう".into(),
+        }];
+        let lyrics = Lyrics {
+            lines: vec![line],
+            ..Lyrics::new()
+        };
+        let theme = Theme {
+            artwork: false,
+            backdrop: None,
+            ..Theme::default()
+        };
         let scene = build_at(&lyrics, &theme, 1500);
 
         let glyphs: Vec<&Cmd> = scene.glyphs_in(Layer::Text);
@@ -1067,14 +1268,24 @@ mod tests {
             Cmd::Glyph { rect, .. } => rect.y,
             _ => 0.0,
         };
-        assert!(size_of(&ruby_glyphs[0]) < size_of(&glyphs[0]), "readings are smaller");
-        assert!(top_of(&ruby_glyphs[0]) < top_of(&glyphs[0]), "readings sit above the line");
+        assert!(
+            size_of(&ruby_glyphs[0]) < size_of(&glyphs[0]),
+            "readings are smaller"
+        );
+        assert!(
+            top_of(&ruby_glyphs[0]) < top_of(&glyphs[0]),
+            "readings sit above the line"
+        );
     }
 
     #[test]
     fn a_line_without_ruby_reserves_no_extra_space() {
         let lyrics = lyrics_with_two_lines();
-        let theme = Theme { artwork: false, backdrop: None, ..Theme::default() };
+        let theme = Theme {
+            artwork: false,
+            backdrop: None,
+            ..Theme::default()
+        };
         let scene = build_at(&lyrics, &theme, 1500);
         assert!(scene.glyphs_in(Layer::Translation).is_empty());
     }
@@ -1082,9 +1293,18 @@ mod tests {
     #[test]
     fn glow_adds_halo_copies_to_the_active_line_only() {
         let lyrics = lyrics_with_two_lines();
-        let plain = Theme { artwork: false, backdrop: None, ..Theme::default() };
-        let lit = Theme { glow: 0.8, ..plain.clone() };
-        let without = build_at(&lyrics, &plain, 2000).glyphs_in(Layer::Shadow).len();
+        let plain = Theme {
+            artwork: false,
+            backdrop: None,
+            ..Theme::default()
+        };
+        let lit = Theme {
+            glow: 0.8,
+            ..plain.clone()
+        };
+        let without = build_at(&lyrics, &plain, 2000)
+            .glyphs_in(Layer::Shadow)
+            .len();
         let with = build_at(&lyrics, &lit, 2000).glyphs_in(Layer::Shadow).len();
         // "hello world" is 11 characters, two rings of eight copies each.
         assert_eq!(with - without, 11 * 16, "{without} then {with}");

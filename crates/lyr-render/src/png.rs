@@ -13,7 +13,11 @@ fn crc_table() -> [u32; 256] {
     for (n, slot) in table.iter_mut().enumerate() {
         let mut c = n as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
         *slot = c;
     }
@@ -95,7 +99,12 @@ pub fn encode(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 }
 
 /// Encode and write to disk.
-pub fn write_file(path: impl AsRef<std::path::Path>, width: u32, height: u32, rgba: &[u8]) -> io::Result<()> {
+pub fn write_file(
+    path: impl AsRef<std::path::Path>,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> io::Result<()> {
     std::fs::write(path, encode(width, height, rgba))
 }
 

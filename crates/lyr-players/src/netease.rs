@@ -74,7 +74,11 @@ impl Reader {
         let player = rip(&process, module.base, player, 3)?;
         let schedule = rip(&process, module.base, schedule, 4)?;
 
-        let mut reader = Reader { process, player, schedule };
+        let mut reader = Reader {
+            process,
+            player,
+            schedule,
+        };
         reader.read_player()?;
         Ok(reader)
     }
@@ -94,7 +98,12 @@ fn unique(bytes: &[u8], pattern: &str, what: &str) -> Result<usize, String> {
     }
 }
 
-fn rip(process: &Process, base: usize, offset: usize, displacement_offset: usize) -> Result<usize, String> {
+fn rip(
+    process: &Process,
+    base: usize,
+    offset: usize,
+    displacement_offset: usize,
+) -> Result<usize, String> {
     let address = base + offset + displacement_offset;
     let bytes = process
         .read(address, 4)
@@ -120,7 +129,10 @@ impl TimelineReader for Reader {
             .filter(|d| d.is_finite() && *d > 0.0)
             .map(|d| (d * 1000.0).round() as i64);
 
-        let status = self.process.read_i32(self.player + STATUS_OFFSET).unwrap_or(1);
+        let status = self
+            .process
+            .read_i32(self.player + STATUS_OFFSET)
+            .unwrap_or(1);
         Ok(Timeline {
             position_ms: (seconds * 1000.0).round() as i64,
             duration_ms,

@@ -20,7 +20,9 @@ pub struct Artwork {
 
 impl Artwork {
     pub fn is_empty(&self) -> bool {
-        self.width == 0 || self.height == 0 || self.rgba.len() < (self.width * self.height * 4) as usize
+        self.width == 0
+            || self.height == 0
+            || self.rgba.len() < (self.width * self.height * 4) as usize
     }
 }
 
@@ -28,9 +30,12 @@ impl Artwork {
 pub fn decode(bytes: &[u8]) -> Option<Artwork> {
     let image = image::load_from_memory(bytes).ok()?;
     let rgba = image.to_rgba8();
-    Some(Artwork { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+    Some(Artwork {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    })
 }
-
 
 /// How a source image is cropped to fill a destination of a different aspect.
 ///
@@ -83,7 +88,14 @@ fn sample_cover(art: &Artwork, crop: (f32, f32, f32, f32), u: f32, v: f32) -> [f
 }
 
 /// One box-blur pass over a BGRA buffer, separable, using a running sum.
-fn box_blur_pass(src: &[u8], dst: &mut [u8], width: u32, height: u32, radius: u32, horizontal: bool) {
+fn box_blur_pass(
+    src: &[u8],
+    dst: &mut [u8],
+    width: u32,
+    height: u32,
+    radius: u32,
+    horizontal: bool,
+) {
     let (w, h) = (width as i32, height as i32);
     let r = radius as i32;
     let norm = 1.0 / (2 * r + 1) as f32;
@@ -232,7 +244,14 @@ pub fn compose(art: &Artwork, width: u32, height: u32, blur_px: f32, scrim: f32)
 ///
 /// The backdrop is composed with an overscan margin so a slow drift can move
 /// the window without exposing an edge.
-pub fn blit_window(canvas: &mut Canvas, bg: &[u8], bg_width: u32, offset_x: u32, offset_y: u32, opacity: f32) {
+pub fn blit_window(
+    canvas: &mut Canvas,
+    bg: &[u8],
+    bg_width: u32,
+    offset_x: u32,
+    offset_y: u32,
+    opacity: f32,
+) {
     let alpha = opacity.clamp(0.0, 1.0);
     if alpha <= 0.0 {
         return;
@@ -363,7 +382,11 @@ mod tests {
                 ]);
             }
         }
-        Artwork { width, height, rgba }
+        Artwork {
+            width,
+            height,
+            rgba,
+        }
     }
 
     #[test]
@@ -400,7 +423,11 @@ mod tests {
                 rgba.extend_from_slice(&[value, value, value, 255]);
             }
         }
-        Artwork { width, height, rgba }
+        Artwork {
+            width,
+            height,
+            rgba,
+        }
     }
 
     #[test]
@@ -439,7 +466,11 @@ mod tests {
 
     #[test]
     fn empty_artwork_is_transparent() {
-        let empty = Artwork { width: 0, height: 0, rgba: Vec::new() };
+        let empty = Artwork {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+        };
         let out = compose(&empty, 10, 10, 4.0, 0.5);
         assert_eq!(out.len(), 400);
         assert!(out.iter().all(|b| *b == 0));
@@ -449,7 +480,6 @@ mod tests {
     fn decode_rejects_garbage() {
         assert!(decode(b"not an image").is_none());
     }
-
 
     #[test]
     fn decode_accepts_a_png() {
@@ -464,14 +494,21 @@ mod tests {
 
     fn solid(r: u8, g: u8, b: u8, pixels: u32) -> Artwork {
         let rgba = [r, g, b, 255].repeat(pixels as usize);
-        Artwork { width: pixels, height: 1, rgba }
+        Artwork {
+            width: pixels,
+            height: 1,
+            rgba,
+        }
     }
 
     #[test]
     fn accent_finds_a_vivid_colour() {
         let art = solid(200, 30, 40, 400);
         let accent = accent(&art).expect("red is vivid");
-        assert!(accent.r > accent.g && accent.r > accent.b, "stays red: {accent:?}");
+        assert!(
+            accent.r > accent.g && accent.r > accent.b,
+            "stays red: {accent:?}"
+        );
         assert!(accent.r >= 0.9, "lifted for text: {accent:?}");
     }
 
@@ -491,7 +528,11 @@ mod tests {
         for _ in 0..100 {
             rgba.extend_from_slice(&[20, 220, 40, 255]);
         }
-        let art = Artwork { width: 300, height: 1, rgba };
+        let art = Artwork {
+            width: 300,
+            height: 1,
+            rgba,
+        };
         let accent = accent(&art).expect("green wins");
         assert!(accent.g > accent.r && accent.g > accent.b, "{accent:?}");
     }

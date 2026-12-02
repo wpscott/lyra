@@ -37,7 +37,13 @@ impl Watcher {
             .name("lyr-smtc".into())
             .spawn(move || run(thread_stop, tx))
             .map_err(|err| SmtcError::Thread(err.to_string()))?;
-        Ok((Watcher { stop, handle: Some(handle) }, rx))
+        Ok((
+            Watcher {
+                stop,
+                handle: Some(handle),
+            },
+            rx,
+        ))
     }
 
     /// Ask the thread to stop and wait for it.
@@ -49,7 +55,10 @@ impl Watcher {
     }
 
     pub fn is_running(&self) -> bool {
-        self.handle.as_ref().map(|h| !h.is_finished()).unwrap_or(false)
+        self.handle
+            .as_ref()
+            .map(|h| !h.is_finished())
+            .unwrap_or(false)
     }
 }
 
@@ -197,9 +206,15 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
                 let info = MediaInfo {
                     title: props.Title().map(|h| h.to_string()).unwrap_or_default(),
                     artist: props.Artist().map(|h| h.to_string()).unwrap_or_default(),
-                    album: props.AlbumTitle().map(|h| h.to_string()).unwrap_or_default(),
+                    album: props
+                        .AlbumTitle()
+                        .map(|h| h.to_string())
+                        .unwrap_or_default(),
                     duration_ms: Some(end_ms - start_ms).filter(|d| *d > 0),
-                    app: session.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default(),
+                    app: session
+                        .SourceAppUserModelId()
+                        .map(|h| h.to_string())
+                        .unwrap_or_default(),
                     has_art: props.Thumbnail().is_ok(),
                 };
                 let changed = info != last_info;
@@ -229,7 +244,9 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
         if timeline_usable(start_ms, end_ms, position_ms) {
             free_run.forget();
             memory.reader = None;
-        } else if let Some(read) = memory.timeline(app_id_for_memory.as_deref(), &mut last_memory_error) {
+        } else if let Some(read) =
+            memory.timeline(app_id_for_memory.as_deref(), &mut last_memory_error)
+        {
             // The player publishes no playhead, but its own memory has one.
             position_ms = read.position_ms;
             updated_filetime = crate::model::filetime_now();
@@ -274,8 +291,12 @@ fn pick_session(manager: &SessionManager) -> Option<Session> {
     let mut any: Option<Session> = None;
     if let Ok(sessions) = manager.GetSessions() {
         for index in 0..sessions.Size().unwrap_or(0) {
-            let Ok(session) = sessions.GetAt(index) else { continue };
-            let Ok(playback) = session.GetPlaybackInfo() else { continue };
+            let Ok(session) = sessions.GetAt(index) else {
+                continue;
+            };
+            let Ok(playback) = session.GetPlaybackInfo() else {
+                continue;
+            };
             let status = playback.PlaybackStatus().map(|s| s.0).unwrap_or(0);
             if status_playing(status).unwrap_or(false) {
                 let is_current = match (&session.SourceAppUserModelId().ok(), &current_id) {
@@ -338,7 +359,11 @@ impl MemoryTimeline {
                 app: Some(app_id.to_string()),
                 reader: player.and_then(|p| lyr_players::attach(p).ok()),
                 // A player this crate does not read never needs retrying.
-                retry_at: if player.is_some() { None } else { Some(Instant::now() + UNSOLICITED) },
+                retry_at: if player.is_some() {
+                    None
+                } else {
+                    Some(Instant::now() + UNSOLICITED)
+                },
             };
         }
 
@@ -409,9 +434,7 @@ impl FreeRun {
     /// The position now, advancing only while playing.
     fn observe(&mut self, playing: bool, now: Instant) -> i64 {
         match (playing, self.started) {
-            (true, Some(started)) => {
-                self.base_ms + now.duration_since(started).as_millis() as i64
-            }
+            (true, Some(started)) => self.base_ms + now.duration_since(started).as_millis() as i64,
             (true, None) => {
                 self.started = Some(now);
                 self.base_ms
@@ -448,7 +471,9 @@ pub fn sessions() -> Vec<SessionInfo> {
         return out;
     };
     for index in 0..sessions.Size().unwrap_or(0) {
-        let Ok(session) = sessions.GetAt(index) else { continue };
+        let Ok(session) = sessions.GetAt(index) else {
+            continue;
+        };
         let mut info = SessionInfo {
             app: session
                 .SourceAppUserModelId()
@@ -465,14 +490,23 @@ pub fn sessions() -> Vec<SessionInfo> {
                 .Position()
                 .map(|ts| timespan_ms(ts.Duration))
                 .unwrap_or(0);
-            let start = timeline.StartTime().map(|ts| timespan_ms(ts.Duration)).unwrap_or(0);
-            let end = timeline.EndTime().map(|ts| timespan_ms(ts.Duration)).unwrap_or(0);
+            let start = timeline
+                .StartTime()
+                .map(|ts| timespan_ms(ts.Duration))
+                .unwrap_or(0);
+            let end = timeline
+                .EndTime()
+                .map(|ts| timespan_ms(ts.Duration))
+                .unwrap_or(0);
             info.duration_ms = Some(end - start).filter(|d| *d > 0);
         }
         if let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
             info.title = props.Title().map(|h| h.to_string()).unwrap_or_default();
             info.artist = props.Artist().map(|h| h.to_string()).unwrap_or_default();
-            info.album = props.AlbumTitle().map(|h| h.to_string()).unwrap_or_default();
+            info.album = props
+                .AlbumTitle()
+                .map(|h| h.to_string())
+                .unwrap_or_default();
             if let Ok(genres) = props.Genres() {
                 for index in 0..genres.Size().unwrap_or(0) {
                     if let Ok(value) = genres.GetAt(index) {
@@ -551,7 +585,9 @@ pub fn command(target: &str, command: Command) -> Vec<String> {
     };
 
     for index in 0..sessions.Size().unwrap_or(0) {
-        let Ok(session) = sessions.GetAt(index) else { continue };
+        let Ok(session) = sessions.GetAt(index) else {
+            continue;
+        };
         let app = session
             .SourceAppUserModelId()
             .map(|h| h.to_string())
@@ -560,9 +596,15 @@ pub fn command(target: &str, command: Command) -> Vec<String> {
         if command == Command::Solo {
             // Every session but the target is paused; the target is played.
             let ok = if matches(&session) {
-                session.TryPlayAsync().and_then(|op| op.get()).unwrap_or(false)
+                session
+                    .TryPlayAsync()
+                    .and_then(|op| op.get())
+                    .unwrap_or(false)
             } else {
-                session.TryPauseAsync().and_then(|op| op.get()).unwrap_or(false)
+                session
+                    .TryPauseAsync()
+                    .and_then(|op| op.get())
+                    .unwrap_or(false)
             };
             if ok {
                 acted.push(app);
@@ -574,11 +616,26 @@ pub fn command(target: &str, command: Command) -> Vec<String> {
             continue;
         }
         let ok = match command {
-            Command::Play => session.TryPlayAsync().and_then(|op| op.get()).unwrap_or(false),
-            Command::Pause => session.TryPauseAsync().and_then(|op| op.get()).unwrap_or(false),
-            Command::Toggle => session.TryTogglePlayPauseAsync().and_then(|op| op.get()).unwrap_or(false),
-            Command::Next => session.TrySkipNextAsync().and_then(|op| op.get()).unwrap_or(false),
-            Command::Previous => session.TrySkipPreviousAsync().and_then(|op| op.get()).unwrap_or(false),
+            Command::Play => session
+                .TryPlayAsync()
+                .and_then(|op| op.get())
+                .unwrap_or(false),
+            Command::Pause => session
+                .TryPauseAsync()
+                .and_then(|op| op.get())
+                .unwrap_or(false),
+            Command::Toggle => session
+                .TryTogglePlayPauseAsync()
+                .and_then(|op| op.get())
+                .unwrap_or(false),
+            Command::Next => session
+                .TrySkipNextAsync()
+                .and_then(|op| op.get())
+                .unwrap_or(false),
+            Command::Previous => session
+                .TrySkipPreviousAsync()
+                .and_then(|op| op.get())
+                .unwrap_or(false),
             Command::Seek(ms) => session
                 .TryChangePlaybackPositionAsync(ms)
                 .and_then(|op| op.get())

@@ -45,7 +45,11 @@ pub struct Client<'a> {
 
 impl<'a> Client<'a> {
     pub fn new(http: &'a dyn HttpGet) -> Self {
-        Self { http, token: RefCell::new(None), media_token: None }
+        Self {
+            http,
+            token: RefCell::new(None),
+            media_token: None,
+        }
     }
 
     /// Use a subscriber token, which is what makes lyrics available at all.
@@ -263,8 +267,12 @@ fn parse_search(body: &str) -> Result<Vec<Song>, String> {
     let mut songs = Vec::new();
     for item in items {
         let Some(id) = item.id else { continue };
-        let Some(attributes) = item.attributes else { continue };
-        let Some(name) = attributes.name else { continue };
+        let Some(attributes) = item.attributes else {
+            continue;
+        };
+        let Some(name) = attributes.name else {
+            continue;
+        };
         songs.push(Song {
             id,
             name,
@@ -275,7 +283,6 @@ fn parse_search(body: &str) -> Result<Vec<Song>, String> {
     }
     Ok(songs)
 }
-
 
 fn parse_ttml(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -289,7 +296,10 @@ fn parse_ttml(body: &str) -> Option<String> {
         .get("attributes")?;
 
     // A localisation is preferred, then the plain document.
-    if let Some(localisations) = attributes.get("ttmlLocalizations").and_then(|v| v.as_object()) {
+    if let Some(localisations) = attributes
+        .get("ttmlLocalizations")
+        .and_then(|v| v.as_object())
+    {
         for key in ["zh-Hans", "zh-hans-cn", "en-US", "en"] {
             if let Some(ttml) = localisations.get(key).and_then(|v| v.as_str()) {
                 if ttml.contains("begin=") {
@@ -322,7 +332,10 @@ mod tests {
     #[test]
     fn script_urls_skip_the_legacy_bundle() {
         let urls = script_urls(HTML);
-        assert_eq!(urls, vec!["https://music.apple.com/assets/index-abc123.js".to_string()]);
+        assert_eq!(
+            urls,
+            vec!["https://music.apple.com/assets/index-abc123.js".to_string()]
+        );
     }
 
     #[test]
@@ -332,7 +345,11 @@ mod tests {
             find_token(script).as_deref(),
             Some("eyJhbGciOiJFUzI1NiIsImtpZCI6IlU0In0.eyJpc3MiOiJBcHBsZSJ9.c2lnbmF0dXJl")
         );
-        assert_eq!(find_token("eyJnarbage"), None, "a single part is not a token");
+        assert_eq!(
+            find_token("eyJnarbage"),
+            None,
+            "a single part is not a token"
+        );
     }
 
     #[test]
@@ -397,7 +414,11 @@ mod live {
     fn live_token_search_and_ttml() {
         let client = Client::new(&WinHttp);
         match client.token() {
-            Ok(token) => eprintln!("token: {}… ({} chars)", &token[..token.len().min(24)], token.len()),
+            Ok(token) => eprintln!(
+                "token: {}… ({} chars)",
+                &token[..token.len().min(24)],
+                token.len()
+            ),
             Err(e) => {
                 eprintln!("token scrape failed: {e}");
                 panic!("no token");
@@ -413,15 +434,28 @@ mod live {
         };
         eprintln!("results: {}", songs.len());
         for song in songs.iter().take(3) {
-            eprintln!("  {} - {} ({}) {}ms", song.artist, song.name, song.id, song.duration_ms.unwrap_or(0));
+            eprintln!(
+                "  {} - {} ({}) {}ms",
+                song.artist,
+                song.name,
+                song.id,
+                song.duration_ms.unwrap_or(0)
+            );
         }
 
         for song in &songs {
             let score = matcher::score_candidate(
-                "一步成诗", "王诗安", Some(198_540),
-                &song.name, &song.artist, song.duration_ms,
+                "一步成诗",
+                "王诗安",
+                Some(198_540),
+                &song.name,
+                &song.artist,
+                song.duration_ms,
             );
-            eprintln!("  score {score:.2} for {} - {} ({:?})", song.artist, song.name, song.duration_ms);
+            eprintln!(
+                "  score {score:.2} for {} - {} ({:?})",
+                song.artist, song.name, song.duration_ms
+            );
         }
         let song = client
             .best_match("一步成诗", "王诗安", Some(198_540), 0.4)

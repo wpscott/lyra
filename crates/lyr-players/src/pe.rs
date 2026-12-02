@@ -19,9 +19,11 @@ pub struct PeBuild {
 
 impl PeBuild {
     pub const fn new(timestamp: u32, image_size: u32) -> Self {
-        Self { timestamp, image_size }
+        Self {
+            timestamp,
+            image_size,
+        }
     }
-
 }
 
 /// Read the identity of a module that is loaded in `process`.
@@ -66,7 +68,9 @@ trait SeekRelative {
 impl SeekRelative for std::fs::File {
     fn seek_relative_to(&mut self, offset: usize) -> Option<()> {
         use std::io::Seek;
-        self.seek(std::io::SeekFrom::Start(offset as u64)).ok().map(|_| ())
+        self.seek(std::io::SeekFrom::Start(offset as u64))
+            .ok()
+            .map(|_| ())
     }
 }
 

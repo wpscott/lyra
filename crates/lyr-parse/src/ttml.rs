@@ -28,7 +28,9 @@ pub fn parse_with(text: &str, options: ParseOptions) -> Result<Lyrics> {
     };
 
     for block in elements(text, "p") {
-        let Some(line) = parse_paragraph(&block) else { continue };
+        let Some(line) = parse_paragraph(&block) else {
+            continue;
+        };
         if line.text.trim().is_empty() && line.syllables.is_empty() {
             continue;
         }
@@ -58,7 +60,9 @@ pub fn parse_meta(text: &str) -> Meta {
             break;
         }
     }
-    if let Some(value) = first_element_text(text, "ttm:agent").or_else(|| attribute_of(text, "ttm:agent", "xml:id")) {
+    if let Some(value) =
+        first_element_text(text, "ttm:agent").or_else(|| attribute_of(text, "ttm:agent", "xml:id"))
+    {
         meta.artist = Some(value);
     }
     meta
@@ -76,7 +80,9 @@ fn parse_paragraph(block: &Block) -> Option<Line> {
 
     let mut syllables = Vec::new();
     for span in elements(&block.inner, "span") {
-        let Some(text) = text_of(&span.inner) else { continue };
+        let Some(text) = text_of(&span.inner) else {
+            continue;
+        };
         let text = decode_entities(&text);
         let start = attribute_ms(&span.attrs, "begin");
         let end = attribute_ms(&span.attrs, "end");
@@ -91,7 +97,11 @@ fn parse_paragraph(block: &Block) -> Option<Line> {
                 if let Some(last) = syllables.last_mut() {
                     last.text.push_str(&text);
                 } else if !text.is_empty() {
-                    syllables.push(Syllable { start_ms: 0, dur_ms: 0, text });
+                    syllables.push(Syllable {
+                        start_ms: 0,
+                        dur_ms: 0,
+                        text,
+                    });
                 }
             }
         }
@@ -113,8 +123,16 @@ fn parse_paragraph(block: &Block) -> Option<Line> {
         .or_else(|| syllables.last().map(|s| s.start_ms + s.dur_ms as i64))
         .unwrap_or(start_ms);
 
-    let role = if background_role { Role::Background } else { Role::Lead };
-    let translation = if translation_role { Some(text.clone()) } else { None };
+    let role = if background_role {
+        Role::Background
+    } else {
+        Role::Lead
+    };
+    let translation = if translation_role {
+        Some(text.clone())
+    } else {
+        None
+    };
     Some(Line {
         start_ms,
         end_ms,
@@ -143,17 +161,27 @@ fn elements(source: &str, tag: &str) -> Vec<Block> {
             }
             _ => {}
         }
-        let Some(gt_rel) = source[after..].find('>') else { break };
+        let Some(gt_rel) = source[after..].find('>') else {
+            break;
+        };
         let gt = after + gt_rel;
         let attrs = source[after..gt].to_string();
         if attrs.ends_with('/') {
-            out.push(Block { attrs, inner: String::new() });
+            out.push(Block {
+                attrs,
+                inner: String::new(),
+            });
             from = gt + 1;
             continue;
         }
-        let Some(close_rel) = source[gt..].find(&close_tag) else { break };
+        let Some(close_rel) = source[gt..].find(&close_tag) else {
+            break;
+        };
         let close = gt + close_rel;
-        out.push(Block { attrs, inner: source[gt + 1..close].to_string() });
+        out.push(Block {
+            attrs,
+            inner: source[gt + 1..close].to_string(),
+        });
         from = close + close_tag.len();
     }
     out
@@ -174,7 +202,9 @@ fn text_of(markup: &str) -> Option<String> {
         if depth == 0 {
             out.push_str(&rest[..lt]);
         }
-        let Some(gt_rel) = rest[lt..].find('>') else { break };
+        let Some(gt_rel) = rest[lt..].find('>') else {
+            break;
+        };
         let tag = &rest[lt..lt + gt_rel + 1];
         if tag.starts_with("</") {
             depth = depth.saturating_sub(1);
@@ -275,7 +305,11 @@ mod tests {
     #[test]
     fn reads_paragraphs_and_syllables() {
         let lyrics = parse_with(SAMPLE, ParseOptions::default()).expect("parses");
-        assert_eq!(lyrics.lines.len(), 2, "the translation is folded into the line above");
+        assert_eq!(
+            lyrics.lines.len(),
+            2,
+            "the translation is folded into the line above"
+        );
         let first = &lyrics.lines[0];
         assert_eq!(first.start_ms, 12_000);
         assert_eq!(first.end_ms, 15_500);
@@ -299,7 +333,9 @@ mod tests {
 
     #[test]
     fn translations_can_stay_on_the_timeline() {
-        let options = ParseOptions { merge_translations: false };
+        let options = ParseOptions {
+            merge_translations: false,
+        };
         let lyrics = parse_with(SAMPLE, options).expect("parses");
         assert_eq!(lyrics.lines.len(), 3);
         assert!(lyrics.lines[0].translation.is_none());
@@ -324,7 +360,8 @@ mod tests {
 
     #[test]
     fn entities_and_line_breaks_survive() {
-        let doc = r#"<tt><body><div><p begin="1.000" end="2.000">a &amp; b<br/>c</p></div></body></tt>"#;
+        let doc =
+            r#"<tt><body><div><p begin="1.000" end="2.000">a &amp; b<br/>c</p></div></body></tt>"#;
         let lyrics = parse_with(doc, ParseOptions::default()).expect("parses");
         assert_eq!(lyrics.lines[0].text, "a & b\nc");
     }

@@ -73,7 +73,11 @@ pub struct Syllable {
 
 impl Syllable {
     pub fn new(text: impl Into<String>, start_ms: i64, dur_ms: u32) -> Self {
-        Self { start_ms, dur_ms, text: text.into() }
+        Self {
+            start_ms,
+            dur_ms,
+            text: text.into(),
+        }
     }
 
     pub fn end_ms(&self) -> i64 {
@@ -131,9 +135,24 @@ impl Line {
     pub fn from_syllables(mut syllables: Vec<Syllable>, role: Role) -> Self {
         syllables.sort_by_key(|s| s.start_ms);
         let start_ms = syllables.first().map(|s| s.start_ms).unwrap_or(0);
-        let end_ms = syllables.iter().map(|s| s.end_ms()).max().unwrap_or(start_ms);
-        let text = syllables.iter().map(|s| s.text.as_str()).collect::<String>();
-        Self { start_ms, end_ms, text, translation: None, syllables, role, ruby: Vec::new() }
+        let end_ms = syllables
+            .iter()
+            .map(|s| s.end_ms())
+            .max()
+            .unwrap_or(start_ms);
+        let text = syllables
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<String>();
+        Self {
+            start_ms,
+            end_ms,
+            text,
+            translation: None,
+            syllables,
+            role,
+            ruby: Vec::new(),
+        }
     }
 
     pub fn is_syllable_synced(&self) -> bool {
@@ -161,8 +180,17 @@ impl Line {
         }
         self.syllables.sort_by_key(|s| s.start_ms);
         self.text = self.syllables.iter().map(|s| s.text.as_str()).collect();
-        self.start_ms = self.syllables.first().map(|s| s.start_ms).unwrap_or(self.start_ms);
-        self.end_ms = self.syllables.iter().map(|s| s.end_ms()).max().unwrap_or(self.start_ms);
+        self.start_ms = self
+            .syllables
+            .first()
+            .map(|s| s.start_ms)
+            .unwrap_or(self.start_ms);
+        self.end_ms = self
+            .syllables
+            .iter()
+            .map(|s| s.end_ms())
+            .max()
+            .unwrap_or(self.start_ms);
     }
 
     /// The syllable covering `t_ms`, plus its progress, or `None` before/after.
@@ -223,10 +251,16 @@ impl fmt::Display for Issue {
         match self {
             Issue::Empty => write!(f, "no lines"),
             Issue::NoTiming => write!(f, "no line carries timing"),
-            Issue::OutOfOrder { index } => write!(f, "line {index} starts before line {}", index - 1),
+            Issue::OutOfOrder { index } => {
+                write!(f, "line {index} starts before line {}", index - 1)
+            }
             Issue::NegativeDuration { index } => write!(f, "line {index} ends before it starts"),
-            Issue::Overlap { index, by_ms } => write!(f, "line {index} overlaps the previous by {by_ms} ms"),
-            Issue::SyllableOutsideLine { index } => write!(f, "line {index} has syllables outside its bounds"),
+            Issue::Overlap { index, by_ms } => {
+                write!(f, "line {index} overlaps the previous by {by_ms} ms")
+            }
+            Issue::SyllableOutsideLine { index } => {
+                write!(f, "line {index} has syllables outside its bounds")
+            }
         }
     }
 }
@@ -309,7 +343,10 @@ impl Lyrics {
                 {
                     // Backing vocals are supposed to overlap the lead line, so an
                     // overlap involving either side is not a defect.
-                    issues.push(Issue::Overlap { index: i, by_ms: prev.end_ms - line.start_ms });
+                    issues.push(Issue::Overlap {
+                        index: i,
+                        by_ms: prev.end_ms - line.start_ms,
+                    });
                 }
             }
             if line.is_syllable_synced() {
@@ -385,7 +422,9 @@ impl Cursor {
                     self.last = Some(idx);
                     return Some(idx);
                 }
-                if lines[i + 1].start_ms <= t_ms && (i + 2 == lines.len() || lines[i + 2].start_ms > t_ms) {
+                if lines[i + 1].start_ms <= t_ms
+                    && (i + 2 == lines.len() || lines[i + 2].start_ms > t_ms)
+                {
                     let idx = prefer_lead(lines, i + 1);
                     self.last = Some(idx);
                     return Some(idx);
@@ -458,10 +497,7 @@ mod tests {
 
     #[test]
     fn syllable_at_reports_index_and_fraction() {
-        let line = Line::from_syllables(
-            vec![syl("ab", 0, 500), syl("cd", 500, 500)],
-            Role::Lead,
-        );
+        let line = Line::from_syllables(vec![syl("ab", 0, 500), syl("cd", 500, 500)], Role::Lead);
         assert_eq!(line.syllable_at(100), Some((0, 0.2)));
         let (idx, frac) = line.syllable_at(750).unwrap();
         assert_eq!(idx, 1);
@@ -545,7 +581,13 @@ mod tests {
             ..Lyrics::new()
         };
         let issues = lyrics.validate();
-        assert!(issues.iter().any(|i| matches!(i, Issue::Overlap { index: 1, by_ms: 1000 })));
+        assert!(issues.iter().any(|i| matches!(
+            i,
+            Issue::Overlap {
+                index: 1,
+                by_ms: 1000
+            }
+        )));
     }
 
     #[test]
@@ -553,9 +595,15 @@ mod tests {
         let mut line = Line::from_syllables(vec![syl("a", 1000, 100)], Role::Lead);
         line.syllables[0].dur_ms = 5000;
         line.text = "a".into();
-        let lyrics = Lyrics { lines: vec![line], ..Lyrics::new() };
+        let lyrics = Lyrics {
+            lines: vec![line],
+            ..Lyrics::new()
+        };
         assert_eq!(
-            lyrics.validate().into_iter().find(|i| matches!(i, Issue::SyllableOutsideLine { .. })),
+            lyrics
+                .validate()
+                .into_iter()
+                .find(|i| matches!(i, Issue::SyllableOutsideLine { .. })),
             Some(Issue::SyllableOutsideLine { index: 0 })
         );
     }
@@ -566,7 +614,10 @@ mod tests {
         a.role = Role::Lead;
         let mut b = Line::plain("(backing)", 1000, 3000);
         b.role = Role::Background;
-        let lyrics = Lyrics { lines: vec![a, b], ..Lyrics::new() };
+        let lyrics = Lyrics {
+            lines: vec![a, b],
+            ..Lyrics::new()
+        };
         assert!(lyrics.validate().is_empty(), "{:?}", lyrics.validate());
     }
 
@@ -576,12 +627,18 @@ mod tests {
         let mut background = Line::plain("(backing)", 0, 3000);
         background.role = Role::Background;
 
-        let lyrics = Lyrics { lines: vec![lead.clone(), background.clone()], ..Lyrics::new() };
+        let lyrics = Lyrics {
+            lines: vec![lead.clone(), background.clone()],
+            ..Lyrics::new()
+        };
         let mut cursor = lyrics.cursor();
         assert_eq!(cursor.active(&lyrics.lines, 1000), Some(0));
 
         // Order in the file must not matter.
-        let lyrics = Lyrics { lines: vec![background, lead], ..Lyrics::new() };
+        let lyrics = Lyrics {
+            lines: vec![background, lead],
+            ..Lyrics::new()
+        };
         let mut cursor = lyrics.cursor();
         assert_eq!(cursor.active(&lyrics.lines, 1000), Some(1));
     }

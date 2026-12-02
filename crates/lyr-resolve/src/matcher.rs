@@ -22,7 +22,13 @@ pub fn simplify(input: &str) -> String {
             _ => {}
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ").trim().trim_end_matches('-').trim().to_string()
+    out.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .trim_end_matches('-')
+        .trim()
+        .to_string()
 }
 
 pub fn normalize(input: &str) -> String {
@@ -132,7 +138,11 @@ pub fn artist_score(a: &str, b: &str) -> f32 {
 
     // A whole-string containment is a signal, but a component that matches
     // exactly is stronger, so start from the weaker score.
-    let mut best: f32 = if na.contains(&nb) || nb.contains(&na) { 0.8 } else { 0.0 };
+    let mut best: f32 = if na.contains(&nb) || nb.contains(&na) {
+        0.8
+    } else {
+        0.0
+    };
 
     // Split the raw strings first: normalising drops the separators, and with
     // them the chance to compare one artist at a time.
@@ -166,7 +176,7 @@ pub fn components(artist: &str) -> Vec<String> {
     let mut current = String::new();
     let mut chars = artist.chars().peekable();
     while let Some(ch) = chars.next() {
-        let split = matches!(ch, '/' | '&' | ',' | '、' | '，' | '×' | '+' | ';' )
+        let split = matches!(ch, '/' | '&' | ',' | '、' | '，' | '×' | '+' | ';')
             || (ch == ' ' && matches!(chars.peek(), Some('f') | Some('F')));
         if split {
             let piece = current.trim();
@@ -193,7 +203,10 @@ pub fn components(artist: &str) -> Vec<String> {
 /// "feat", "ft" and "featuring" join artists rather than naming one.
 fn is_feature_marker(part: &str) -> bool {
     let lower = part.trim().to_lowercase();
-    matches!(lower.as_str(), "feat" | "feat." | "ft" | "ft." | "featuring")
+    matches!(
+        lower.as_str(),
+        "feat" | "feat." | "ft" | "ft." | "featuring"
+    )
 }
 
 /// Drop a leading "feat." or "ft." from a component.
@@ -202,14 +215,13 @@ fn strip_feature_prefix(part: &str) -> String {
     for prefix in ["featuring", "feat.", "feat", "ft.", "ft"] {
         if lower.starts_with(prefix) {
             return part[prefix.len()..]
-                .trim_start_matches([' ', '.', ':' ])
+                .trim_start_matches([' ', '.', ':'])
                 .trim()
                 .to_string();
         }
     }
     part.trim().to_string()
 }
-
 
 /// Two durations that cannot be the same recording. Files and API records are
 /// rarely off by more than ten seconds when they are the same track.
@@ -347,16 +359,36 @@ mod tests {
 
     #[test]
     fn file_scoring_prefers_matching_names() {
-        let good = score_file("Taylor Swift - Cruel Summer", "Cruel Summer", "Taylor Swift", None);
-        let bad = score_file("Someone Else - Other Song", "Cruel Summer", "Taylor Swift", None);
+        let good = score_file(
+            "Taylor Swift - Cruel Summer",
+            "Cruel Summer",
+            "Taylor Swift",
+            None,
+        );
+        let bad = score_file(
+            "Someone Else - Other Song",
+            "Cruel Summer",
+            "Taylor Swift",
+            None,
+        );
         assert!(good > 0.9, "{good}");
         assert!(bad < 0.4, "{bad}");
     }
 
     #[test]
     fn scores_a_stem_either_way_round() {
-        let normal = score_file("Taylor Swift - Cruel Summer", "Cruel Summer", "Taylor Swift", None);
-        let swapped = score_file("Cruel Summer - Taylor Swift", "Cruel Summer", "Taylor Swift", None);
+        let normal = score_file(
+            "Taylor Swift - Cruel Summer",
+            "Cruel Summer",
+            "Taylor Swift",
+            None,
+        );
+        let swapped = score_file(
+            "Cruel Summer - Taylor Swift",
+            "Cruel Summer",
+            "Taylor Swift",
+            None,
+        );
         assert!(normal > 0.8, "{normal}");
         assert!(swapped > 0.8, "{swapped}");
     }
@@ -386,16 +418,44 @@ mod tests {
 
     #[test]
     fn a_duration_far_off_rejects_the_candidate() {
-        let close = score_candidate("Song", "Artist", Some(200_000), "Song", "Artist", Some(201_000));
-        let far = score_candidate("Song", "Artist", Some(200_000), "Song", "Artist", Some(260_000));
+        let close = score_candidate(
+            "Song",
+            "Artist",
+            Some(200_000),
+            "Song",
+            "Artist",
+            Some(201_000),
+        );
+        let far = score_candidate(
+            "Song",
+            "Artist",
+            Some(200_000),
+            "Song",
+            "Artist",
+            Some(260_000),
+        );
         assert!(close > 0.95, "{close}");
         assert_eq!(far, 0.0, "{far}");
     }
 
     #[test]
     fn a_right_title_with_the_wrong_artist_scores_lower_than_a_full_match() {
-        let full = score_candidate("Cruel Summer", "Taylor Swift", Some(178_000), "Cruel Summer", "Taylor Swift", Some(178_500));
-        let wrong = score_candidate("Cruel Summer", "Taylor Swift", Some(178_000), "Cruel Summer", "Someone Else", Some(178_500));
+        let full = score_candidate(
+            "Cruel Summer",
+            "Taylor Swift",
+            Some(178_000),
+            "Cruel Summer",
+            "Taylor Swift",
+            Some(178_500),
+        );
+        let wrong = score_candidate(
+            "Cruel Summer",
+            "Taylor Swift",
+            Some(178_000),
+            "Cruel Summer",
+            "Someone Else",
+            Some(178_500),
+        );
         assert!(full > 0.95, "{full}");
         assert!(wrong < full - 0.2, "{wrong} against {full}");
     }

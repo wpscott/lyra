@@ -96,7 +96,9 @@ fn main() {
             }
         }
         Mode::Allow => {
-            let Some(needle) = needle else { fail("nothing to allow") };
+            let Some(needle) = needle else {
+                fail("nothing to allow")
+            };
             let allowed = cache.allow_matching(&needle);
             if allowed.is_empty() {
                 println!("nothing was refused for {needle:?}");
@@ -106,7 +108,9 @@ fn main() {
             }
         }
         Mode::Forget => {
-            let Some(needle) = needle else { fail("nothing to forget") };
+            let Some(needle) = needle else {
+                fail("nothing to forget")
+            };
             let removed = cache.remove_matching(&needle);
             if removed.is_empty() {
                 println!("nothing matched {needle:?}");

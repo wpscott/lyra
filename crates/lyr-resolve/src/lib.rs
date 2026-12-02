@@ -22,16 +22,16 @@
 
 #![deny(unsafe_code)]
 
-pub mod cache;
-pub mod netease;
 pub mod apple;
-pub mod kugou;
-pub mod memory;
-pub mod qq;
+pub mod cache;
 pub mod http;
+pub mod kugou;
 pub mod local;
 pub mod lrclib;
 pub mod matcher;
+pub mod memory;
+pub mod netease;
+pub mod qq;
 #[cfg(windows)]
 pub mod winhttp;
 
@@ -52,7 +52,12 @@ pub struct TrackKey {
 
 impl TrackKey {
     pub fn new(title: impl Into<String>, artist: impl Into<String>) -> Self {
-        Self { title: title.into(), artist: artist.into(), album: String::new(), duration_ms: None }
+        Self {
+            title: title.into(),
+            artist: artist.into(),
+            album: String::new(),
+            duration_ms: None,
+        }
     }
 
     pub fn is_usable(&self) -> bool {
@@ -247,7 +252,12 @@ impl Resolver {
 
         for dir in &self.local_dirs {
             if let Some(hit) = local::find(dir, key, self.min_score) {
-                if let Some(found) = self.accept_text(key, &hit.path, Source::LocalFile, hit.path.display().to_string()) {
+                if let Some(found) = self.accept_text(
+                    key,
+                    &hit.path,
+                    Source::LocalFile,
+                    hit.path.display().to_string(),
+                ) {
                     return Ok(Some(found));
                 }
             }
@@ -257,7 +267,13 @@ impl Resolver {
         // the document came from across restarts.
         if let Some((text, source, detail)) = self.disk_get(key) {
             if let Ok(lyrics) = lyr_parse::parse(&text) {
-                let found = Resolved { lyrics, source: Source::Cache, detail: format!("{source}: {detail}"), cache_error: None, raw: text };
+                let found = Resolved {
+                    lyrics,
+                    source: Source::Cache,
+                    detail: format!("{source}: {detail}"),
+                    cache_error: None,
+                    raw: text,
+                };
                 self.remember(key, &found);
                 return Ok(Some(found));
             }
@@ -269,7 +285,10 @@ impl Resolver {
 
     /// The persistent cache, opened on first use.
     fn disk(&self) -> std::sync::MutexGuard<'_, Option<cache::DiskCache>> {
-        let mut guard = self.disk.lock().expect("the disk cache mutex is never poisoned by a panic here");
+        let mut guard = self
+            .disk
+            .lock()
+            .expect("the disk cache mutex is never poisoned by a panic here");
         if guard.is_none() {
             if let Some(dir) = &self.cache_dir {
                 *guard = Some(cache::DiskCache::open(dir, memory::DEFAULT_CAPACITY));
@@ -365,7 +384,9 @@ impl Resolver {
 
         // A document the user marked wrong is dropped here, which lets the
         // next-best source answer instead of repeating the same mistake.
-        found.retain(|resolved| !self.is_rejected(key, resolved.source, &resolved.detail, &resolved.raw));
+        found.retain(|resolved| {
+            !self.is_rejected(key, resolved.source, &resolved.detail, &resolved.raw)
+        });
         found.sort_by_key(|resolved| std::cmp::Reverse(resolved.source.quality()));
         if let Some(best) = found.into_iter().next() {
             // Only the winner is remembered: caching every source would leave
@@ -382,12 +403,16 @@ impl Resolver {
 
     /// LRCLIB: an exact match first, then a search with one simplified retry.
     fn try_lrclib(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
-        let Some(http) = &self.http else { return Ok(None) };
+        let Some(http) = &self.http else {
+            return Ok(None);
+        };
         let query = key.query();
         let client = lrclib::Client::with_base(http.as_ref(), self.base.clone());
 
         match client.get(&query) {
-            Ok(Some(track)) if track.is_synced() && lrclib::score(&query, &track) >= self.min_score => {
+            Ok(Some(track))
+                if track.is_synced() && lrclib::score(&query, &track) >= self.min_score =>
+            {
                 return Ok(self.accept_track(key, &track, Source::LrclibExact));
             }
             Ok(_) => {}
@@ -432,7 +457,9 @@ impl Resolver {
 
     /// NetEase, through its open search and lyric endpoints.
     fn try_netease(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
-        let Some(http) = &self.http else { return Ok(None) };
+        let Some(http) = &self.http else {
+            return Ok(None);
+        };
         let client = netease::Client::new(http.as_ref());
         let Some(song) = client
             .best_match(&key.title, &key.artist, key.duration_ms, self.min_score)
@@ -444,7 +471,9 @@ impl Resolver {
 
         // Word-level first: only some songs have YRC, and it is strictly better
         // than the line-synced document when it exists.
-        if let Some(text) = netease::eapi::yrc(http.as_ref(), song.id).map_err(ResolveError::Network)? {
+        if let Some(text) =
+            netease::eapi::yrc(http.as_ref(), song.id).map_err(ResolveError::Network)?
+        {
             if let Some(found) = self.finish(key, text, Source::NeteaseYrc, detail.clone()) {
                 return Ok(Some(found));
             }
@@ -458,12 +487,14 @@ impl Resolver {
 
     /// QQ Music, preferring the word-level QRC over plain LRC.
     fn try_qq(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
-        let Some(http) = &self.http else { return Ok(None) };
+        let Some(http) = &self.http else {
+            return Ok(None);
+        };
         if !http.can_post() {
             return Ok(None);
         }
-        let client = qq::Client::new(http.as_ref())
-            .with_cookie(std::env::var("LYR_QQ_COOKIE").ok());
+        let client =
+            qq::Client::new(http.as_ref()).with_cookie(std::env::var("LYR_QQ_COOKIE").ok());
         let Some(song) = client
             .best_match(&key.title, &key.artist, key.duration_ms, self.min_score)
             .map_err(ResolveError::Network)?
@@ -490,7 +521,9 @@ impl Resolver {
 
     /// KuGou, which serves KRC — word-level, and no account needed.
     fn try_kugou(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
-        let Some(http) = &self.http else { return Ok(None) };
+        let Some(http) = &self.http else {
+            return Ok(None);
+        };
         let client = kugou::Client::new(http.as_ref());
         let Some(candidate) = client
             .best_match(&key.title, &key.artist, key.duration_ms)
@@ -507,7 +540,9 @@ impl Resolver {
 
     /// Apple Music, which serves word-level TTML but needs a scraped token.
     fn try_apple(&self, key: &TrackKey) -> Result<Option<Resolved>, ResolveError> {
-        let Some(http) = &self.http else { return Ok(None) };
+        let Some(http) = &self.http else {
+            return Ok(None);
+        };
         // Apple serves lyrics only to a subscriber, so this source stays out
         // of the chain unless a token is configured.
         let media = std::env::var("LYR_APPLE_MEDIA_TOKEN").ok();
@@ -528,7 +563,12 @@ impl Resolver {
         Ok(self.finish(key, ttml, Source::Apple, detail))
     }
 
-    fn accept_track(&self, key: &TrackKey, track: &lrclib::Track, source: Source) -> Option<Resolved> {
+    fn accept_track(
+        &self,
+        key: &TrackKey,
+        track: &lrclib::Track,
+        source: Source,
+    ) -> Option<Resolved> {
         let text = track.lyrics()?.to_string();
         let detail = format!("{} - {}", track.artist_name, track.track_name);
         self.finish(key, text, source, detail)
@@ -545,7 +585,13 @@ impl Resolver {
         self.finish(key, text, source, detail)
     }
 
-    fn finish(&self, key: &TrackKey, text: String, source: Source, detail: String) -> Option<Resolved> {
+    fn finish(
+        &self,
+        key: &TrackKey,
+        text: String,
+        source: Source,
+        detail: String,
+    ) -> Option<Resolved> {
         let lyrics = lyr_parse::parse(&text).ok()?;
         if lyrics.is_empty() {
             return None;
@@ -556,12 +602,21 @@ impl Resolver {
         if source.is_network() {
             self.disk_put(key, source, &detail, &text);
         }
-        Some(Resolved { lyrics, source, detail, cache_error, raw: text })
+        Some(Resolved {
+            lyrics,
+            source,
+            detail,
+            cache_error,
+            raw: text,
+        })
     }
 
     /// How the run cache is doing: hits, misses, evictions.
     pub fn memory_stats(&self) -> (u64, u64, u64) {
-        self.memory.lock().map(|cache| cache.stats()).unwrap_or((0, 0, 0))
+        self.memory
+            .lock()
+            .map(|cache| cache.stats())
+            .unwrap_or((0, 0, 0))
     }
 
     /// Forget a track because its lyrics were the wrong song.
@@ -576,7 +631,9 @@ impl Resolver {
             .map(|cache| cache.blocked_for(key))
             .unwrap_or_default();
 
-        let rejected = self.cached(key).map(|found| (found.source, found.detail, found.raw));
+        let rejected = self
+            .cached(key)
+            .map(|found| (found.source, found.detail, found.raw));
 
         if let Ok(mut memory) = self.memory.lock() {
             memory.remove(key);
@@ -601,7 +658,13 @@ impl Resolver {
     /// Whether this exact document was already marked wrong for this track.
     ///
     /// A corrected revision has different bytes and is therefore not refused.
-    pub fn is_rejected(&self, key: &TrackKey, source: Source, detail: &str, document: &str) -> bool {
+    pub fn is_rejected(
+        &self,
+        key: &TrackKey,
+        source: Source,
+        detail: &str,
+        document: &str,
+    ) -> bool {
         self.disk()
             .as_ref()
             .map(|cache| cache.is_blocked(key, source.as_str(), detail, document))
@@ -610,7 +673,10 @@ impl Resolver {
 
     /// Trust this track sources again, dropping every refusal.
     pub fn allow(&self, needle: &str) -> Vec<(String, String)> {
-        self.disk().as_mut().map(|cache| cache.allow_matching(needle)).unwrap_or_default()
+        self.disk()
+            .as_mut()
+            .map(|cache| cache.allow_matching(needle))
+            .unwrap_or_default()
     }
 
     /// How many tracks the run cache is holding.
@@ -641,13 +707,19 @@ mod tests {
 
     impl Fake {
         fn new(status: u16, body: impl Into<String>) -> Self {
-            Self { body: body.into(), status }
+            Self {
+                body: body.into(),
+                status,
+            }
         }
     }
 
     impl HttpGet for Fake {
         fn get(&self, _url: &str) -> Result<Response, String> {
-            Ok(Response { status: self.status, body: self.body.clone() })
+            Ok(Response {
+                status: self.status,
+                body: self.body.clone(),
+            })
         }
     }
 
@@ -680,7 +752,10 @@ mod tests {
         let found = resolver.resolve(&key()).unwrap().expect("expected lyrics");
         assert_eq!(found.source, Source::LrclibExact);
         assert_eq!(found.lyrics.len(), 2);
-        assert!(cache_dir.read_dir().unwrap().next().is_some(), "cache file written");
+        assert!(
+            cache_dir.read_dir().unwrap().next().is_some(),
+            "cache file written"
+        );
 
         // The second lookup is answered by the run cache, without touching the
         // network or the disk.
@@ -720,20 +795,26 @@ mod tests {
         let mut second = key();
         second.title = "Another".to_string();
 
-        resolver.remember(&first, &Resolved {
-            lyrics: lyr_parse::parse(SYNCED).unwrap(),
-            source: Source::Netease,
-            detail: "a".into(),
-            cache_error: None,
-            raw: String::new(),
-        });
-        resolver.remember(&second, &Resolved {
-            lyrics: lyr_parse::parse(SYNCED).unwrap(),
-            source: Source::Netease,
-            detail: "b".into(),
-            cache_error: None,
-            raw: String::new(),
-        });
+        resolver.remember(
+            &first,
+            &Resolved {
+                lyrics: lyr_parse::parse(SYNCED).unwrap(),
+                source: Source::Netease,
+                detail: "a".into(),
+                cache_error: None,
+                raw: String::new(),
+            },
+        );
+        resolver.remember(
+            &second,
+            &Resolved {
+                lyrics: lyr_parse::parse(SYNCED).unwrap(),
+                source: Source::Netease,
+                detail: "b".into(),
+                cache_error: None,
+                raw: String::new(),
+            },
+        );
 
         assert_eq!(resolver.memory_len(), 1, "the bound holds");
         assert!(resolver.cached(&first).is_none(), "the oldest was dropped");
@@ -759,15 +840,23 @@ mod tests {
             fn get(&self, url: &str) -> Result<Response, String> {
                 if url.contains("lrclib") {
                     // The line-synced answer arrives immediately.
-                    return Ok(Response { status: 200, body: self.body.clone() });
+                    return Ok(Response {
+                        status: 200,
+                        body: self.body.clone(),
+                    });
                 }
                 // Everything else is treated as absent.
-                Ok(Response { status: 404, body: String::new() })
+                Ok(Response {
+                    status: 404,
+                    body: String::new(),
+                })
             }
         }
 
         let body = r#"{"id":1,"trackName":"Cruel Summer","artistName":"Taylor Swift","albumName":"Lover","duration":178.0,"instrumental":false,"plainLyrics":"x","syncedLyrics":"[00:01.00]one\n[00:02.00]two\n"}"#;
-        let resolver = Resolver::new().with_http(Box::new(Slow { body: body.to_string() }));
+        let resolver = Resolver::new().with_http(Box::new(Slow {
+            body: body.to_string(),
+        }));
         let found = resolver.resolve(&key()).unwrap().expect("a result");
         assert_eq!(found.source, Source::LrclibExact);
     }
@@ -785,14 +874,24 @@ mod tests {
         };
 
         let first = Resolver::new().with_cache_dir(&dir).with_network();
-        let found = first.resolve(&key).expect("network lookup").expect("lyrics");
-        eprintln!("first run: source={} lines={}", found.source.as_str(), found.lyrics.len());
+        let found = first
+            .resolve(&key)
+            .expect("network lookup")
+            .expect("lyrics");
+        eprintln!(
+            "first run: source={} lines={}",
+            found.source.as_str(),
+            found.lyrics.len()
+        );
         assert_ne!(found.source, Source::Cache);
         drop(first);
 
         // A second resolver is a second process as far as the cache is concerned.
         let second = Resolver::new().with_cache_dir(&dir);
-        let cached = second.resolve(&key).expect("cache lookup").expect("cached lyrics");
+        let cached = second
+            .resolve(&key)
+            .expect("cache lookup")
+            .expect("cached lyrics");
         eprintln!(
             "second run: source={} lines={} disk_len={} detail={}",
             cached.source.as_str(),
@@ -826,7 +925,10 @@ mod tests {
         assert_eq!(resolver.disk_len(), 1);
 
         let blocked = resolver.forget(&key());
-        assert!(!blocked.is_empty(), "the served document is remembered as wrong");
+        assert!(
+            !blocked.is_empty(),
+            "the served document is remembered as wrong"
+        );
         assert_eq!(resolver.memory_len(), 0);
         assert_eq!(resolver.disk_len(), 0);
         assert!(resolver.is_rejected(&key(), Source::QqQrc, "wrong - song", SYNCED));
@@ -841,26 +943,40 @@ mod tests {
 
         {
             let resolver = Resolver::new().with_cache_dir(&dir);
-            resolver.remember(&key(), &Resolved {
-                lyrics: lyr_parse::parse(SYNCED).unwrap(),
-                source: Source::Netease,
-                detail: "wrong artist - right title".into(),
-                cache_error: None,
-                raw: SYNCED.into(),
-            });
-            resolver.disk_put(&key(), Source::Netease, "wrong artist - right title", SYNCED);
+            resolver.remember(
+                &key(),
+                &Resolved {
+                    lyrics: lyr_parse::parse(SYNCED).unwrap(),
+                    source: Source::Netease,
+                    detail: "wrong artist - right title".into(),
+                    cache_error: None,
+                    raw: SYNCED.into(),
+                },
+            );
+            resolver.disk_put(
+                &key(),
+                Source::Netease,
+                "wrong artist - right title",
+                SYNCED,
+            );
             resolver.forget(&key());
         }
 
         let fresh = Resolver::new().with_cache_dir(&dir);
-        assert!(fresh.is_rejected(&key(), Source::Netease, "wrong artist - right title", SYNCED));
+        assert!(fresh.is_rejected(
+            &key(),
+            Source::Netease,
+            "wrong artist - right title",
+            SYNCED
+        ));
         assert_eq!(fresh.disk_len(), 0, "the lyric itself is gone");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn a_rejected_document_is_not_served_again() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/reject-serve");
+        let dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/reject-serve");
         let _ = std::fs::remove_dir_all(&dir);
 
         let body = r#"{"id":1,"trackName":"Cruel Summer","artistName":"Taylor Swift","albumName":"Lover","duration":178.0,"instrumental":false,"plainLyrics":"x","syncedLyrics":"[00:01.00]one\n[00:02.00]two\n"}"#;
@@ -874,7 +990,10 @@ mod tests {
         // Mark that document wrong, then ask again.
         resolver.forget(&key());
         let again = resolver.resolve(&key()).unwrap();
-        assert!(again.is_none(), "the rejected document was not served again");
+        assert!(
+            again.is_none(),
+            "the rejected document was not served again"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -900,7 +1019,9 @@ mod tests {
 
     #[test]
     fn offline_resolver_returns_none() {
-        let resolver = Resolver::new().with_cache_dir(temp_dir("offline")).offline();
+        let resolver = Resolver::new()
+            .with_cache_dir(temp_dir("offline"))
+            .offline();
         assert!(resolver.resolve(&key()).unwrap().is_none());
     }
 
@@ -921,9 +1042,15 @@ mod tests {
         impl HttpGet for Routed<'_> {
             fn get(&self, url: &str) -> Result<Response, String> {
                 if url.contains("/api/get") {
-                    Ok(Response { status: 404, body: String::new() })
+                    Ok(Response {
+                        status: 404,
+                        body: String::new(),
+                    })
                 } else {
-                    Ok(Response { status: 200, body: self.body.to_string() })
+                    Ok(Response {
+                        status: 200,
+                        body: self.body.to_string(),
+                    })
                 }
             }
         }
@@ -948,7 +1075,10 @@ mod tests {
                         body: r#"{"id":1,"trackName":"Totally Different","artistName":"Nobody","duration":300.0,"syncedLyrics":"[00:01.00]x"}"#.into(),
                     })
                 } else {
-                    Ok(Response { status: 200, body: "[]".into() })
+                    Ok(Response {
+                        status: 200,
+                        body: "[]".into(),
+                    })
                 }
             }
         }
@@ -970,8 +1100,16 @@ mod tests {
             album: "Lover".into(),
             duration_ms: Some(178_000),
         };
-        let found = resolver.resolve(&key).expect("network lookup").expect("lyrics");
-        eprintln!("source={} lines={} detail={}", found.source.as_str(), found.lyrics.len(), found.detail);
+        let found = resolver
+            .resolve(&key)
+            .expect("network lookup")
+            .expect("lyrics");
+        eprintln!(
+            "source={} lines={} detail={}",
+            found.source.as_str(),
+            found.lyrics.len(),
+            found.detail
+        );
         assert!(found.lyrics.len() > 5);
         assert!(found.lyrics.lines[0].start_ms >= 0);
     }

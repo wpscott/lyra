@@ -84,24 +84,46 @@ fn parse_args() -> Result<Option<Args>, String> {
     if path == "-h" || path == "--help" {
         return Ok(None);
     }
-    let mut out = Args { path, at: None, offset: 0, digest: false, play: false, follow: false, seconds: None };
+    let mut out = Args {
+        path,
+        at: None,
+        offset: 0,
+        digest: false,
+        play: false,
+        follow: false,
+        seconds: None,
+    };
     let collected: Vec<String> = args.collect();
     let mut i = 0;
     while i < collected.len() {
         match collected[i].as_str() {
             "--at" => {
-                let value = collected.get(i + 1).ok_or("--at needs a millisecond value")?;
-                out.at = Some(value.parse().map_err(|_| format!("bad --at value: {value}"))?);
+                let value = collected
+                    .get(i + 1)
+                    .ok_or("--at needs a millisecond value")?;
+                out.at = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("bad --at value: {value}"))?,
+                );
                 i += 2;
             }
             "--offset" => {
-                let value = collected.get(i + 1).ok_or("--offset needs a millisecond value")?;
-                out.offset = value.parse().map_err(|_| format!("bad --offset value: {value}"))?;
+                let value = collected
+                    .get(i + 1)
+                    .ok_or("--offset needs a millisecond value")?;
+                out.offset = value
+                    .parse()
+                    .map_err(|_| format!("bad --offset value: {value}"))?;
                 i += 2;
             }
             "--seconds" => {
                 let value = collected.get(i + 1).ok_or("--seconds needs a number")?;
-                out.seconds = Some(value.parse().map_err(|_| format!("bad --seconds value: {value}"))?);
+                out.seconds = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("bad --seconds value: {value}"))?,
+                );
                 i += 2;
             }
             "--digest" => {
@@ -150,7 +172,14 @@ fn print_header(lyrics: &Lyrics, format: Format, path: &str) {
     }
     let issues = lyrics.validate();
     if !issues.is_empty() {
-        println!("issues  {}", issues.iter().map(|i| i.to_string()).collect::<Vec<_>>().join("; "));
+        println!(
+            "issues  {}",
+            issues
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
     }
     println!();
 }
@@ -167,7 +196,11 @@ fn print_document(lyrics: &Lyrics) {
             i,
             timecode(line.start_ms),
             timecode(line.end_ms),
-            if line.text.is_empty() { "(gap)" } else { line.text.as_str() },
+            if line.text.is_empty() {
+                "(gap)"
+            } else {
+                line.text.as_str()
+            },
             syllables
         );
         if let Some(translation) = &line.translation {
@@ -256,7 +289,10 @@ fn play(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
             let _ = stdout.flush();
             if digest {
                 println!();
-                println!("{}", build_scene(lyrics, t).digest().lines().next().unwrap_or(""));
+                println!(
+                    "{}",
+                    build_scene(lyrics, t).digest().lines().next().unwrap_or("")
+                );
             }
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -298,10 +334,19 @@ fn follow(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
 
         match events.recv_timeout(Duration::from_millis(50)) {
             Ok(Event::Session(info)) => {
-                let title = if info.title.is_empty() { "(untitled)" } else { &info.title };
+                let title = if info.title.is_empty() {
+                    "(untitled)"
+                } else {
+                    &info.title
+                };
                 println!("now playing: {title} / {}", info.artist);
             }
-            Ok(Event::Position { position_ms, updated_filetime, playing, rate }) => {
+            Ok(Event::Position {
+                position_ms,
+                updated_filetime,
+                playing,
+                rate,
+            }) => {
                 let age_us = age_us_from(updated_filetime, filetime_now());
                 clock.observe_age(position_ms, age_us, playing, rate);
             }
@@ -342,7 +387,14 @@ fn follow(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
                     println!("            {translation}");
                 }
                 if digest {
-                    println!("{}", build_scene(lyrics, now).digest().lines().next().unwrap_or(""));
+                    println!(
+                        "{}",
+                        build_scene(lyrics, now)
+                            .digest()
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                    );
                 }
             }
         }

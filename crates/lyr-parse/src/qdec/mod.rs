@@ -24,8 +24,14 @@ pub struct TripleQdes {
 
 impl TripleQdes {
     pub fn new(key: &[u8], decrypt: bool) -> Self {
-        let mode = if decrypt { des::DesMode::Decrypt } else { des::DesMode::Encrypt };
-        Self { schedule: des::three_des_key_setup(key, mode) }
+        let mode = if decrypt {
+            des::DesMode::Decrypt
+        } else {
+            des::DesMode::Encrypt
+        };
+        Self {
+            schedule: des::three_des_key_setup(key, mode),
+        }
     }
 
     pub fn crypt(&self, block: &mut [u8; 8]) {

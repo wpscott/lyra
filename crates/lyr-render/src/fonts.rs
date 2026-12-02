@@ -53,7 +53,9 @@ const FONT_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
 fn registry_entries(hive: windows::Win32::System::Registry::HKEY) -> Vec<(String, String)> {
     use windows::core::{HSTRING, PWSTR};
     use windows::Win32::Foundation::WIN32_ERROR;
-    use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, KEY_READ};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, KEY_READ,
+    };
 
     const ERROR_SUCCESS: WIN32_ERROR = WIN32_ERROR(0);
     const ERROR_NO_MORE_ITEMS: WIN32_ERROR = WIN32_ERROR(259);
@@ -91,7 +93,9 @@ fn registry_entries(hive: windows::Win32::System::Registry::HKEY) -> Vec<(String
 
             let display = String::from_utf16_lossy(&name[..name_len as usize]);
             let chars = (data_len as usize) / 2;
-            let file = String::from_utf16_lossy(&data[..chars]).trim_end_matches('\0').to_string();
+            let file = String::from_utf16_lossy(&data[..chars])
+                .trim_end_matches('\0')
+                .to_string();
             if !display.is_empty() && !file.is_empty() {
                 entries.push((display, file));
             }
@@ -170,9 +174,15 @@ mod tests {
     #[test]
     fn strips_the_type_suffix() {
         assert_eq!(family_of_value_name("Segoe UI (TrueType)"), "Segoe UI");
-        assert_eq!(family_of_value_name("Microsoft YaHei (OpenType)"), "Microsoft YaHei");
+        assert_eq!(
+            family_of_value_name("Microsoft YaHei (OpenType)"),
+            "Microsoft YaHei"
+        );
         assert_eq!(family_of_value_name("Arial"), "Arial");
-        assert_eq!(family_of_value_name("  Arial Bold (TrueType)  "), "Arial Bold");
+        assert_eq!(
+            family_of_value_name("  Arial Bold (TrueType)  "),
+            "Arial Bold"
+        );
     }
 
     #[test]
@@ -183,9 +193,18 @@ mod tests {
 
     #[test]
     fn candidate_order_prefers_the_requested_style() {
-        assert_eq!(candidates("Arial", false, false), vec!["Arial", "Arial Regular"]);
-        assert_eq!(candidates("Arial", true, false), vec!["Arial Bold", "Arial"]);
-        assert_eq!(candidates("Arial", false, true), vec!["Arial Italic", "Arial"]);
+        assert_eq!(
+            candidates("Arial", false, false),
+            vec!["Arial", "Arial Regular"]
+        );
+        assert_eq!(
+            candidates("Arial", true, false),
+            vec!["Arial Bold", "Arial"]
+        );
+        assert_eq!(
+            candidates("Arial", false, true),
+            vec!["Arial Italic", "Arial"]
+        );
         assert_eq!(
             candidates("Arial", true, true),
             vec!["Arial Bold Italic", "Arial Bold", "Arial Italic", "Arial"]

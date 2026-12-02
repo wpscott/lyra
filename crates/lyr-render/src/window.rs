@@ -23,11 +23,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics,
-    PeekMessageW, RegisterClassW, ShowWindow, TranslateMessage, UpdateLayeredWindow, MSG,
-    PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_DESTROY, WM_QUIT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, PeekMessageW,
+    RegisterClassW, ShowWindow, TranslateMessage, UpdateLayeredWindow, MSG, PM_REMOVE, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_QUIT,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 
 const VK_ESCAPE: i32 = 0x1B;
@@ -80,7 +80,12 @@ pub fn monitors() -> Vec<MonitorInfo> {
 
     let mut list: Vec<MonitorInfo> = Vec::new();
     unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut list as *mut _ as isize));
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect),
+            LPARAM(&mut list as *mut _ as isize),
+        );
     }
 
     // Put the primary monitor first, then keep a stable order so `--monitor 1`
@@ -113,7 +118,12 @@ impl Overlay {
     /// Create the window on monitor `index`, centred horizontally, its top at
     /// `top_fraction` of that monitor work area. Out of range falls back to the
     /// primary monitor.
-    pub fn on_monitor(width: u32, height: u32, top_fraction: f32, index: u32) -> Result<Self, String> {
+    pub fn on_monitor(
+        width: u32,
+        height: u32,
+        top_fraction: f32,
+        index: u32,
+    ) -> Result<Self, String> {
         unsafe {
             let instance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandle: {e}"))?;
             let class = WNDCLASSW {
@@ -125,19 +135,23 @@ impl Overlay {
             // A second registration for the same class fails harmlessly.
             RegisterClassW(&class);
 
-            let monitor = monitors()
-                .get(index as usize)
-                .copied()
-                .unwrap_or_else(|| {
-                    // No monitor list: fall back to the whole primary screen.
-                    let screen_w = GetSystemMetrics(SM_CXSCREEN);
-                    let screen_h = GetSystemMetrics(SM_CYSCREEN);
-                    MonitorInfo { left: 0, top: 0, width: screen_w, height: screen_h, primary: true }
-                });
+            let monitor = monitors().get(index as usize).copied().unwrap_or_else(|| {
+                // No monitor list: fall back to the whole primary screen.
+                let screen_w = GetSystemMetrics(SM_CXSCREEN);
+                let screen_h = GetSystemMetrics(SM_CYSCREEN);
+                MonitorInfo {
+                    left: 0,
+                    top: 0,
+                    width: screen_w,
+                    height: screen_h,
+                    primary: true,
+                }
+            });
             let screen_w = monitor.width;
             let screen_h = monitor.height;
             let x = monitor.left + ((screen_w - width as i32) / 2).max(0);
-            let y = monitor.top + ((screen_h as f32 * top_fraction) as i32).min((screen_h - height as i32).max(0));
+            let y = monitor.top
+                + ((screen_h as f32 * top_fraction) as i32).min((screen_h - height as i32).max(0));
 
             let ex_style = WINDOW_EX_STYLE(
                 WS_EX_LAYERED.0
@@ -192,7 +206,15 @@ impl Overlay {
 
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
-            Ok(Self { hwnd, width, height, mem_dc, dib, bits, old })
+            Ok(Self {
+                hwnd,
+                width,
+                height,
+                mem_dc,
+                dib,
+                bits,
+                old,
+            })
         }
     }
 

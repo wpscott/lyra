@@ -50,23 +50,23 @@ pub type RenderFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
 /// Prefix of `struct obs_source_info` up to and including `video_render`.
 #[repr(C)]
 pub struct ObsSourceInfo {
-    pub id: *const c_char,        // 0
-    pub type_: i32,               // 8
-    pub output_flags: u32,        // 12
-    pub get_name: Option<GetNameFn>,      // 16
-    pub create: Option<CreateFn>,         // 24
-    pub destroy: Option<DestroyFn>,       // 32
-    pub get_width: Option<WidthFn>,       // 40
-    pub get_height: Option<WidthFn>,      // 48
-    pub get_defaults: Option<DefaultsFn>, // 56
+    pub id: *const c_char,                    // 0
+    pub type_: i32,                           // 8
+    pub output_flags: u32,                    // 12
+    pub get_name: Option<GetNameFn>,          // 16
+    pub create: Option<CreateFn>,             // 24
+    pub destroy: Option<DestroyFn>,           // 32
+    pub get_width: Option<WidthFn>,           // 40
+    pub get_height: Option<WidthFn>,          // 48
+    pub get_defaults: Option<DefaultsFn>,     // 56
     pub get_properties: Option<PropertiesFn>, // 64
-    pub update: Option<UpdateFn>,         // 72
-    pub activate: Option<VoidFn>,         // 80
-    pub deactivate: Option<VoidFn>,       // 88
-    pub show: Option<VoidFn>,             // 96
-    pub hide: Option<VoidFn>,             // 104
-    pub video_tick: Option<TickFn>,       // 112
-    pub video_render: Option<RenderFn>,   // 120
+    pub update: Option<UpdateFn>,             // 72
+    pub activate: Option<VoidFn>,             // 80
+    pub deactivate: Option<VoidFn>,           // 88
+    pub show: Option<VoidFn>,                 // 96
+    pub hide: Option<VoidFn>,                 // 104
+    pub video_tick: Option<TickFn>,           // 112
+    pub video_render: Option<RenderFn>,       // 120
 }
 
 /// Bytes covered by [`ObsSourceInfo`]; libobs copies exactly this much.
@@ -109,7 +109,11 @@ extern "C" {
     pub fn obs_data_get_int(settings: *mut c_void, name: *const c_char) -> i64;
     pub fn obs_data_set_default_bool(settings: *mut c_void, name: *const c_char, value: bool);
     pub fn obs_data_get_bool(settings: *mut c_void, name: *const c_char) -> bool;
-    pub fn obs_data_set_default_string(settings: *mut c_void, name: *const c_char, value: *const c_char);
+    pub fn obs_data_set_default_string(
+        settings: *mut c_void,
+        name: *const c_char,
+        value: *const c_char,
+    );
     pub fn obs_data_get_string(settings: *mut c_void, name: *const c_char) -> *const c_char;
 
     pub fn obs_properties_add_bool(

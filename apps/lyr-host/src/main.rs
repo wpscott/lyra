@@ -85,14 +85,21 @@ fn main() -> ExitCode {
         .map(|path| CString::new(path.as_str()).unwrap_or_default());
     let art_ptr = art.as_ref().map_or(std::ptr::null(), |path| path.as_ptr());
 
-    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("target")
         .join(profile)
         .join("lyric_overlay.dll");
     if !dll.exists() {
-        eprintln!("error: {} not found, run `cargo build -p lyr-abi`", dll.display());
+        eprintln!(
+            "error: {} not found, run `cargo build -p lyr-abi`",
+            dll.display()
+        );
         return ExitCode::from(1);
     }
 
@@ -118,7 +125,8 @@ fn main() -> ExitCode {
         };
 
         let create: Create = std::mem::transmute(resolve("lyr_create"));
-        let destroy: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(resolve("lyr_destroy"));
+        let destroy: unsafe extern "C" fn(*mut c_void) =
+            std::mem::transmute(resolve("lyr_destroy"));
         let start: Simple = std::mem::transmute(resolve("lyr_start"));
         let stop: Simple = std::mem::transmute(resolve("lyr_stop"));
         let set_callback: SetCallback = std::mem::transmute(resolve("lyr_set_event_callback"));
@@ -146,7 +154,11 @@ fn main() -> ExitCode {
         let engine = create(&options);
         if engine.is_null() {
             let message = last_error();
-            let text = if message.is_null() { String::new() } else { CStr::from_ptr(message).to_string_lossy().into_owned() };
+            let text = if message.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(message).to_string_lossy().into_owned()
+            };
             eprintln!("error: lyr_create failed: {text}");
             return ExitCode::from(1);
         }

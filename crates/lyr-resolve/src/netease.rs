@@ -87,11 +87,17 @@ pub struct Client<'a> {
 
 impl<'a> Client<'a> {
     pub fn new(http: &'a dyn HttpGet) -> Self {
-        Self { http, base: BASE.to_string() }
+        Self {
+            http,
+            base: BASE.to_string(),
+        }
     }
 
     pub fn with_base(http: &'a dyn HttpGet, base: impl Into<String>) -> Self {
-        Self { http, base: base.into() }
+        Self {
+            http,
+            base: base.into(),
+        }
     }
 
     /// Search for `keyword`. Ordering is the server's; callers score the results.
@@ -106,8 +112,8 @@ impl<'a> Client<'a> {
         if response.status != 200 {
             return Err(format!("netease returned {}", response.status));
         }
-        let parsed: SearchResponse =
-            serde_json::from_str(&response.body).map_err(|e| format!("cannot parse netease search: {e}"))?;
+        let parsed: SearchResponse = serde_json::from_str(&response.body)
+            .map_err(|e| format!("cannot parse netease search: {e}"))?;
         Ok(parsed
             .result
             .map(|result| result.songs.into_iter().map(Song::from).collect())
@@ -121,15 +127,21 @@ impl<'a> Client<'a> {
         if response.status != 200 {
             return Err(format!("netease returned {}", response.status));
         }
-        let parsed: LyricResponse =
-            serde_json::from_str(&response.body).map_err(|e| format!("cannot parse netease lyric: {e}"))?;
+        let parsed: LyricResponse = serde_json::from_str(&response.body)
+            .map_err(|e| format!("cannot parse netease lyric: {e}"))?;
         if parsed.code != 200 {
             return Ok(None);
         }
         let lyric = Lyric {
             lrc: parsed.lrc.map(|l| l.lyric).unwrap_or_default(),
-            translation: parsed.tlyric.map(|l| l.lyric).filter(|t| !t.trim().is_empty()),
-            roman: parsed.romalrc.map(|l| l.lyric).filter(|t| !t.trim().is_empty()),
+            translation: parsed
+                .tlyric
+                .map(|l| l.lyric)
+                .filter(|t| !t.trim().is_empty()),
+            roman: parsed
+                .romalrc
+                .map(|l| l.lyric)
+                .filter(|t| !t.trim().is_empty()),
             word_level: parsed.yrc.map(|l| l.lyric).filter(|t| !t.trim().is_empty()),
         };
         if lyric.is_empty() {
@@ -162,7 +174,11 @@ impl<'a> Client<'a> {
             if score < min_score {
                 continue;
             }
-            if best.as_ref().map(|(current, _)| score > *current).unwrap_or(true) {
+            if best
+                .as_ref()
+                .map(|(current, _)| score > *current)
+                .unwrap_or(true)
+            {
                 best = Some((score, song));
             }
         }
@@ -270,7 +286,10 @@ mod tests {
     }
 
     fn client_with(body: &str) -> Client<'static> {
-        let fake: &'static Fake = Box::leak(Box::new(Fake(Response { status: 200, body: body.to_string() })));
+        let fake: &'static Fake = Box::leak(Box::new(Fake(Response {
+            status: 200,
+            body: body.to_string(),
+        })));
         Client::new(fake)
     }
 
@@ -328,7 +347,12 @@ mod tests {
         let songs = client.search("雨爱 杨丞琳", 5).expect("search");
         assert!(!songs.is_empty(), "the search should find something");
         let song = &songs[0];
-        println!("found: {} - {} ({:?} ms)", song.artist(), song.name, song.duration_ms);
+        println!(
+            "found: {} - {} ({:?} ms)",
+            song.artist(),
+            song.name,
+            song.duration_ms
+        );
         let lyric = client.lyric(song.id).expect("lyric").expect("a lyric");
         println!(
             "lrc lines: {}, translation: {}, word level: {}",
@@ -430,7 +454,11 @@ pub mod eapi {
             .map_err(|e| format!("NetEase eapi is not JSON: {e}"))?;
         let text = parsed.yrc.and_then(|t| t.lyric).unwrap_or_default();
         let _ = parsed.lrc;
-        Ok(if text.trim().is_empty() { None } else { Some(text) })
+        Ok(if text.trim().is_empty() {
+            None
+        } else {
+            Some(text)
+        })
     }
 
     #[cfg(test)]
@@ -468,7 +496,11 @@ mod live_eapi {
         assert!(lyr_parse::yrc::looks_like_yrc(&text));
 
         let lyrics = lyr_parse::parse(&text).expect("parses");
-        let with_words = lyrics.lines.iter().filter(|l| !l.syllables.is_empty()).count();
+        let with_words = lyrics
+            .lines
+            .iter()
+            .filter(|l| !l.syllables.is_empty())
+            .count();
         eprintln!(
             "{} lines, sync={:?}, word-level lines={with_words}",
             lyrics.lines.len(),

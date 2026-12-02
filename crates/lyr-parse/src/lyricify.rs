@@ -60,7 +60,11 @@ pub fn parse_syllable_with(text: &str, options: crate::ParseOptions) -> Result<L
     let mut meta = Meta::default();
 
     for (i, line) in text.lines().enumerate() {
-        let line = if i == 0 { line.trim_start_matches('\u{feff}') } else { line };
+        let line = if i == 0 {
+            line.trim_start_matches('\u{feff}')
+        } else {
+            line
+        };
         let line = line.trim_end_matches('\r');
         if line.trim().is_empty() {
             continue;
@@ -111,7 +115,11 @@ pub fn parse_syllable_with(text: &str, options: crate::ParseOptions) -> Result<L
         }
     }
 
-    let mut lyrics = Lyrics { meta, lines, sync: SyncKind::Syllable };
+    let mut lyrics = Lyrics {
+        meta,
+        lines,
+        sync: SyncKind::Syllable,
+    };
     lyrics.normalize();
     if lyrics.lines.iter().all(|l| !l.is_syllable_synced()) {
         lyrics.sync = SyncKind::Line;
@@ -130,7 +138,11 @@ pub fn parse_lines_with(text: &str, options: crate::ParseOptions) -> Result<Lyri
     let mut meta = Meta::default();
 
     for (i, raw) in text.lines().enumerate() {
-        let raw = if i == 0 { raw.trim_start_matches('\u{feff}') } else { raw };
+        let raw = if i == 0 {
+            raw.trim_start_matches('\u{feff}')
+        } else {
+            raw
+        };
         let raw = raw.trim_end_matches('\r');
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -140,8 +152,12 @@ pub fn parse_lines_with(text: &str, options: crate::ParseOptions) -> Result<Lyri
             apply_meta(&mut meta, inner);
             continue;
         }
-        let Some(inner) = first_bracket(trimmed) else { continue };
-        let Some((start, end)) = parse_pair(inner) else { continue };
+        let Some(inner) = first_bracket(trimmed) else {
+            continue;
+        };
+        let Some((start, end)) = parse_pair(inner) else {
+            continue;
+        };
         let body = &trimmed[inner.len() + 2..];
         let end = if end > start { end } else { start + 1 };
         lines.push(Line::plain(body.to_string(), start, end));
@@ -154,7 +170,11 @@ pub fn parse_lines_with(text: &str, options: crate::ParseOptions) -> Result<Lyri
     if options.merge_translations {
         merge_translations(&mut lines);
     }
-    let mut lyrics = Lyrics { meta, lines, sync: SyncKind::Line };
+    let mut lyrics = Lyrics {
+        meta,
+        lines,
+        sync: SyncKind::Line,
+    };
     lyrics.normalize();
     Ok(lyrics)
 }
@@ -200,8 +220,17 @@ pub fn parse_line(line: &str) -> ParsedLine {
     }
 
     let syllables = parse_syllables(rest);
-    let text = if syllables.is_empty() { rest.trim().to_string() } else { String::new() };
-    ParsedLine { preset, header, syllables, text }
+    let text = if syllables.is_empty() {
+        rest.trim().to_string()
+    } else {
+        String::new()
+    };
+    ParsedLine {
+        preset,
+        header,
+        syllables,
+        text,
+    }
 }
 /// Scan `(start,dur)text` groups out of a line body.
 ///
@@ -213,9 +242,13 @@ pub fn parse_syllables(body: &str) -> Vec<Syllable> {
     let mut text_start = 0usize;
 
     while cursor < body.len() {
-        let Some(open_rel) = body[cursor..].find('(') else { break };
+        let Some(open_rel) = body[cursor..].find('(') else {
+            break;
+        };
         let open = cursor + open_rel;
-        let Some(close_rel) = body[open..].find(')') else { break };
+        let Some(close_rel) = body[open..].find(')') else {
+            break;
+        };
         let close = open + close_rel;
         let inner = &body[open + 1..close];
         match parse_pair(inner) {
@@ -252,7 +285,9 @@ fn first_bracket(s: &str) -> Option<&str> {
 }
 
 fn apply_meta(meta: &mut Meta, inner: &str) {
-    let Some((key, value)) = inner.split_once(':') else { return };
+    let Some((key, value)) = inner.split_once(':') else {
+        return;
+    };
     match key.trim().to_ascii_lowercase().as_str() {
         "ti" => meta.title = Some(value.trim().to_string()),
         "ar" => meta.artist = Some(value.trim().to_string()),

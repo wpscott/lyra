@@ -24,7 +24,9 @@ impl Timeline {
         }
         match self.duration_ms {
             Some(duration) => {
-                duration > 0 && duration <= MAX_DURATION_MS && self.position_ms <= duration + SLACK_MS
+                duration > 0
+                    && duration <= MAX_DURATION_MS
+                    && self.position_ms <= duration + SLACK_MS
             }
             // A position with no duration is still usable; the lyric decides.
             None => self.position_ms <= MAX_DURATION_MS,
@@ -61,7 +63,11 @@ mod tests {
     use super::*;
 
     fn at(position_ms: i64, duration_ms: Option<i64>, playing: bool) -> Timeline {
-        Timeline { position_ms, duration_ms, playing }
+        Timeline {
+            position_ms,
+            duration_ms,
+            playing,
+        }
     }
 
     #[test]
@@ -73,7 +79,10 @@ mod tests {
     #[test]
     fn nonsense_is_not() {
         assert!(!at(-1, Some(1000), true).is_plausible());
-        assert!(!at(200_000, Some(100_000), true).is_plausible(), "past the end");
+        assert!(
+            !at(200_000, Some(100_000), true).is_plausible(),
+            "past the end"
+        );
         assert!(!at(1000, Some(0), true).is_plausible(), "zero duration");
         assert!(!at(1000, Some(MAX_DURATION_MS + 1), true).is_plausible());
     }
@@ -89,10 +98,19 @@ mod tests {
     fn two_readings_while_playing_must_move_forward() {
         let before = at(1_000, Some(200_000), true);
         assert!(agree(&before, &at(1_500, Some(200_000), true)));
-        assert!(!agree(&before, &at(900, Some(200_000), true)), "went backwards");
+        assert!(
+            !agree(&before, &at(900, Some(200_000), true)),
+            "went backwards"
+        );
         assert!(!agree(&before, &at(5_000, Some(200_000), true)), "jumped");
-        assert!(!agree(&before, &at(1_500, Some(199_000), true)), "duration moved");
-        assert!(!agree(&before, &at(1_500, Some(200_000), false)), "state moved");
+        assert!(
+            !agree(&before, &at(1_500, Some(199_000), true)),
+            "duration moved"
+        );
+        assert!(
+            !agree(&before, &at(1_500, Some(200_000), false)),
+            "state moved"
+        );
     }
 
     #[test]

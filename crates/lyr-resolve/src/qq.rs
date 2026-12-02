@@ -160,7 +160,8 @@ impl<'a> Client<'a> {
             return Err(format!("QQ lyric answered {}", response.status));
         }
         let xml = strip_comments(&response.body);
-        let Some(payload) = element_text(&xml, "orig").or_else(|| element_text(&xml, "content")) else {
+        let Some(payload) = element_text(&xml, "orig").or_else(|| element_text(&xml, "content"))
+        else {
             return Ok(None);
         };
         let payload = payload.trim();
@@ -218,13 +219,14 @@ struct LrcResponse {
     lyric: Option<String>,
 }
 
-
 /// Whether a document carries at least one `text(start,duration)` group.
 fn has_syllable_groups(text: &str) -> bool {
     let mut rest = text;
     while let Some(open) = rest.find('(') {
         let inner = &rest[open + 1..];
-        let Some(close) = inner.find(')') else { return false };
+        let Some(close) = inner.find(')') else {
+            return false;
+        };
         let pair = &inner[..close];
         if pair.split_once(',').map(|(a, b)| {
             a.trim().bytes().all(|c| c.is_ascii_digit())
@@ -273,7 +275,9 @@ fn parse_search(body: &str) -> Result<Vec<Song>, String> {
 
     let mut songs = Vec::new();
     for item in list {
-        let Some(mid) = item.get("mid").and_then(|v| v.as_str()) else { continue };
+        let Some(mid) = item.get("mid").and_then(|v| v.as_str()) else {
+            continue;
+        };
         let name = item
             .get("name")
             .and_then(|v| v.as_str())
@@ -313,7 +317,10 @@ fn parse_search(body: &str) -> Result<Vec<Song>, String> {
 
 /// QQ marks matched text with `<em>`; that is not part of the title.
 fn unhighlight(text: &str) -> String {
-    text.replace("<em>", "").replace("</em>", "").trim().to_string()
+    text.replace("<em>", "")
+        .replace("</em>", "")
+        .trim()
+        .to_string()
 }
 
 fn strip_comments(input: &str) -> String {
@@ -329,7 +336,11 @@ fn element_text(xml: &str, tag: &str) -> Option<String> {
     let close = xml[gt..].find(&format!("</{tag}>"))? + gt;
     let mut text = &xml[gt..close];
     // A CDATA section is the payload itself.
-    if let Some(inner) = text.trim().strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")) {
+    if let Some(inner) = text
+        .trim()
+        .strip_prefix("<![CDATA[")
+        .and_then(|t| t.strip_suffix("]]>"))
+    {
         text = inner;
     }
     Some(decode_entities(text.trim()))
@@ -357,7 +368,9 @@ fn decode_entities(input: &str) -> String {
 /// Strip `callback(` and the trailing `)`.
 fn unwrap_jsonp(body: &str) -> &str {
     let trimmed = body.trim();
-    let Some(open) = trimmed.find('(') else { return trimmed };
+    let Some(open) = trimmed.find('(') else {
+        return trimmed;
+    };
     let inner = &trimmed[open + 1..];
     inner.strip_suffix(')').map(str::trim_end).unwrap_or(inner)
 }
@@ -405,7 +418,10 @@ mod tests {
         let songs = parse_search(body).expect("parses");
         assert_eq!(songs.len(), 2);
         assert_eq!(songs[0].mid, "001RaE0n4RrGX9");
-        assert_eq!(songs[0].name, "一步成诗", "the highlight markup is stripped");
+        assert_eq!(
+            songs[0].name, "一步成诗",
+            "the highlight markup is stripped"
+        );
         assert_eq!(songs[0].artists, vec!["王诗安"]);
         assert_eq!(songs[0].duration_ms, Some(243_000));
         assert_eq!(songs[1].duration_ms, None, "zero is not a duration");
@@ -434,7 +450,10 @@ mod tests {
     #[test]
     fn reads_the_lyric_attribute() {
         let doc = r#"<QrcInfos><LyricInfo><Lyric_1 LyricType="1" LyricContent="[0,100]a(0,100)"/></LyricInfo></QrcInfos>"#;
-        assert_eq!(extract_lyric_content(doc).as_deref(), Some("[0,100]a(0,100)"));
+        assert_eq!(
+            extract_lyric_content(doc).as_deref(),
+            Some("[0,100]a(0,100)")
+        );
         assert_eq!(extract_lyric_content("<x/>"), None);
     }
 
@@ -448,7 +467,10 @@ mod tests {
 
     #[test]
     fn jsonp_is_unwrapped() {
-        assert_eq!(unwrap_jsonp("MusicJsonCallback_lrc({\"a\":1})"), "{\"a\":1}");
+        assert_eq!(
+            unwrap_jsonp("MusicJsonCallback_lrc({\"a\":1})"),
+            "{\"a\":1}"
+        );
         assert_eq!(unwrap_jsonp("{\"a\":1}"), "{\"a\":1}");
     }
 
@@ -483,11 +505,15 @@ mod live {
             crate::winhttp::WinHttp.get(url)
         }
 
-        fn post_form_with(&self, url: &str, body: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
+        fn post_form_with(
+            &self,
+            url: &str,
+            body: &str,
+            headers: &[(&str, &str)],
+        ) -> Result<Response, String> {
             crate::winhttp::WinHttp.post_form_with(url, body, headers)
         }
     }
-
 
     #[test]
     #[ignore = "hits y.qq.com"]
@@ -526,7 +552,10 @@ mod live {
                     "qrc: {} lines, sync={:?}, first={:?}",
                     lyrics.lines.len(),
                     lyrics.sync,
-                    lyrics.lines.first().map(|l| (&l.text, l.start_ms, l.syllables.len()))
+                    lyrics
+                        .lines
+                        .first()
+                        .map(|l| (&l.text, l.start_ms, l.syllables.len()))
                 );
                 assert!(!lyrics.lines.is_empty());
             }
@@ -555,7 +584,10 @@ mod live_qrc {
             .expect("match")
             .expect("a match");
 
-        let payload = client.qrc(&song).expect("qrc request").expect("a qrc payload");
+        let payload = client
+            .qrc(&song)
+            .expect("qrc request")
+            .expect("a qrc payload");
         let lyrics = lyr_parse::qrc::parse_with(&payload, lyr_parse::ParseOptions::default())
             .expect("parses");
         eprintln!(
@@ -565,9 +597,16 @@ mod live_qrc {
             lyrics.lines.len(),
             lyrics.sync
         );
-        let with_syllables = lyrics.lines.iter().filter(|l| !l.syllables.is_empty()).count();
+        let with_syllables = lyrics
+            .lines
+            .iter()
+            .filter(|l| !l.syllables.is_empty())
+            .count();
         eprintln!("lines with per-character timing: {with_syllables}");
         assert_eq!(lyrics.sync, lyr_parse::SyncKind::Syllable);
-        assert!(with_syllables > 5, "expected syllable timing, not line timing");
+        assert!(
+            with_syllables > 5,
+            "expected syllable timing, not line timing"
+        );
     }
 }

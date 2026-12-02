@@ -97,7 +97,10 @@ mod tests {
     fn parses_fixed_bytes_and_wildcards() {
         let pattern = Pattern::parse("48 8D 0D ? ? ? ? E8").expect("valid");
         assert_eq!(pattern.len(), 8);
-        assert_eq!(pattern.find(&[0x48, 0x8D, 0x0D, 0, 0, 0, 0, 0xE8], 2), vec![0]);
+        assert_eq!(
+            pattern.find(&[0x48, 0x8D, 0x0D, 0, 0, 0, 0, 0xE8], 2),
+            vec![0]
+        );
     }
 
     #[test]
@@ -110,7 +113,10 @@ mod tests {
 
     #[test]
     fn finds_every_occurrence_in_order() {
-        let data = [0xAA, 0x48, 0x8D, 0x0D, 0x00, 0x00, 0x00, 0x00, 0xE8, 0x48, 0x8D, 0x0D, 0x11, 0x22, 0x33, 0x44, 0xE8];
+        let data = [
+            0xAA, 0x48, 0x8D, 0x0D, 0x00, 0x00, 0x00, 0x00, 0xE8, 0x48, 0x8D, 0x0D, 0x11, 0x22,
+            0x33, 0x44, 0xE8,
+        ];
         let pattern = Pattern::parse("48 8D 0D ? ? ? ? E8").unwrap();
         assert_eq!(pattern.find(&data, 5), vec![1, 9]);
         assert_eq!(pattern.find(&data, 1), vec![1]);
