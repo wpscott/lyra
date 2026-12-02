@@ -33,7 +33,7 @@ The model, parsers, matcher and clock are pure `std`.
 ## Quick start
 
 ```powershell
-cargo test --workspace                            # 321 tests
+cargo test --workspace                            # 326 tests
 cargo build -p lyr-abi                            # produces lyric_overlay.dll
 cargo run -p lyr-host -- --seconds 30              # drives the DLL through the C ABI
 cargo run -p lyr-resolve --bin cache_tool -- --help  # inspect or repair the lyric cache
@@ -406,6 +406,7 @@ both versions.
 | [docs/lyric-caching.md](docs/lyric-caching.md) | The two LRU caches, the parallel lookup, and how to repair a wrong match |
 | [docs/lyric-effects.md](docs/lyric-effects.md) | What the wipe and the glow are made of |
 | [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) | The effect milestones, including the vertical layout spec |
+| [CHANGELOG.md](CHANGELOG.md) | What each release contains |
 
 ## Credits
 
