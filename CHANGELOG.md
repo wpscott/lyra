@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+- The preview tool reads a style package: `lyr-demo --style styles/folia-night`
+  applies palette, size, family and weight, glow, shadow, panel fill, layout and
+  the translation ratio, and warns once for every field the renderer cannot draw
+  yet. That makes the style schema testable without writing its real loader.
+- Four sample packages in `styles/`: the default look, an Apple-Music-like page,
+  a gradient night theme and the stream samples' travelling emphasis, with a
+  rendered gallery in the style plan.
+- `lyr-demo` gained `--spectrum-style` earlier in this cycle and now `--style`;
+  342 tests.
+
 ## 0.5.1
 
 - The karaoke wipe runs the right way. Every glyph right of the boundary took the

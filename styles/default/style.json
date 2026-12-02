@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "Default",
+  "palette": {
+    "sung": "#EFD24A",
+    "unsung": "#EBEDF5EA",
+    "idle": "#B8BFD28C",
+    "translation": "#D9DEE9D9"
+  },
+  "text": { "size_px": 56, "glow": 0.0, "shadow": true },
+  "layout": { "lines_ahead": 1, "anchor": 0.5, "margin_px": 80, "align": "center" }
+}

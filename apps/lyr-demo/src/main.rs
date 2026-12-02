@@ -44,6 +44,7 @@ struct Args {
     glow: Option<f32>,
     spectrum: Option<String>,
     spectrum_style: i64,
+    style: Option<String>,
     frame: Option<String>,
     frame_at: u64,
     no_translations: bool,
@@ -98,10 +99,43 @@ fn main() -> ExitCode {
         None => lyr_parse::Lyrics::new(),
     };
 
-    let source = match (&args.font, &args.font_family) {
+    // A style may name the family and weight, so read it before the font is
+    // built; the explicit flags still win.
+    let style_json = match &args.style {
+        Some(path) => match std::fs::read_to_string(path)
+            .map_err(|err| format!("cannot read style {path}: {err}"))
+            .and_then(|text| {
+                serde_json::from_str::<serde_json::Value>(&text)
+                    .map_err(|err| format!("{path} is not valid JSON: {err}"))
+            }) {
+            Ok(value) => Some(value),
+            Err(message) => {
+                eprintln!("error: {message}");
+                return ExitCode::from(1);
+            }
+        },
+        None => None,
+    };
+    let style_family = style_json
+        .as_ref()
+        .and_then(|style| style.get("text"))
+        .and_then(|text| text.get("family"))
+        .and_then(|family| family.as_str())
+        .map(str::to_string);
+    let style_bold = style_json
+        .as_ref()
+        .and_then(|style| style.get("text"))
+        .and_then(|text| text.get("bold"))
+        .and_then(|bold| bold.as_bool())
+        .unwrap_or(false);
+
+    let source = match (
+        &args.font,
+        args.font_family.as_ref().or(style_family.as_ref()),
+    ) {
         (Some(path), _) => FontSource::new(path),
         (None, Some(family)) => {
-            match FontSource::styled(family, args.font_bold, args.font_italic) {
+            match FontSource::styled(family, args.font_bold || style_bold, args.font_italic) {
                 Some(source) => source,
                 None => {
                     eprintln!("error: no font family {family:?} on this machine");
@@ -156,6 +190,19 @@ fn main() -> ExitCode {
     };
 
     let mut theme = theme;
+    if let Some(style) = &style_json {
+        match apply_style(&mut theme, style) {
+            Ok(warnings) => {
+                for warning in warnings {
+                    eprintln!("style: {warning}");
+                }
+            }
+            Err(message) => {
+                eprintln!("error: {message}");
+                return ExitCode::from(1);
+            }
+        }
+    }
     if let Some(px) = args.font_px {
         theme.font_px = px.clamp(8.0, 400.0);
     }
@@ -284,6 +331,151 @@ fn main() -> ExitCode {
 }
 
 /// `0xRRGGBB` or `#RRGGBB`.
+/// Apply the parts of a style package the preview tool can honour.
+///
+/// The schema is the one in `docs/lyric-style-plan.md`. Fields the renderer
+/// cannot draw yet - panels with borders, outlines, gradients, particles - are
+/// reported once instead of being silently ignored, so a preview never claims
+/// more than the engine does.
+fn apply_style(theme: &mut Theme, style: &serde_json::Value) -> Result<Vec<String>, String> {
+    let mut warnings = Vec::new();
+
+    if let Some(palette) = style.get("palette") {
+        for (key, target) in [
+            ("sung", &mut theme.sung),
+            ("unsung", &mut theme.unsung),
+            ("idle", &mut theme.idle),
+            ("translation", &mut theme.translation),
+        ] {
+            if let Some(value) = palette.get(key) {
+                match style_color(value) {
+                    Some(color) => *target = color,
+                    None => warnings.push(format!("palette.{key} is not a colour")),
+                }
+                if value.is_array() {
+                    warnings.push(format!(
+                        "palette.{key}: gradients are not drawn yet; using the first stop"
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(text) = style.get("text") {
+        if let Some(px) = text.get("size_px").and_then(|v| v.as_f64()) {
+            theme.font_px = (px as f32).clamp(8.0, 400.0);
+        }
+        if let Some(glow) = text.get("glow").and_then(|v| v.as_f64()) {
+            theme.glow = (glow as f32).clamp(0.0, 1.0);
+        }
+        match text.get("shadow") {
+            Some(serde_json::Value::Bool(false)) => theme.shadow = None,
+            Some(serde_json::Value::Object(shadow)) => {
+                let mut out = Shadow::default();
+                if let Some(dx) = shadow.get("dx").and_then(|v| v.as_f64()) {
+                    out.dx = dx as f32;
+                }
+                if let Some(dy) = shadow.get("dy").and_then(|v| v.as_f64()) {
+                    out.dy = dy as f32;
+                }
+                if let Some(blur) = shadow.get("blur").and_then(|v| v.as_f64()) {
+                    out.blur_px = blur as f32;
+                }
+                if let Some(color) = shadow.get("color").and_then(style_color) {
+                    out.color = color;
+                }
+                theme.shadow = Some(out);
+            }
+            _ => {}
+        }
+        if text.get("outline").is_some() {
+            warnings.push("text.outline: the renderer has a glow, not a stroke; ignored".into());
+        }
+        if text.get("gradient").is_some() {
+            warnings.push("text.gradient: not drawn yet; ignored".into());
+        }
+    }
+
+    if let Some(panel) = style.get("panel") {
+        if let Some(fill) = panel.get("fill").and_then(style_color) {
+            theme.backdrop = Some(fill);
+        }
+        if panel.get("border").is_some() || panel.get("radius_px").is_some() {
+            warnings
+                .push("panel border and radius are not drawn yet; only the fill applies".into());
+        }
+    }
+
+    if let Some(layout) = style.get("layout") {
+        if let Some(anchor) = layout.get("anchor").and_then(|v| v.as_f64()) {
+            theme.anchor = (anchor as f32).clamp(0.0, 1.0);
+        }
+        if let Some(margin) = layout.get("margin_px").and_then(|v| v.as_f64()) {
+            theme.margin_px = (margin as f32).max(0.0);
+        }
+        if let Some(ahead) = layout.get("lines_ahead").and_then(|v| v.as_u64()) {
+            theme.lines_ahead = (ahead as usize).min(8);
+        }
+        if let Some(align) = layout.get("align").and_then(|v| v.as_str()) {
+            theme.align = match align {
+                "left" => Align::Left,
+                "right" => Align::Right,
+                "center" => Align::Center,
+                other => {
+                    warnings.push(format!(
+                        "layout.align {other:?} is not left, center or right"
+                    ));
+                    theme.align
+                }
+            };
+        }
+    }
+
+    if let Some(parts) = style.get("parts") {
+        if let Some(ratio) = parts
+            .get("translation")
+            .and_then(|p| p.get("size_pct"))
+            .and_then(|v| v.as_f64())
+        {
+            theme.translation_px = theme.font_px * (ratio as f32 / 100.0);
+        }
+    }
+
+    if let Some(effects) = style.get("effects") {
+        if let Some(emphasis) = effects.get("emphasis").and_then(|e| e.get("kind")) {
+            if emphasis.as_str() != Some("none") {
+                warnings
+                    .push("effects.emphasis: travelling emphasis is not drawn yet; ignored".into());
+            }
+        }
+        if effects.get("emit").is_some() {
+            warnings.push("effects.emit: particles are not drawn yet; ignored".into());
+        }
+    }
+
+    Ok(warnings)
+}
+
+/// A colour field: `"#RRGGBB"`, `"#RRGGBBAA"`, or an array whose first stop wins.
+fn style_color(value: &serde_json::Value) -> Option<Color> {
+    if let Some(array) = value.as_array() {
+        return array.first().and_then(style_color);
+    }
+    let text = value.as_str()?;
+    let hex = text.trim().trim_start_matches("0x").trim_start_matches('#');
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    let channel = |shift: u32| ((value >> shift) & 0xFF) as f32 / 255.0;
+    match hex.len() {
+        6 => Some(Color::rgb(channel(16), channel(8), channel(0))),
+        8 => Some(Color::rgba(
+            channel(24),
+            channel(16),
+            channel(8),
+            channel(0),
+        )),
+        _ => None,
+    }
+}
 fn parse_hex_color(text: &str) -> Option<Color> {
     let hex = text.trim().trim_start_matches("0x").trim_start_matches('#');
     if hex.len() != 6 {
@@ -349,6 +541,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         glow: None,
         spectrum: None,
         spectrum_style: 0,
+        style: None,
         frame: None,
         frame_at: 6,
     };
@@ -458,6 +651,10 @@ fn parse_args() -> Result<Option<Args>, String> {
                 out.frame_at = value()?
                     .parse()
                     .map_err(|_| "--frame-at needs seconds".to_string())?;
+                i += 2;
+            }
+            "--style" => {
+                out.style = Some(value()?);
                 i += 2;
             }
             "--spectrum-style" => {
