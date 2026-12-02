@@ -132,6 +132,26 @@ impl Default for Decoration {
     }
 }
 
+/// How a line arrives.
+///
+/// The line appears at `line.start_ms`, so a transition is a fade of its first
+/// `fade_ms`, optionally sliding up `slide_px` into place. Nothing happens to the
+/// timeline: the line is never late, only faint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transition {
+    pub fade_ms: u32,
+    pub slide_px: f32,
+}
+
+impl Default for Transition {
+    fn default() -> Self {
+        Self {
+            fade_ms: 220,
+            slide_px: 12.0,
+        }
+    }
+}
+
 /// A burst of sprite particles from a line.
 ///
 /// Nothing is simulated: a particle's position is a closed form of its age, so
@@ -301,6 +321,8 @@ pub struct Theme {
     pub interlude: Option<Interlude>,
     /// Sprite particles emitted when a line starts.
     pub emit: Option<Emit>,
+    /// How a line arrives.
+    pub transition: Option<Transition>,
     pub align: Align,
     pub margin_px: f32,
     /// How many upcoming lines to show under the active one.
@@ -353,6 +375,7 @@ impl Default for Theme {
             emphasis: None,
             interlude: None,
             emit: None,
+            transition: None,
             align: Align::Center,
             margin_px: 80.0,
             lines_ahead: 1,
@@ -922,6 +945,17 @@ impl<'a> Builder<'a> {
         }
         let size = self.theme.font_px;
         let h = self.metrics.line_height_px(size);
+        // A line fades in over its first `fade_ms` and slides up into place; the
+        // timeline does not move, so nothing can arrive late.
+        let (enter_alpha, enter_dy) = match self.theme.transition {
+            Some(transition) if transition.fade_ms > 0 => {
+                let age = (time_ms - line.start_ms).clamp(0, transition.fade_ms as i64) as f32;
+                let progress = age / transition.fade_ms as f32;
+                (progress, transition.slide_px * (1.0 - progress))
+            }
+            _ => (1.0, 0.0),
+        };
+        let top = top + enter_dy;
         // The travelling emphasis scales one character and fades its neighbours;
         // the advances follow, so the line re-centres as the focus moves.
         let scales = if karaoke {
@@ -988,6 +1022,7 @@ impl<'a> Builder<'a> {
             wipe,
             karaoke,
             scales.as_deref(),
+            enter_alpha,
         );
         self.push_emit(scene, line, Rect::new(x0, top, total, h), time_ms);
         if !line.ruby.is_empty() {
@@ -1091,6 +1126,16 @@ impl<'a> Builder<'a> {
     fn interlude_gap(&self, time_ms: i64) -> bool {
         const GAP_MIN_MS: i64 = 1_200;
         if self.theme.interlude.is_none() {
+            return false;
+        }
+        // A line that is still being sung is not a gap, even when the next line is
+        // far away: without this the dots appear under every long line.
+        if self
+            .lyrics
+            .lines
+            .iter()
+            .any(|line| line.start_ms <= time_ms && time_ms < line.end_ms)
+        {
             return false;
         }
         let Some(next) = self
@@ -1227,6 +1272,7 @@ impl<'a> Builder<'a> {
                 None,
                 false,
                 None,
+                1.0,
             );
         }
     }
@@ -1250,7 +1296,7 @@ impl<'a> Builder<'a> {
         let x0 = self.start_x(total, max_width, align);
         let colors = vec![color; text.chars().count()];
         self.emit_text(
-            scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None, false, None,
+            scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None, false, None, 1.0,
         );
     }
 
@@ -1275,6 +1321,7 @@ impl<'a> Builder<'a> {
         wipe: Option<Wipe>,
         glow: bool,
         scales: Option<&[f32]>,
+        alpha: f32,
     ) {
         let scale_at = |index: usize| scales.map(|values| values[index]).unwrap_or(1.0);
         // A scaled glyph keeps its baseline centred in the line box, so the big
@@ -1288,7 +1335,7 @@ impl<'a> Builder<'a> {
         // sizes without a real blur pass.
         if glow && self.theme.glow > 0.0 {
             let colour = wipe.map(|w| w.sung).unwrap_or(self.theme.sung);
-            let colour = colour.with_alpha((self.theme.glow * 0.25).clamp(0.0, 1.0));
+            let colour = colour.with_alpha((self.theme.glow * 0.25).clamp(0.0, 1.0) * alpha);
             let radius = (size * 0.09).max(1.0);
             // Two rings fade the halo out instead of drawing one band; a real
             // blur pass would be cheaper, and is what the plan wants next.
@@ -1324,7 +1371,7 @@ impl<'a> Builder<'a> {
                 shadow.color.r,
                 shadow.color.g,
                 shadow.color.b,
-                shadow.color.a * shadow_strength,
+                shadow.color.a * shadow_strength * alpha,
             );
             for (ox, oy) in shadow_offsets(shadow) {
                 let mut x = x0;
@@ -1356,7 +1403,7 @@ impl<'a> Builder<'a> {
                     scene.cmds.push(Cmd::Glyph {
                         rect: Rect::new(x, glyph_top(index), *adv, height),
                         ch,
-                        color: outline.color,
+                        color: outline.color.with_alpha(outline.color.a * alpha),
                         layer,
                         size_px: glyph_size,
                         wipe: None,
@@ -1384,10 +1431,13 @@ impl<'a> Builder<'a> {
             scene.cmds.push(Cmd::Glyph {
                 rect: Rect::new(x, glyph_top(index), *adv, height),
                 ch,
-                color: *color,
+                color: color.with_alpha(color.a * alpha),
                 layer,
                 size_px: glyph_size,
-                wipe,
+                wipe: wipe.map(|wipe| Wipe {
+                    sung: wipe.sung.with_alpha(wipe.sung.a * alpha),
+                    ..wipe
+                }),
                 stroke_px: 0.0,
                 gradient,
             });
@@ -1588,6 +1638,62 @@ mod tests {
         assert!(first.x1 > first.x0);
     }
     #[test]
+    fn a_line_fades_in_and_slides_up() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme {
+            transition: Some(Transition {
+                fade_ms: 400,
+                slide_px: 20.0,
+            }),
+            ..Theme::default()
+        };
+        // "hello world" starts at 1000 ms.
+        let at_start = build_at(&lyrics, &theme, 1_000);
+        let mid = build_at(&lyrics, &theme, 1_200);
+        let settled = build_at(&lyrics, &theme, 1_500);
+
+        let first_alpha = |scene: &Scene| -> f32 {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    Cmd::Glyph {
+                        layer: Layer::Text,
+                        color,
+                        ..
+                    } => Some(color.a),
+                    _ => None,
+                })
+                .unwrap_or(1.0)
+        };
+        let first_top = |scene: &Scene| -> f32 {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    Cmd::Glyph {
+                        layer: Layer::Text,
+                        rect,
+                        ..
+                    } => Some(rect.y),
+                    _ => None,
+                })
+                .unwrap_or(0.0)
+        };
+        assert!(first_alpha(&at_start) < 0.05, "the line starts faint");
+        assert!(first_alpha(&mid) > first_alpha(&at_start));
+        assert!(first_alpha(&settled) > 0.99, "settled at full strength");
+        assert!(
+            first_top(&at_start) > first_top(&settled),
+            "the slide starts lower and rises: {} then {}",
+            first_top(&at_start),
+            first_top(&settled)
+        );
+        // Without a transition the first frame is already at full strength.
+        let plain = build_at(&lyrics, &Theme::default(), 1_000);
+        assert!(first_alpha(&plain) > 0.99);
+    }
+    #[test]
     fn a_line_throws_sparks_that_fade_with_age() {
         let lyrics = lyrics_with_two_lines();
         let theme = Theme {
@@ -1655,6 +1761,25 @@ mod tests {
             .cmds
             .iter()
             .any(|cmd| matches!(cmd, Cmd::Panel { .. })));
+
+        // A line that is still being sung is not a gap, even when the next line
+        // is far away; without this the dots appear under every long line.
+        let mut long = Lyrics {
+            lines: vec![
+                Line::from_syllables(vec![Syllable::new("one", 0, 8000)], Role::Lead),
+                Line::from_syllables(vec![Syllable::new("two", 20000, 1500)], Role::Lead),
+            ],
+            ..Lyrics::new()
+        };
+        long.normalize();
+        let scene = build_at(&long, &theme, 3000);
+        assert!(
+            !scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::Panel { .. })),
+            "no dots while a line is singing"
+        );
 
         // A line that ends just before the next one is not a gap worth dots.
         let mut tight = Lyrics {

@@ -10,5 +10,8 @@
   "text": { "size_px": 58, "glow": 0.35, "shadow": false },
   "panel": { "fill": "#0B1020A6", "border": { "px": 0, "color": "#00000000" }, "radius_px": 36 },
   "layout": { "lines_ahead": 1, "anchor": 0.62, "margin_px": 90, "align": "center" },
-  "effects": { "interlude": { "kind": "dots", "count": 3, "period_ms": 900 } }
+  "effects": {
+    "line_in": { "kind": "fade-slide", "from_px": 14, "ms": 260 },
+    "interlude": { "kind": "dots", "count": 3, "period_ms": 900 }
+  }
 }

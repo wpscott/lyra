@@ -49,6 +49,8 @@ pub struct Style {
     pub interlude: Option<lyr_scene::Interlude>,
     /// Sprite particles emitted by a line.
     pub emit: Option<Emit>,
+    /// How a line arrives.
+    pub transition: Option<lyr_scene::Transition>,
     /// The file `effects.emit.sprite` names, kept until the slots are known.
     pub emit_sprite: Option<String>,
     /// Pictures the package references, in declaration order. The renderer
@@ -172,6 +174,7 @@ impl Style {
             interlude: None,
             emit: None,
             emit_sprite: None,
+            transition: None,
             decorations: Vec::new(),
             warnings: Vec::new(),
         }
@@ -245,6 +248,7 @@ impl Style {
         let emphasis = parse_emphasis(object.get("effects"), &mut warnings)?;
         let interlude = parse_interlude(object.get("effects"), &mut warnings)?;
         let emit = parse_emit(object.get("effects"), &mut warnings)?;
+        let transition = parse_transition(object.get("effects"), &mut warnings)?;
         let emit_sprite = object
             .get("effects")
             .and_then(|effects| effects.get("emit"))
@@ -253,7 +257,7 @@ impl Style {
             .map(str::to_string);
 
         if let Some(effects) = object.get("effects") {
-            for key in ["line_in", "line_out"] {
+            for key in ["line_out"] {
                 if effects.get(key).is_some() {
                     warnings.push(format!("effects.{key} is not drawn yet"));
                 }
@@ -277,6 +281,7 @@ impl Style {
             interlude,
             emit,
             emit_sprite,
+            transition,
             decorations,
             warnings,
         })
@@ -369,6 +374,9 @@ impl Style {
         if let (Some(mut emit), Some(slot)) = (self.emit, self.emit_slot()) {
             emit.image = slot;
             theme.emit = Some(emit);
+        }
+        if let Some(transition) = self.transition {
+            theme.transition = Some(transition);
         }
         theme.decorations = self
             .decorations
@@ -809,6 +817,48 @@ fn parse_parts(
     Ok(parts)
 }
 
+/// `effects.line_in`: how a line arrives. Only fading transitions are drawn.
+fn parse_transition(
+    effects: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<lyr_scene::Transition>, StyleError> {
+    let Some(line_in) = effects.and_then(|effects| effects.get("line_in")) else {
+        return Ok(None);
+    };
+    let kind = line_in
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("fade");
+    match kind {
+        "none" => Ok(None),
+        "fade" | "fade-slide" => Ok(Some(lyr_scene::Transition {
+            fade_ms: line_in
+                .get("ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(220)
+                .clamp(0, 4_000) as u32,
+            slide_px: if kind == "fade-slide" {
+                line_in
+                    .get("from_px")
+                    .and_then(number)
+                    .unwrap_or(12.0)
+                    .max(0.0)
+            } else {
+                0.0
+            },
+        })),
+        "scale-in" | "blur-in" => {
+            warnings.push(format!(
+                "effects.line_in {kind:?} is not drawn; using a fade instead"
+            ));
+            Ok(Some(lyr_scene::Transition::default()))
+        }
+        other => {
+            warnings.push(format!("effects.line_in {other:?} is not drawn"));
+            Ok(None)
+        }
+    }
+}
 /// `effects.emit`: the sparks a line throws off.
 fn parse_emit(
     effects: Option<&serde_json::Value>,
