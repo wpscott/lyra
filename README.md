@@ -407,8 +407,7 @@ both versions.
 | [docs/lyric-caching.md](docs/lyric-caching.md) | The two LRU caches, the parallel lookup, and how to repair a wrong match |
 | [docs/lyric-effects.md](docs/lyric-effects.md) | What the wipe and the glow are made of |
 | [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) | The effect milestones, including the vertical layout spec |
-| [docs/lyric-style-plan.md](docs/lyric-style-plan.md) | How third parties author their own lyric styles: packages, schema, ABI additions, milestones |
-| [docs/visual-references.md](docs/visual-references.md) | What Folia, now-playing-service, now-playing-frontend and AMLL do, and which ideas fit here |
+| [docs/lyric-style-plan.md](docs/lyric-style-plan.md) | How third parties author their own lyric styles: what the references teach, packages, schema, ABI additions, milestones |
 | [CHANGELOG.md](CHANGELOG.md) | What each release contains |
 
 ## Credits
