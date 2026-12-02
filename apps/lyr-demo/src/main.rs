@@ -840,7 +840,18 @@ fn write_spectrum(path: &str, width: u32, height: u32, style: i64) -> Result<(),
         style: lyr_render::spectrum::Style::from_index(style),
         ..lyr_render::spectrum::Bars::default()
     };
-    lyr_render::spectrum::draw_bars(&mut canvas, analyzer.bands(), &options);
+    // The history styles need a trail, so feed the analyser a few frames first;
+    // a still frame of a waterfall would otherwise show a single row.
+    let mut history = lyr_render::spectrum::History::new();
+    for step in 0..options.history {
+        let mut shifted = samples.clone();
+        let shift = step * 97;
+        let length = shifted.len();
+        shifted.rotate_left(shift % length);
+        analyzer.push(&shifted, 1);
+        analyzer.tick();
+        lyr_render::spectrum::draw(&mut canvas, analyzer.bands(), &options, &mut history);
+    }
     let rgba = canvas.to_rgba();
     lyr_render::png::write_file(path, width, height, &rgba).map_err(|e| e.to_string())?;
     println!(
