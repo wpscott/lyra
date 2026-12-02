@@ -17,6 +17,7 @@ the same scene; only the presentation differs.
 | `lyr-parse` | Format detection, LRC, enhanced LRC, Lyricify Syllable/Lines, QRC, KRC, YRC, TTML | `lyr-model`, `flate2` |
 | `lyr-clock` | Media clock: extrapolation, drift slew, seek detection | none |
 | `lyr-scene` | Layout and a backend-neutral draw list | `lyr-model` |
+| `lyr-style` | Style packages: schema, parsing, conversion to a theme | `lyr-scene` |
 | `lyr-resolve` | Local files, LRU caches, five lyric sources and matching | `serde_json`, `flate2`, `aes`, `md-5`, `windows` |
 | `lyr-smtc` | Session manager watcher, event stream, filetime age | `windows` |
 | `lyr-players` | Playhead from KuGou and NetEase process memory | `windows` |

@@ -111,6 +111,20 @@ int32_t lyr_set_lyrics_text(LyrEngine *engine, const char *text, int32_t format)
 /* Manual offset, the equivalent of [offset:] in LRC. */
 int32_t lyr_set_offset_ms(LyrEngine *engine, int64_t offset_ms);
 
+/*
+ * Style packages.
+ *
+ * A package is a directory (or a style.json path) holding a JSON document and
+ * its images; see docs/lyric-style-plan.md. The document is data, never code.
+ * Loading parses on the calling thread and returns LYR_E_INVALID with the reason
+ * in lyr_last_error() for a bad package. Fields this build cannot draw are
+ * reported as LYR_EVENT_ERROR events carrying {"message"} rather than failing
+ * the load, so a newer package still renders its supported subset.
+ */
+int32_t lyr_set_style(LyrEngine *engine, const char *path);
+int32_t lyr_reload_style(LyrEngine *engine);
+int32_t lyr_style_json(LyrEngine *engine, char *buffer, uint32_t capacity);
+
 /* Last error on the calling thread, or NULL. Valid until the next call. */
 const char *lyr_last_error(void);
 

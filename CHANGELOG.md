@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0
+
+- A `lyr-style` crate owns the style package schema: palettes, text, panel,
+  layout, parts and decorations parse into typed values, every field this build
+  cannot draw is reported as a warning rather than dropped, and the supported
+  subset converts to a scene theme. Every package in `styles/` is parsed by a
+  test, so the samples cannot drift from the schema.
+- `lyr_set_style`, `lyr_reload_style` and `lyr_style_json` are exported. Loading
+  parses on the calling thread and fails with `LYR_E_INVALID` and a reason;
+  unsupported fields arrive as `LYR_EVENT_ERROR` messages instead of failing the
+  load. The runtime thread applies the package on its next frame, and an explicit
+  `LyrOptions` colour still wins over the package.
+- The preview tool now uses the same parser instead of its own, which deletes the
+  second implementation the 0.6.0 gallery needed.
+- 357 tests.
+
 ## 0.7.0
 
 - `LYR_EVENT_LINE` carries the whole line: per-word timing in `words`, `ruby`

@@ -14,6 +14,7 @@ lyr-model = { path = "../lyr-model" }
 lyr-parse = { path = "../lyr-parse" }
 lyr-clock = { path = "../lyr-clock" }
 lyr-scene = { path = "../lyr-scene" }
+lyr-style = { path = "../lyr-style" }
 lyr-render = { path = "../lyr-render" }
 lyr-resolve = { path = "../lyr-resolve" }
 lyr-smtc = { path = "../lyr-smtc" }
