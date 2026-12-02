@@ -23,17 +23,26 @@ pub enum Style {
     Line,
     /// A marker per band, floating at its level.
     Dots,
+    /// Spokes around a circle, the way a radial analyser draws them.
+    Radial,
+    /// Time running down the frame, frequency across it.
+    Waterfall,
+    /// Offset history ridges, one per past frame.
+    Ridgeline,
 }
 
 impl Style {
     /// The stored value is an integer so a settings file survives a reorder.
-    pub const ALL: [Style; 6] = [
+    pub const ALL: [Style; 9] = [
         Style::Bars,
         Style::Mirrored,
         Style::Segmented,
         Style::Caps,
         Style::Line,
         Style::Dots,
+        Style::Radial,
+        Style::Waterfall,
+        Style::Ridgeline,
     ];
 
     pub fn from_index(value: i64) -> Style {
@@ -43,6 +52,9 @@ impl Style {
             3 => Style::Caps,
             4 => Style::Line,
             5 => Style::Dots,
+            6 => Style::Radial,
+            7 => Style::Waterfall,
+            8 => Style::Ridgeline,
             _ => Style::Bars,
         }
     }
@@ -55,6 +67,9 @@ impl Style {
             Style::Caps => 3,
             Style::Line => 4,
             Style::Dots => 5,
+            Style::Radial => 6,
+            Style::Waterfall => 7,
+            Style::Ridgeline => 8,
         }
     }
 
@@ -67,6 +82,9 @@ impl Style {
             Style::Caps => "SpectrumStyleCaps",
             Style::Line => "SpectrumStyleLine",
             Style::Dots => "SpectrumStyleDots",
+            Style::Radial => "SpectrumStyleRadial",
+            Style::Waterfall => "SpectrumStyleWaterfall",
+            Style::Ridgeline => "SpectrumStyleRidgeline",
         }
     }
 
@@ -79,6 +97,9 @@ impl Style {
             Style::Caps => "Caps",
             Style::Line => "Line",
             Style::Dots => "Dots",
+            Style::Radial => "Radial",
+            Style::Waterfall => "Waterfall",
+            Style::Ridgeline => "Ridgeline",
         }
     }
 }
@@ -91,6 +112,8 @@ pub struct Bars {
     pub background: Option<Color>,
     pub sensitivity: f32,
     pub style: Style,
+    /// How many frames the history styles keep.
+    pub history: usize,
 }
 
 impl Default for Bars {
@@ -101,12 +124,86 @@ impl Default for Bars {
             background: Some(Color::rgba(0.03, 0.05, 0.09, 0.85)),
             sensitivity: 1.0,
             style: Style::Bars,
+            history: 48,
         }
     }
 }
 
-/// Paint `bands` across the whole canvas.
+/// The last frames of band levels, newest last.
+///
+/// Waterfall and Ridgeline draw time, so they need to remember it. The buffer is
+/// owned by the caller (the OBS source, the demo) and pushed through the same
+/// `draw` call as every other style, so a source never has to care which style is
+/// selected.
+#[derive(Debug, Default)]
+pub struct History {
+    rows: std::collections::VecDeque<Vec<f32>>,
+}
+
+impl History {
+    pub fn new() -> Self {
+        Self {
+            rows: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// Record one frame, keeping at most `limit` of them.
+    pub fn push(&mut self, levels: &[f32], limit: usize) {
+        let limit = limit.clamp(2, 256);
+        self.rows.push_back(levels.to_vec());
+        while self.rows.len() > limit {
+            self.rows.pop_front();
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    fn iter(&self) -> std::collections::vec_deque::Iter<'_, Vec<f32>> {
+        self.rows.iter()
+    }
+}
+
+/// Draw a frame, recording it first so the history styles can use it.
+pub fn draw(canvas: &mut Canvas, bands: &[f32], options: &Bars, history: &mut History) {
+    let levels: Vec<f32> = bands
+        .iter()
+        .map(|level| (level * options.sensitivity).clamp(0.0, 1.0))
+        .collect();
+    history.push(&levels, options.history);
+
+    let width = canvas.width as f32;
+    let height = canvas.height as f32;
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    if let Some(background) = options.background {
+        canvas.fill_rect(Rect::new(0.0, 0.0, width, height), background);
+    }
+
+    match options.style {
+        Style::Radial => draw_radial(canvas, &levels, options),
+        Style::Waterfall => draw_waterfall(canvas, history, options),
+        Style::Ridgeline => draw_ridgeline(canvas, history, options),
+        _ => paint(canvas, bands, options),
+    }
+}
+/// Paint one frame with no history behind it.
+///
+/// The history styles still work, they simply have a single row to show; a
+/// caller that wants the trail calls [`draw`] with its own [`History`].
 pub fn draw_bars(canvas: &mut Canvas, bands: &[f32], options: &Bars) {
+    let mut history = History::new();
+    draw(canvas, bands, options, &mut history);
+}
+
+/// Paint `bands` across the whole canvas, without touching history.
+fn paint(canvas: &mut Canvas, bands: &[f32], options: &Bars) {
     let width = canvas.width as f32;
     let height = canvas.height as f32;
     if width <= 0.0 || height <= 0.0 {
@@ -181,11 +278,99 @@ pub fn draw_bars(canvas: &mut Canvas, bands: &[f32], options: &Bars) {
                 canvas.fill_rect(Rect::new(cx + size * 0.25, cy, size * 0.5, size), colour);
                 canvas.fill_rect(Rect::new(cx, cy + size * 0.25, size, size * 0.5), colour);
             }
-            Style::Line => unreachable!("handled above"),
+            Style::Line | Style::Radial | Style::Waterfall | Style::Ridgeline => {
+                unreachable!("handled before this loop")
+            }
         }
     }
 }
 
+/// Spokes around a circle: the first band points right, the rest follow round.
+fn draw_radial(canvas: &mut Canvas, levels: &[f32], options: &Bars) {
+    let width = canvas.width as f32;
+    let height = canvas.height as f32;
+    let centre = (width * 0.5, height * 0.5);
+    let outer = (width.min(height) * 0.5 - 2.0).max(4.0);
+    let inner = (outer * 0.22).max(2.0);
+    let count = levels.len().max(1);
+
+    for (index, &level) in levels.iter().enumerate() {
+        if level <= 0.001 {
+            continue;
+        }
+        let colour = Color::lerp(options.low, options.high, index as f32 / count as f32);
+        let angle =
+            index as f32 / count as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let (sin, cos) = angle.sin_cos();
+        let length = inner + (outer - inner) * level;
+        // Two-pixel steps along the radius; the canvas has no line primitive.
+        let mut r = inner;
+        while r < length {
+            let x = centre.0 + cos * r - 1.0;
+            let y = centre.1 + sin * r - 1.0;
+            canvas.fill_rect(Rect::new(x, y, 2.0, 2.0), colour);
+            r += 2.0;
+        }
+        // A dot at the tip, so short spokes still read as spokes.
+        let x = centre.0 + cos * length - 1.5;
+        let y = centre.1 + sin * length - 1.5;
+        canvas.fill_rect(Rect::new(x, y, 3.0, 3.0), colour);
+    }
+}
+
+/// Time downwards, frequency across: one row per recorded frame.
+fn draw_waterfall(canvas: &mut Canvas, history: &History, options: &Bars) {
+    let width = canvas.width as f32;
+    let height = canvas.height as f32;
+    let rows = history.len().max(1);
+    let row_height = height / rows as f32;
+    let bands = history.iter().next().map(Vec::len).unwrap_or(0).max(1);
+    let slot = width / bands as f32;
+
+    for (age, levels) in history.iter().rev().enumerate() {
+        // Newest at the bottom, like a sonogram running downwards.
+        let y = height - row_height * (age as f32 + 1.0);
+        for (index, &level) in levels.iter().enumerate() {
+            if level <= 0.05 {
+                continue;
+            }
+            // A gentle gamma keeps quiet frames dark instead of washing the
+            // whole panel in colour.
+            let shade = level.powf(1.6);
+            let colour = Color::lerp(options.low, options.high, index as f32 / bands as f32)
+                .with_alpha(0.12 + 0.88 * shade);
+            canvas.fill_rect(
+                Rect::new(index as f32 * slot, y, slot + 0.5, row_height + 0.5),
+                colour,
+            );
+        }
+    }
+}
+
+/// Offset ridges, the joy-plot look: each past frame sits behind and above.
+fn draw_ridgeline(canvas: &mut Canvas, history: &History, options: &Bars) {
+    let width = canvas.width as f32;
+    let height = canvas.height as f32;
+    let rows = history.len().max(1);
+    let bands = history.iter().next().map(Vec::len).unwrap_or(0).max(1);
+    let slot = width / bands as f32;
+    let step = height * 0.55 / rows as f32;
+
+    // Oldest first, so the newest ridge is drawn over its history.
+    for (age, levels) in history.iter().enumerate().rev() {
+        let fade = 0.15 + 0.85 * (1.0 - age as f32 / rows as f32);
+        let base = height - 2.0 - age as f32 * step;
+        for (index, &level) in levels.iter().enumerate() {
+            if level <= 0.01 {
+                continue;
+            }
+            let colour = Color::lerp(options.low, options.high, index as f32 / bands as f32)
+                .with_alpha(fade);
+            let top = base - level * height * 0.4;
+            canvas.fill_rect(Rect::new(index as f32 * slot, top, slot + 0.5, 2.0), colour);
+        }
+    }
+}
 /// A two-pixel line through the band tops, with a faint fill beneath it.
 fn draw_line(
     canvas: &mut Canvas,
@@ -243,15 +428,18 @@ mod tests {
 
     fn painted(style: Style, bands: &[f32], width: u32, height: u32) -> Canvas {
         let mut canvas = Canvas::new(width, height);
-        draw_bars(
-            &mut canvas,
-            bands,
-            &Bars {
-                background: None,
-                style,
-                ..Bars::default()
-            },
-        );
+        let options = Bars {
+            background: None,
+            style,
+            ..Bars::default()
+        };
+        // Fill the history first, so the time-based styles have a trail to draw
+        // rather than one row.
+        let mut history = History::new();
+        for _ in 0..options.history {
+            history.push(bands, options.history);
+        }
+        draw(&mut canvas, bands, &options, &mut history);
         canvas
     }
 
@@ -287,7 +475,8 @@ mod tests {
 
     #[test]
     fn every_style_paints_a_running_meter() {
-        let bands = [0.15, 0.45, 0.75, 0.95, 0.6, 0.3, 0.1, 0.05];
+        // Alternating loud and silent bands, so every style has gaps to leave.
+        let bands = [0.9, 0.0, 0.7, 0.0, 0.8, 0.0, 0.6, 0.0];
         for style in Style::ALL {
             let canvas = painted(style, &bands, 200, 100);
             let covered = covered_pixels(&canvas);
@@ -362,6 +551,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_waterfall_puts_the_newest_frame_at_the_bottom() {
+        let mut canvas = Canvas::new(80, 40);
+        let options = Bars {
+            background: None,
+            style: Style::Waterfall,
+            history: 4,
+            ..Bars::default()
+        };
+        let mut history = History::new();
+        history.push(&[1.0], options.history); // an old loud frame
+        history.push(&[0.0], options.history); // the newest frame is silent
+        draw(&mut canvas, &[0.0], &options, &mut history);
+
+        let row = |y: usize| {
+            (0..80)
+                .filter(|&x| canvas.pixels[(y * 80 + x) * 4 + 3] > 0)
+                .count()
+        };
+        assert_eq!(row(38), 0, "the newest row is silent");
+        assert!(row(4) > 0, "the oldest row still shows its level");
+    }
+
+    #[test]
+    fn radial_spokes_reach_outwards_from_the_centre() {
+        let bands = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let canvas = painted(Style::Radial, &bands, 80, 80);
+        let painted_at = |x: usize, y: usize| canvas.pixels[(y * 80 + x) * 4 + 3] > 0;
+
+        // The first band points up, so the top centre is painted and the
+        // opposite side stays empty.
+        assert!(
+            (36..45).any(|x| painted_at(x, 3)),
+            "the spoke reaches the top"
+        );
+        assert!(
+            !(0..80).any(|x| painted_at(x, 76)),
+            "the bottom stays clear"
+        );
+    }
+
+    #[test]
+    fn a_ridgeline_stacks_past_frames() {
+        let bands = [0.8, 0.5, 0.2, 0.1, 0.0, 0.0, 0.0, 0.0];
+        let one_row = {
+            let mut canvas = Canvas::new(160, 80);
+            let options = Bars {
+                background: None,
+                style: Style::Ridgeline,
+                ..Bars::default()
+            };
+            let mut history = History::new();
+            history.push(&bands, 1);
+            draw(&mut canvas, &bands, &options, &mut history);
+            covered_pixels(&canvas)
+        };
+        let many_rows = painted(Style::Ridgeline, &bands, 160, 80);
+        assert!(
+            covered_pixels(&many_rows) > one_row * 2,
+            "a filled history draws more ridges than a single frame"
+        );
+    }
     #[test]
     fn styles_round_trip_through_their_stored_value() {
         for style in Style::ALL {

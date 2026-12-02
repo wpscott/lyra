@@ -133,6 +133,7 @@ struct Inner {
     width: u32,
     height: u32,
     bands: Vec<f32>,
+    history: lyr_render::spectrum::History,
     style: lyr_render::spectrum::Style,
     sensitivity: f32,
     low: Color,
@@ -153,8 +154,9 @@ impl Inner {
             background: self.background,
             sensitivity: self.sensitivity,
             style: self.style,
+            history: self.history.len().max(1),
         };
-        lyr_render::spectrum::draw_bars(&mut canvas, &self.bands, &options);
+        lyr_render::spectrum::draw(&mut canvas, &self.bands, &options, &mut self.history);
 
         // libobs blends straight alpha; the canvas is premultiplied.
         self.bgra.resize((width * height * 4) as usize, 0);
@@ -188,6 +190,7 @@ unsafe extern "C" fn source_create(_settings: *mut c_void, source: *mut c_void) 
             width: 1280,
             height: 320,
             bands: vec![0.0; 64],
+            history: lyr_render::spectrum::History::new(),
             style: lyr_render::spectrum::Style::Bars,
             sensitivity: 1.0,
             low: Color::rgb(0.19, 0.62, 1.0),

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+- Three more spectrum styles, taken from the families catalogued in the
+  [Visualisation Atlas](https://github.com/kieransimkin/FrameRudiments/blob/main/docs/visualisation-atlas.md):
+  **Radial** (annular spokes, after the classic circular visualisers),
+  **Waterfall** (a scrolling time-frequency display, like an RF analyser) and
+  **Ridgeline** (offset stacked traces, the joy-plot look). Nine in total.
+- Two styles look back in time, so the painter now has a `History` the caller
+  owns and feeds through [`draw`]; the OBS source and the demo each keep one, and
+  `draw_bars` still exists for a single frame.
+
 ## 0.4.1
 
 - Skipping to another song clears the lyric instead of leaving the previous words
