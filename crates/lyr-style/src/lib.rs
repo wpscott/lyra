@@ -45,6 +45,8 @@ pub struct Style {
     pub parts: Parts,
     /// Travelling emphasis, when the package asked for it.
     pub emphasis: Option<lyr_scene::Emphasis>,
+    /// Dots for the gaps between lines.
+    pub interlude: Option<lyr_scene::Interlude>,
     /// Pictures the package references, in declaration order. The renderer
     /// resolves them by `image`; a missing file is a warning, not an error, so a
     /// package still renders its text without its art.
@@ -163,6 +165,7 @@ impl Style {
             layout: LayoutStyle::default(),
             parts: Parts::default(),
             emphasis: None,
+            interlude: None,
             decorations: Vec::new(),
             warnings: Vec::new(),
         }
@@ -234,9 +237,10 @@ impl Style {
         let parts = parse_parts(object.get("parts"), &mut warnings)?;
         let decorations = parse_decorations(object.get("decorations"), &mut warnings)?;
         let emphasis = parse_emphasis(object.get("effects"), &mut warnings)?;
+        let interlude = parse_interlude(object.get("effects"), &mut warnings)?;
 
         if let Some(effects) = object.get("effects") {
-            for key in ["emit", "interlude", "line_in", "line_out"] {
+            for key in ["emit", "line_in", "line_out"] {
                 if effects.get(key).is_some() {
                     warnings.push(format!("effects.{key} is not drawn yet"));
                 }
@@ -257,6 +261,7 @@ impl Style {
             layout,
             parts,
             emphasis,
+            interlude,
             decorations,
             warnings,
         })
@@ -318,6 +323,9 @@ impl Style {
         theme.gradient = ramp;
         if let Some(emphasis) = self.emphasis {
             theme.emphasis = Some(emphasis);
+        }
+        if let Some(interlude) = self.interlude {
+            theme.interlude = Some(interlude);
         }
         theme.decorations = self
             .decorations
@@ -635,6 +643,39 @@ fn parse_parts(
     Ok(parts)
 }
 
+/// `effects.interlude`: three dots while the music plays on.
+fn parse_interlude(
+    effects: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<lyr_scene::Interlude>, StyleError> {
+    let Some(interlude) = effects.and_then(|effects| effects.get("interlude")) else {
+        return Ok(None);
+    };
+    let kind = interlude
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("dots");
+    if kind == "none" {
+        return Ok(None);
+    }
+    if kind != "dots" {
+        warnings.push(format!(
+            "effects.interlude {kind:?} is not drawn; using dots"
+        ));
+    }
+    Ok(Some(lyr_scene::Interlude {
+        dots: interlude
+            .get("count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(3)
+            .clamp(1, 8) as usize,
+        period_ms: interlude
+            .get("period_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(900)
+            .clamp(120, 10_000) as u32,
+    }))
+}
 /// `effects.emphasis`: only `travelling` is drawn; anything else is reported.
 fn parse_emphasis(
     effects: Option<&serde_json::Value>,

@@ -4,7 +4,7 @@
   "palette": {
     "sung": ["#9FD8FF", "#E7A6FF"],
     "unsung": "#C9D6FF2E",
-    "idle": "#9AA7D926",
+    "idle": "#9AA7D966",
     "translation": "#C9D6FFB8"
   },
   "text": { "size_px": 58, "glow": 0.35, "shadow": false },
