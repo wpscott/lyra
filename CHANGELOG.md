@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- The spectrum source now reads its **low** and **high** colour properties.
+  `update` applied width, height, style, sensitivity and band count but never the
+  two colours, so picking one changed nothing and the bars kept their default
+  blue-to-pink ramp.
+
 ## 0.2.1
 
 - The OBS source's **Transparent background** switch now hides the artwork

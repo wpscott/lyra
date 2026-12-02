@@ -391,9 +391,10 @@ impl Inner {
         } else {
             (self.height as f32 * 0.11).clamp(16.0, 160.0)
         };
-        self.theme.sung = color_from_bgr(read_int_raw(settings, KEY_SUNG, DEFAULT_SUNG));
-        self.theme.unsung = color_from_bgr(read_int_raw(settings, KEY_UNSUNG, DEFAULT_UNSUNG));
-        self.theme.idle = color_from_bgr(read_int_raw(settings, KEY_IDLE, DEFAULT_IDLE))
+        self.theme.sung = crate::color::from_bgr(read_int_raw(settings, KEY_SUNG, DEFAULT_SUNG));
+        self.theme.unsung =
+            crate::color::from_bgr(read_int_raw(settings, KEY_UNSUNG, DEFAULT_UNSUNG));
+        self.theme.idle = crate::color::from_bgr(read_int_raw(settings, KEY_IDLE, DEFAULT_IDLE))
             .with_alpha(self.theme.idle.a);
         unsafe {
             let message = format!(
@@ -408,7 +409,7 @@ impl Inner {
         self.accent = read_bool(settings, KEY_ACCENT);
         self.transparent = read_bool(settings, KEY_TRANSPARENT);
         self.background =
-            color_from_bgr(read_int_raw(settings, KEY_BACKGROUND, DEFAULT_BACKGROUND));
+            crate::color::from_bgr(read_int_raw(settings, KEY_BACKGROUND, DEFAULT_BACKGROUND));
         // A panel behind the text is a backdrop; without one the canvas keeps
         // its zero alpha and OBS composites the source over whatever is below.
         self.theme.backdrop = if self.transparent {
@@ -874,16 +875,6 @@ unsafe fn read_int_raw(settings: *mut c_void, key: &[u8], fallback: i64) -> i64 
         return fallback;
     }
     obs_data_get_int(settings, key.as_ptr() as *const c_char)
-}
-
-/// OBS colour properties hold 0xBBGGRR.
-fn color_from_bgr(value: i64) -> lyr_scene::Color {
-    let raw = value as u32;
-    lyr_scene::Color::rgb(
-        (raw & 0xFF) as f32 / 255.0,
-        ((raw >> 8) & 0xFF) as f32 / 255.0,
-        ((raw >> 16) & 0xFF) as f32 / 255.0,
-    )
 }
 
 unsafe fn read_string(settings: *mut c_void, key: &[u8]) -> String {
