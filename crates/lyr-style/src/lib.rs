@@ -248,7 +248,19 @@ impl Style {
         let emphasis = parse_emphasis(object.get("effects"), &mut warnings)?;
         let interlude = parse_interlude(object.get("effects"), &mut warnings)?;
         let emit = parse_emit(object.get("effects"), &mut warnings)?;
-        let transition = parse_transition(object.get("effects"), &mut warnings)?;
+        let mut transition = parse_transition(object.get("effects"), &mut warnings)?;
+        if let Some(out) = parse_line_out(object.get("effects"), &mut warnings)? {
+            match transition.as_mut() {
+                Some(transition) => transition.out_ms = out,
+                None => {
+                    transition = Some(lyr_scene::Transition {
+                        fade_ms: 0,
+                        slide_px: 0.0,
+                        out_ms: out,
+                    })
+                }
+            }
+        }
         let emit_sprite = object
             .get("effects")
             .and_then(|effects| effects.get("emit"))
@@ -256,13 +268,6 @@ impl Style {
             .and_then(|sprite| sprite.as_str())
             .map(str::to_string);
 
-        if let Some(effects) = object.get("effects") {
-            for key in ["line_out"] {
-                if effects.get(key).is_some() {
-                    warnings.push(format!("effects.{key} is not drawn yet"));
-                }
-            }
-        }
         if object.get("filters").is_some() {
             warnings.push("filters are not applied yet".into());
         }
@@ -815,6 +820,35 @@ fn parse_parts(
     Ok(parts)
 }
 
+/// `effects.line_out`: a fade after the line ends. `None` means no fade.
+fn parse_line_out(
+    effects: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<u32>, StyleError> {
+    let Some(line_out) = effects.and_then(|effects| effects.get("line_out")) else {
+        return Ok(None);
+    };
+    let kind = line_out
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("fade");
+    match kind {
+        "none" => Ok(None),
+        "fade" => Ok(Some(
+            line_out
+                .get("ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(160)
+                .clamp(0, 4_000) as u32,
+        )),
+        other => {
+            warnings.push(format!(
+                "effects.line_out {other:?} is not drawn; using a fade"
+            ));
+            Ok(Some(160))
+        }
+    }
+}
 /// `effects.line_in`: how a line arrives. Only fading transitions are drawn.
 fn parse_transition(
     effects: Option<&serde_json::Value>,
@@ -844,6 +878,8 @@ fn parse_transition(
             } else {
                 0.0
             },
+            // `effects.line_out` fills this in when the package has one.
+            out_ms: 0,
         })),
         "scale-in" | "blur-in" => {
             warnings.push(format!(

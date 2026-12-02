@@ -12,6 +12,7 @@
   "layout": { "lines_ahead": 1, "anchor": 0.62, "margin_px": 90, "align": "center" },
   "effects": {
     "line_in": { "kind": "fade-slide", "from_px": 14, "ms": 260 },
+    "line_out": { "kind": "fade", "ms": 240 },
     "interlude": { "kind": "dots", "count": 3, "period_ms": 900 }
   }
 }
