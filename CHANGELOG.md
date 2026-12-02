@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0
+
+- Interlude dots. `Theme::interlude` draws three pulsing dots in a gap of at least
+  1.2 s; they replace the next-line preview, because two "something is coming"
+  signals in one place read as clutter. A style's `effects.interlude` reaches the
+  theme instead of a warning.
+- `fixtures/interlude.syl` has a seven-second gap so the behaviour can be
+  previewed, and the gallery grew a strip for it.
+- 371 tests.
+
 ## 0.14.0
 
 - Travelling emphasis. `Theme::emphasis` scales the character under the playhead

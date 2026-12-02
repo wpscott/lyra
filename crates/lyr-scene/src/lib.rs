@@ -132,6 +132,26 @@ impl Default for Decoration {
     }
 }
 
+/// The three dots that fill an instrumental gap.
+///
+/// A gap with nothing in it reads as a broken overlay; a small pulse reads as a
+/// player waiting for the next line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Interlude {
+    pub dots: usize,
+    /// One full pulse, in milliseconds.
+    pub period_ms: u32,
+}
+
+impl Default for Interlude {
+    fn default() -> Self {
+        Self {
+            dots: 3,
+            period_ms: 900,
+        }
+    }
+}
+
 /// The current character grows while its neighbours shrink, and the emphasis
 /// travels through the line as it is sung.
 ///
@@ -245,6 +265,8 @@ pub struct Theme {
     pub gradient: Option<(Color, Color)>,
     /// Travelling emphasis on the active line.
     pub emphasis: Option<Emphasis>,
+    /// Dots drawn in a gap between lines.
+    pub interlude: Option<Interlude>,
     pub align: Align,
     pub margin_px: f32,
     /// How many upcoming lines to show under the active one.
@@ -295,6 +317,7 @@ impl Default for Theme {
             decorations: Vec::new(),
             gradient: None,
             emphasis: None,
+            interlude: None,
             align: Align::Center,
             margin_px: 80.0,
             lines_ahead: 1,
@@ -685,6 +708,12 @@ impl<'a> Builder<'a> {
         }
 
         let Some(idx) = cursor.active(&self.lyrics.lines, time_ms) else {
+            // Between lines: the dots say "waiting", the notice says "nothing to
+            // show". A gap shorter than a breath gets neither.
+            let top = self.height as f32 * self.theme.anchor;
+            if self.push_interlude(&mut scene, time_ms, top) {
+                return scene;
+            }
             self.push_notice(&mut scene);
             return scene;
         };
@@ -738,7 +767,14 @@ impl<'a> Builder<'a> {
             y += th;
         }
 
+        // In a long gap the dots replace the preview line: the next line is far
+        // enough away that showing it early reads as a countdown, and two
+        // "something is coming" signals in one place is one too many.
+        let gap = self.interlude_gap(time_ms);
         for offset in 1..=self.theme.lines_ahead {
+            if gap {
+                break;
+            }
             let Some(next) = self.lyrics.lines.get(idx + offset) else {
                 break;
             };
@@ -759,6 +795,11 @@ impl<'a> Builder<'a> {
                 },
             );
             y += line_h;
+        }
+
+        if gap {
+            let dots_top = y + self.theme.line_gap_px * 0.5;
+            self.push_interlude(&mut scene, time_ms, dots_top);
         }
 
         // Decorations are laid out once the text boxes exist: the active line
@@ -927,6 +968,83 @@ impl<'a> Builder<'a> {
             scales[start] = emphasis.scale.clamp(0.1, 4.0);
         }
         Some(scales)
+    }
+    /// Whether the playhead is in an instrumental gap long enough for dots.
+    fn interlude_gap(&self, time_ms: i64) -> bool {
+        const GAP_MIN_MS: i64 = 1_200;
+        if self.theme.interlude.is_none() {
+            return false;
+        }
+        let Some(next) = self
+            .lyrics
+            .lines
+            .iter()
+            .find(|line| line.start_ms > time_ms)
+        else {
+            return false;
+        };
+        let previous_end = self
+            .lyrics
+            .lines
+            .iter()
+            .filter(|line| line.end_ms <= time_ms)
+            .map(|line| line.end_ms)
+            .max();
+        next.start_ms - previous_end.unwrap_or(time_ms) >= GAP_MIN_MS
+    }
+    /// Draw the interlude dots when the playhead sits in a real gap.
+    ///
+    /// `top` is where the dots go: under the last line when one is still on
+    /// screen, at the anchor before the first line. Returns whether anything was
+    /// drawn, so the caller can fall back to the notice.
+    fn push_interlude(&self, scene: &mut Scene, time_ms: i64, top: f32) -> bool {
+        const GAP_MIN_MS: i64 = 1_200;
+        let Some(interlude) = self.theme.interlude else {
+            return false;
+        };
+        let next = self
+            .lyrics
+            .lines
+            .iter()
+            .find(|line| line.start_ms > time_ms);
+        let Some(next) = next else {
+            return false;
+        };
+        let previous_end = self
+            .lyrics
+            .lines
+            .iter()
+            .filter(|line| line.end_ms <= time_ms)
+            .map(|line| line.end_ms)
+            .max();
+        let gap_start = previous_end.unwrap_or(time_ms);
+        if next.start_ms - gap_start < GAP_MIN_MS {
+            return false;
+        }
+
+        let dots = interlude.dots.clamp(1, 8);
+        let size = (self.theme.font_px * 0.22).clamp(5.0, 48.0);
+        let spread = size * 2.0;
+        let total = spread * (dots as f32 - 1.0) + size;
+        let centre = self.width as f32 * 0.5;
+        let period = interlude.period_ms.max(120);
+        let phase = (time_ms.rem_euclid(period as i64)) as f32 / period as f32;
+        for index in 0..dots {
+            // Each dot lags its neighbour, which is what makes three dots read as
+            // a sweep rather than a blink.
+            let offset = index as f32 * 0.18;
+            let wave = ((phase - offset) * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+            let alpha = 0.35 + 0.65 * wave;
+            let x = centre - total * 0.5 + index as f32 * spread;
+            scene.cmds.push(Cmd::Panel {
+                rect: Rect::new(x, top, size, size),
+                radius: size * 0.5,
+                fill: self.theme.idle.with_alpha(self.theme.idle.a * alpha),
+                border: Color::TRANSPARENT,
+                border_px: 0.0,
+            });
+        }
+        true
     }
     /// A single centred line explaining why there is nothing to show.
     fn push_notice(&self, scene: &mut Scene) {
@@ -1350,6 +1468,55 @@ mod tests {
         let first = ramps.first().unwrap();
         assert!(ramps.iter().all(|r| r.x0 == first.x0 && r.x1 == first.x1));
         assert!(first.x1 > first.x0);
+    }
+    #[test]
+    fn a_gap_gets_dots_and_a_short_gap_does_not() {
+        let mut lyrics = Lyrics {
+            lines: vec![
+                Line::from_syllables(vec![Syllable::new("one", 0, 1500)], Role::Lead),
+                Line::from_syllables(vec![Syllable::new("two", 9000, 1500)], Role::Lead),
+            ],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = Theme {
+            interlude: Some(Interlude {
+                dots: 3,
+                period_ms: 600,
+            }),
+            ..Theme::default()
+        };
+        // 3000 ms sits in the 1.5 s..9 s gap, so three dots appear.
+        let scene = build_at(&lyrics, &theme, 3000);
+        let dots = scene
+            .cmds
+            .iter()
+            .filter(|cmd| matches!(cmd, Cmd::Panel { .. }))
+            .count();
+        assert_eq!(dots, 3, "three dots in the gap");
+
+        // The same theme without the interlude draws nothing at all, which is
+        // what the overlay did before the feature existed.
+        let plain = build_at(&lyrics, &Theme::default(), 3000);
+        assert!(!plain
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::Panel { .. })));
+
+        // A line that ends just before the next one is not a gap worth dots.
+        let mut tight = Lyrics {
+            lines: vec![
+                Line::from_syllables(vec![Syllable::new("one", 0, 1500)], Role::Lead),
+                Line::from_syllables(vec![Syllable::new("two", 2200, 1500)], Role::Lead),
+            ],
+            ..Lyrics::new()
+        };
+        tight.normalize();
+        let scene = build_at(&tight, &theme, 1800);
+        assert!(!scene
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::Panel { .. })));
     }
     #[test]
     fn the_emphasis_grows_one_character_and_fades_the_rest() {
