@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.17.0
+
+- `lyr-style`, a validator for style packages: `check <path>` reports missing
+  images, unknown anchors, oversized sprites and fields this build parses but does
+  not draw, with exit codes `0` / `1` / `2` so it can run in a script;
+  `list <directory>` shows what a directory holds. Every shipped package is
+  validated by a test.
+- `docs/style-authoring.md`: every field with what it does, decorations, particles,
+  the validator, and an honest list of what is still missing.
+- 375 tests.
+
 ## 0.16.0
 
 - Particles. `Theme::emit` throws `count` sprites from random points along a line,
