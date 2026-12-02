@@ -55,15 +55,13 @@ const DESC_IDLE: &[u8] = b"Colour of the lines that are not active\0";
 const DEFAULT_BACKGROUND: i64 = 0x0000_0000;
 
 const DEFAULT_IDLE: i64 = 0xD1_BF_B8;
-const KEY_LIBRARY: &[u8] = b"library\0";
 const KEY_FORGET: &[u8] = b"forget_current\0";
 const DESC_FORGET: &[u8] = b"Forget the current lyric (it was the wrong song)\0";
 const KEY_ALLOW: &[u8] = b"allow_current\0";
 const DESC_ALLOW: &[u8] = b"Trust this track again (clear its refusals)\0";
-const DESC_LIBRARY: &[u8] = b"Local lyric folder (LRC files, used before the network)\0";
 const KEY_ACCENT: &[u8] = b"accent\0";
 const KEY_TRANSPARENT: &[u8] = b"transparent\0";
-const DESC_TRANSPARENT: &[u8] = b"Transparent background\0";
+const DESC_TRANSPARENT: &[u8] = b"Transparent background (no panel, no artwork)\0";
 const KEY_BACKGROUND: &[u8] = b"background\0";
 const DESC_BACKGROUND: &[u8] = b"Background colour (ignored when transparent)\0";
 const DESC_ACCENT: &[u8] = b"Take the sung colour from the artwork\0";
@@ -110,7 +108,6 @@ struct Inner {
     texture_size: (u32, u32),
     art_path: String,
     family: String,
-    library_dir: String,
     accent: bool,
     transparent: bool,
     background: lyr_scene::Color,
@@ -172,7 +169,6 @@ struct Session {
     cursor: Cursor,
     last_key: Option<lyr_resolve::TrackKey>,
     lookup: Lookup,
-    library_dir: String,
     started: bool,
 }
 
@@ -187,26 +183,13 @@ impl Session {
             cursor: Cursor::new(),
             last_key: None,
             lookup: Lookup::Idle,
-            library_dir: String::new(),
             started: false,
-        }
-    }
-
-    /// Point the resolver at a folder of LRC files. A change restarts the
-    /// worker so the next track sees the new folder.
-    fn set_library(&mut self, path: String) {
-        self.library_dir = path;
-        if self.started {
-            self.request_tx = None;
-            self.result_rx = None;
-            self.spawn_resolver();
         }
     }
 
     fn spawn_resolver(&mut self) {
         let (request_tx, request_rx) = mpsc::channel::<Request>();
         let (result_tx, result_rx) = mpsc::channel::<Option<lyr_resolve::Resolved>>();
-        let library = self.library_dir.clone();
         let spawned = std::thread::Builder::new()
             .name("lyr-obs-resolve".into())
             .spawn(move || {
@@ -223,9 +206,6 @@ impl Session {
                         }
                     }
                     resolver = resolver.with_cache_dir(dir);
-                }
-                if !library.is_empty() {
-                    resolver = resolver.with_local_dir(&library);
                 }
                 while let Ok(request) = request_rx.recv() {
                     let found = match request {
@@ -373,6 +353,9 @@ impl Inner {
         let theme = Theme {
             font_px: (height as f32 * 0.11).clamp(16.0, 160.0),
             backdrop: None,
+            // The source is its own rectangle, so the text block is centred in
+            // it rather than hung from an anchor near the bottom.
+            center_vertically: true,
             ..Theme::default()
         };
         Self {
@@ -385,7 +368,6 @@ impl Inner {
             texture_size: (0, 0),
             art_path: String::new(),
             family: String::new(),
-            library_dir: String::new(),
             accent: false,
             transparent: true,
             background: lyr_scene::Color::rgb(0.05, 0.06, 0.08),
@@ -434,11 +416,6 @@ impl Inner {
         } else {
             Some(self.background)
         };
-        let library = read_string(settings, KEY_LIBRARY);
-        if library != self.library_dir {
-            self.library_dir = library.clone();
-            self.session.set_library(library);
-        }
     }
 
     /// Rebuild the renderer when the family changes, and keep the artwork.
@@ -687,11 +664,7 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
         DEFAULT_UNSUNG,
     );
     obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
-    obs_data_set_default_string(
-        settings,
-        KEY_LIBRARY.as_ptr() as *const c_char,
-        EMPTY.as_ptr() as *const c_char,
-    );
+
     obs_data_set_default_bool(settings, KEY_ACCENT.as_ptr() as *const c_char, false);
 }
 
@@ -742,12 +715,6 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
         props,
         KEY_IDLE.as_ptr() as *const c_char,
         locale::label("IdleColour", DESC_IDLE),
-    );
-    let _ = obs_properties_add_text(
-        props,
-        KEY_LIBRARY.as_ptr() as *const c_char,
-        locale::label("LocalFolder", DESC_LIBRARY),
-        OBS_TEXT_DEFAULT,
     );
     let _ = obs_properties_add_text(
         props,

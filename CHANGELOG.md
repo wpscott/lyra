@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.1
+
+- The OBS source's **Transparent background** switch now hides the artwork
+  backdrop as well as the panel. It only switched off the panel, so any track
+  whose player published a cover still drew an opaque blurred image and the
+  checkbox appeared to do nothing.
+- The OBS source now centres the lyric block in its rectangle. The layout hung
+  from an anchor at 62 % of the height, so the active line and the lines under it
+  sat well below the middle.
+- The OBS source lost its **Local lyric folder** property. It was a bare path box
+  with no picker, for a library most users do not have, and the plugin's job is
+  the track that is playing. The standalone overlay and the C ABI still take a
+  library directory (`--library`, `library_dir`).
+
 ## 0.2.0
 
 Word-level lyrics, a five-source resolver, caches that survive a restart, and an
