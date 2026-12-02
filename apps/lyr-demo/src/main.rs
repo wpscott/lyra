@@ -157,6 +157,25 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // A package's decorations are files next to its style.json; the renderer
+    // resolves them by the index the style gave them.
+    if let (Some(path), Some(style)) = (&args.style, &style) {
+        let directory = std::path::Path::new(path)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        for (index, decoration) in style.decorations.iter().enumerate() {
+            let file = directory.join(&decoration.image);
+            match std::fs::read(&file) {
+                Ok(bytes) => {
+                    if !renderer.set_sprite(index, &bytes) {
+                        eprintln!("style: {} did not decode", file.display());
+                    }
+                }
+                Err(err) => eprintln!("style: cannot read {}: {err}", file.display()),
+            }
+        }
+    }
 
     let theme = if args.window {
         Theme {

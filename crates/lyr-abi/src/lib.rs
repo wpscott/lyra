@@ -167,6 +167,9 @@ struct Shared {
     style_generation: AtomicU64,
     /// The most recent frame, premultiplied BGRA, top-down.
     frame: Mutex<Option<FrameSlot>>,
+    /// Sprites the caller uploaded, waiting for the runtime thread to decode
+    /// them; the renderer lives on that thread.
+    pending_sprites: Mutex<Vec<(usize, Vec<u8>)>>,
 }
 
 /// One rendered frame, kept so a host can copy it without touching the scene.
@@ -200,6 +203,7 @@ impl Shared {
             style_path: Mutex::new(None),
             style_generation: AtomicU64::new(0),
             frame: Mutex::new(None),
+            pending_sprites: Mutex::new(Vec::new()),
         }
     }
 
@@ -576,6 +580,39 @@ pub unsafe extern "C" fn lyr_style_json(
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer as *mut u8, bytes.len());
         *buffer.add(bytes.len()) = 0;
     }
+    LYR_OK
+}
+/// Upload a sprite for a style package's decoration.
+///
+/// `index` is the decoration's position in the package's `decorations` array.
+/// The bytes are decoded on the runtime thread; a style reload clears the table,
+/// so a host that reloads a package uploads its sprites again.
+///
+/// # Safety
+/// `engine` must be a handle from `lyr_create`; `bytes` must point at `len`
+/// readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lyr_set_sprite(
+    engine: *mut LyrEngine,
+    index: u32,
+    bytes: *const u8,
+    len: u32,
+) -> i32 {
+    let Some(engine) = (unsafe { engine.as_ref() }) else {
+        set_last_error("engine is null");
+        return LYR_E_INVALID;
+    };
+    if bytes.is_null() || len == 0 {
+        set_last_error("sprite bytes are null or empty");
+        return LYR_E_INVALID;
+    }
+    let data = unsafe { std::slice::from_raw_parts(bytes, len as usize) }.to_vec();
+    engine
+        .shared
+        .pending_sprites
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((index as usize, data));
     LYR_OK
 }
 /// Copy the most recent rendered frame into caller memory.
@@ -1149,6 +1186,21 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                 }
             }
 
+            let sprites: Vec<(usize, Vec<u8>)> = {
+                let mut queue = shared
+                    .pending_sprites
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut *queue)
+            };
+            for (index, bytes) in sprites {
+                if !renderer.set_sprite(index, &bytes) {
+                    shared.emit(
+                        LYR_EVENT_ERROR,
+                        serde_json::json!({ "message": format!("sprite {index} did not decode") }),
+                    );
+                }
+            }
             if let Some(bytes) = pending_art.take() {
                 if !renderer.set_artwork(Some(&bytes)) {
                     shared.emit(
@@ -1181,6 +1233,7 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                         if opts.idle.is_some() {
                             styled.idle = option_theme.idle;
                         }
+                        renderer.clear_sprites();
                         styled
                     }
                     None => option_theme.clone(),
@@ -1393,6 +1446,29 @@ mod tests {
         assert_eq!(payload["ruby"][0]["len"], 2);
     }
     /// The offscreen path end to end: a frame appears, and it has pixels.
+    #[test]
+    fn sprite_uploads_are_queued_and_validated() {
+        let mut opts = options();
+        opts.flags = 16;
+        opts.width = 64;
+        opts.height = 32;
+        let engine = unsafe { lyr_create(&opts) };
+        let png = lyr_render::png::encode(1, 1, &[255, 0, 0, 255]);
+        assert_eq!(
+            unsafe { lyr_set_sprite(engine, 0, png.as_ptr(), png.len() as u32) },
+            LYR_OK
+        );
+        // Null and empty payloads are refused rather than queued.
+        assert_eq!(
+            unsafe { lyr_set_sprite(engine, 0, std::ptr::null(), 4) },
+            LYR_E_INVALID
+        );
+        assert_eq!(
+            unsafe { lyr_set_sprite(engine, 0, png.as_ptr(), 0) },
+            LYR_E_INVALID
+        );
+        unsafe { lyr_destroy(engine) };
+    }
     #[test]
     fn an_offscreen_engine_produces_a_frame() {
         let mut opts = options();

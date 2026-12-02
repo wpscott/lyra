@@ -301,6 +301,20 @@ impl Style {
         if let Some(outline) = self.text.outline {
             theme.outline = Some(outline);
         }
+        theme.decorations = self
+            .decorations
+            .iter()
+            .enumerate()
+            .map(|(index, decoration)| lyr_scene::Decoration {
+                image: index,
+                place: place_of(&decoration.anchor),
+                at: at_of(&decoration.anchor),
+                offset_px: decoration.offset_px,
+                size_px: decoration.size_px,
+                over_text: decoration.layer == DecorationLayer::OverText,
+                opacity: decoration.opacity,
+            })
+            .collect();
         if let Some(fill) = self.panel.fill {
             theme.backdrop = Some(fill);
         }
@@ -320,6 +334,36 @@ impl Style {
                 .unwrap_or(100.0)
             / 100.0;
     }
+}
+/// `panel.top-left` -> which box the sprite is positioned against.
+fn place_of(anchor: &str) -> lyr_scene::PlaceBox {
+    let prefix = anchor.split('.').next().unwrap_or("frame");
+    match prefix {
+        "panel" => lyr_scene::PlaceBox::Panel,
+        "line" => lyr_scene::PlaceBox::Line,
+        "block" => lyr_scene::PlaceBox::Block,
+        _ => lyr_scene::PlaceBox::Frame,
+    }
+}
+
+/// `panel.top-left` -> the fraction of the box the sprite hangs from.
+fn at_of(anchor: &str) -> (f32, f32) {
+    let point = anchor.split('.').nth(1).unwrap_or("top-left");
+    let x = if point.contains("left") {
+        0.0
+    } else if point.contains("right") {
+        1.0
+    } else {
+        0.5
+    };
+    let y = if point.contains("top") {
+        0.0
+    } else if point.contains("bottom") {
+        1.0
+    } else {
+        0.5
+    };
+    (x, y)
 }
 fn hex(text: &str) -> Option<Color> {
     let hex = text.trim().trim_start_matches("0x").trim_start_matches('#');
@@ -642,9 +686,7 @@ fn parse_decorations(
             opacity,
         });
     }
-    if !out.is_empty() {
-        warnings.push("decorations are parsed but not drawn yet".into());
-    }
+
     Ok(out)
 }
 
@@ -711,10 +753,11 @@ mod tests {
     fn unsupported_fields_are_reported_not_ignored() {
         let style = Style::from_json(package()).unwrap();
         assert!(style.warnings.iter().any(|w| w.contains("gradient")));
-        assert!(style
-            .warnings
-            .iter()
-            .any(|w| w.contains("decorations are parsed")));
+        assert_eq!(
+            style.to_theme(40.0).decorations.len(),
+            1,
+            "a decoration reaches the theme"
+        );
     }
 
     #[test]

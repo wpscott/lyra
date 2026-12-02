@@ -138,6 +138,15 @@ int32_t lyr_style_json(LyrEngine *engine, char *buffer, uint32_t capacity);
 int32_t lyr_render_frame(LyrEngine *engine, uint32_t width, uint32_t height,
                          int64_t time_ms, uint8_t *bgra, uint32_t stride);
 
+/*
+ * Upload a sprite for a style package decoration; `index` is its position in the
+ * package's `decorations` array. Bytes are PNG or JPEG and are decoded on the
+ * runtime thread. Loading a style clears the table, so upload again after
+ * lyr_reload_style.
+ */
+int32_t lyr_set_sprite(LyrEngine *engine, uint32_t index, const uint8_t *bytes,
+                       uint32_t len);
+
 /* Last error on the calling thread, or NULL. Valid until the next call. */
 const char *lyr_last_error(void);
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.11.0
+
+- Decorations: `Theme::decorations` places sprites against the frame, the panel,
+  the active line or the text block, by the fraction of that box the sprite hangs
+  from. `Cmd::Sprite` carries the backend's slot index, and `Canvas::blit_sprite`
+  draws it bilinearly with an opacity, at the image's own size when the style
+  asks for one.
+- `lyr_set_sprite(engine, index, bytes, len)` uploads an image for a package
+  decoration. Bytes are decoded on the runtime thread; loading a style clears the
+  table so a reload starts clean.
+- `styles/rose-garden` ships a vine and a rose badge anchored to the panel's
+  corners, and the preview tool resolves package-relative image paths — the
+  decoration path works end to end from JSON to pixels.
+- 362 tests.
+
 ## 0.10.0
 
 - Text can be stroked. `Theme::outline` draws a `Cmd::Glyph` with `stroke_px`, and

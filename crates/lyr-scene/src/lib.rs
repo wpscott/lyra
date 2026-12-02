@@ -86,6 +86,52 @@ pub enum Align {
     Right,
 }
 
+/// Which box a decoration is positioned against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaceBox {
+    /// The whole canvas.
+    #[default]
+    Frame,
+    /// The rounded panel, which currently covers the frame.
+    Panel,
+    /// The active line's text box.
+    Line,
+    /// The text block, active line plus the lines after it.
+    Block,
+}
+
+/// A sprite placed against a layout box.
+///
+/// `at` is a fraction of the box: `(0.0, 0.0)` is its top-left and `(1.0, 1.0)`
+/// its bottom-right, so `PlaceBox::Panel` with `(0.0, 0.0)` is the panel's
+/// top-left corner whatever the frame size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Decoration {
+    /// Index into the backend's sprite table.
+    pub image: usize,
+    pub place: PlaceBox,
+    pub at: (f32, f32),
+    pub offset_px: (f32, f32),
+    pub size_px: (f32, f32),
+    /// Drawn under or over the text.
+    pub over_text: bool,
+    pub opacity: f32,
+}
+
+impl Default for Decoration {
+    fn default() -> Self {
+        Self {
+            image: 0,
+            place: PlaceBox::Frame,
+            at: (0.0, 0.0),
+            offset_px: (0.0, 0.0),
+            size_px: (64.0, 64.0),
+            over_text: true,
+            opacity: 1.0,
+        }
+    }
+}
+
 /// Stroke around the glyphs, drawn behind the fill.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Outline {
@@ -148,6 +194,8 @@ pub struct Theme {
     pub shadow: Option<Shadow>,
     /// Stroke drawn behind the fill; `None` keeps the flat look.
     pub outline: Option<Outline>,
+    /// Sprite decorations, positioned against the frame, panel or text boxes.
+    pub decorations: Vec<Decoration>,
     pub align: Align,
     pub margin_px: f32,
     /// How many upcoming lines to show under the active one.
@@ -195,6 +243,7 @@ impl Default for Theme {
             translation_px: 32.0,
             shadow: Some(Shadow::default()),
             outline: None,
+            decorations: Vec::new(),
             align: Align::Center,
             margin_px: 80.0,
             lines_ahead: 1,
@@ -297,6 +346,12 @@ pub enum Cmd {
         rect: Rect,
         color: Color,
     },
+    /// A sprite from the backend's table, drawn at `rect`.
+    Sprite {
+        rect: Rect,
+        image: usize,
+        opacity: f32,
+    },
     /// A panel behind the text: a rounded rectangle, optionally with a border.
     /// A style package describes this; `radius` and `border_px` are in pixels.
     Panel {
@@ -393,7 +448,10 @@ impl Scene {
             .iter()
             .filter(|c| match c {
                 Cmd::Glyph { layer: l, .. } => *l == layer,
-                Cmd::Rect { .. } | Cmd::Panel { .. } | Cmd::Backdrop { .. } => false,
+                Cmd::Rect { .. }
+                | Cmd::Panel { .. }
+                | Cmd::Sprite { .. }
+                | Cmd::Backdrop { .. } => false,
             })
             .collect()
     }
@@ -423,6 +481,14 @@ impl Scene {
                 Cmd::Rect { rect, color } => out.push_str(&format!(
                     "rect {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2}\n",
                     rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a
+                )),
+                Cmd::Sprite {
+                    rect,
+                    image,
+                    opacity,
+                } => out.push_str(&format!(
+                    "sprite {image} {:.1} {:.1} {:.1} {:.1} {:.2}\n",
+                    rect.x, rect.y, rect.w, rect.h, opacity
                 )),
                 Cmd::Panel {
                     rect,
@@ -537,6 +603,9 @@ impl<'a> Builder<'a> {
             });
         }
 
+        // Under-text sprites go above the panel and below the glyphs; the
+        // panel's index is the insertion point.
+        let mut under_index = scene.cmds.len();
         if let Some(backdrop) = self.theme.backdrop {
             let rect = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
             let border = self.theme.panel_border.unwrap_or(Color::TRANSPARENT);
@@ -559,6 +628,7 @@ impl<'a> Builder<'a> {
                     color: backdrop,
                 });
             }
+            under_index = scene.cmds.len();
         }
 
         let Some(idx) = cursor.active(&self.lyrics.lines, time_ms) else {
@@ -581,11 +651,12 @@ impl<'a> Builder<'a> {
         } else {
             self.metrics.line_height_px(ruby_px) + self.theme.line_gap_px * 0.1
         };
+        let line_top = y + ruby_h;
         self.push_line(
             &mut scene,
             LineSlot {
                 line,
-                top: y + ruby_h,
+                top: line_top,
                 time_ms,
                 max_width,
                 karaoke: true,
@@ -635,6 +706,49 @@ impl<'a> Builder<'a> {
                 },
             );
             y += line_h;
+        }
+
+        // Decorations are laid out once the text boxes exist: the active line
+        // sits at `line_top`, the block runs from there to the frame's bottom.
+        let frame_rect = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        let line_rect = Rect::new(
+            margin,
+            line_top,
+            (self.width as f32 - margin * 2.0).max(1.0),
+            line_h,
+        );
+        let block_rect = Rect::new(
+            margin,
+            line_top,
+            (self.width as f32 - margin * 2.0).max(1.0),
+            (self.height as f32 - line_top).max(1.0),
+        );
+        let mut under = Vec::new();
+        for decoration in &self.theme.decorations {
+            let place = match decoration.place {
+                PlaceBox::Frame | PlaceBox::Panel => frame_rect,
+                PlaceBox::Line => line_rect,
+                PlaceBox::Block => block_rect,
+            };
+            // A zero size means "the sprite's own size"; the backend fills it
+            // in when it resolves the image.
+            let width = decoration.size_px.0.max(0.0);
+            let height = decoration.size_px.1.max(0.0);
+            let x = place.x + (place.w - width) * decoration.at.0 + decoration.offset_px.0;
+            let y = place.y + (place.h - height) * decoration.at.1 + decoration.offset_px.1;
+            let cmd = Cmd::Sprite {
+                rect: Rect::new(x, y, width, height),
+                image: decoration.image,
+                opacity: decoration.opacity,
+            };
+            if decoration.over_text {
+                scene.cmds.push(cmd);
+            } else {
+                under.push(cmd);
+            }
+        }
+        if !under.is_empty() {
+            scene.cmds.splice(under_index..under_index, under);
         }
 
         scene
