@@ -86,6 +86,23 @@ pub enum Align {
     Right,
 }
 
+/// Stroke around the glyphs, drawn behind the fill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Outline {
+    /// How far the stroke reaches beyond the glyph edge.
+    pub px: f32,
+    pub color: Color,
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Self {
+            px: 2.0,
+            color: Color::rgb(1.0, 1.0, 1.0),
+        }
+    }
+}
+
 /// Drop shadow for the text pass.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shadow {
@@ -129,6 +146,8 @@ pub struct Theme {
     pub translation: Color,
     pub translation_px: f32,
     pub shadow: Option<Shadow>,
+    /// Stroke drawn behind the fill; `None` keeps the flat look.
+    pub outline: Option<Outline>,
     pub align: Align,
     pub margin_px: f32,
     /// How many upcoming lines to show under the active one.
@@ -175,6 +194,7 @@ impl Default for Theme {
             translation: Color::rgba(0.85, 0.87, 0.92, 0.85),
             translation_px: 32.0,
             shadow: Some(Shadow::default()),
+            outline: None,
             align: Align::Center,
             margin_px: 80.0,
             lines_ahead: 1,
@@ -293,6 +313,9 @@ pub enum Cmd {
         layer: Layer,
         size_px: f32,
         wipe: Option<Wipe>,
+        /// Dilate the glyph by this many pixels before blitting: the stroke
+        /// pass. Zero draws the glyph as is.
+        stroke_px: f32,
     },
 }
 
@@ -430,9 +453,10 @@ impl Scene {
                     color,
                     layer,
                     size_px,
+                    stroke_px,
                     ..
                 } => out.push_str(&format!(
-                    "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2} {:.1}\n",
+                    "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2} {:.1} {:.1}\n",
                     layer,
                     ch,
                     rect.x,
@@ -443,7 +467,8 @@ impl Scene {
                     color.g,
                     color.b,
                     color.a,
-                    size_px
+                    size_px,
+                    stroke_px
                 )),
             }
         }
@@ -813,6 +838,7 @@ impl<'a> Builder<'a> {
                             layer: Layer::Shadow,
                             size_px: size,
                             wipe: None,
+                            stroke_px: 0.0,
                         });
                         x += adv;
                     }
@@ -838,6 +864,26 @@ impl<'a> Builder<'a> {
                         layer: Layer::Shadow,
                         size_px: size,
                         wipe: None,
+                        stroke_px: 0.0,
+                    });
+                    x += adv;
+                }
+            }
+        }
+
+        if let Some(outline) = self.theme.outline {
+            let width = outline.px.max(0.0);
+            if width > 0.0 && outline.color.a > 0.0 {
+                let mut x = x0;
+                for (ch, adv) in text.chars().zip(advances) {
+                    scene.cmds.push(Cmd::Glyph {
+                        rect: Rect::new(x, top, *adv, h),
+                        ch,
+                        color: outline.color,
+                        layer,
+                        size_px: size,
+                        wipe: None,
+                        stroke_px: width,
                     });
                     x += adv;
                 }
@@ -853,6 +899,7 @@ impl<'a> Builder<'a> {
                 layer,
                 size_px: size,
                 wipe,
+                stroke_px: 0.0,
             });
             x += adv;
         }
@@ -1005,6 +1052,44 @@ mod tests {
         builder.build(t, &mut cursor)
     }
 
+    #[test]
+    fn an_outline_adds_one_dilated_glyph_per_character() {
+        let lyrics = lyrics_with_two_lines();
+        let plain = build_at(&lyrics, &Theme::default(), 1500);
+        let stroked = build_at(
+            &lyrics,
+            &Theme {
+                outline: Some(Outline {
+                    px: 2.0,
+                    color: Color::rgb(1.0, 1.0, 1.0),
+                }),
+                ..Theme::default()
+            },
+            1500,
+        );
+        let count = |scene: &Scene| {
+            scene
+                .cmds
+                .iter()
+                .filter(|c| matches!(c, Cmd::Glyph { .. }))
+                .count()
+        };
+        let extra = count(&stroked) - count(&plain);
+        // One dilated blit per character, not a ring of copies: the renderer
+        // dilates the cached mask instead.
+        assert!(
+            extra > 0 && extra < 64,
+            "one stroke glyph per character, saw {extra}"
+        );
+        assert!(
+            stroked.cmds.iter().any(|c| matches!(
+                c,
+                Cmd::Glyph { color, stroke_px, .. }
+                    if *color == Color::rgb(1.0, 1.0, 1.0) && *stroke_px > 0.0
+            )),
+            "the stroke reaches the scene with a width"
+        );
+    }
     #[test]
     fn centring_puts_the_block_in_the_middle() {
         let mut lyrics = Lyrics {

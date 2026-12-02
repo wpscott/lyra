@@ -2,7 +2,7 @@
   "version": 1,
   "name": "Pink Outline",
   "palette": {
-    "sung": ["#FFE3EC", "#F0678F"],
+    "sung": ["#F0678F", "#FFE3EC"],
     "unsung": "#D8A8BCB8",
     "idle": "#FFFFFF40",
     "translation": "#FFFFFFB0"
@@ -12,7 +12,7 @@
     "size_px": 58,
     "glow": 0.25,
     "shadow": false,
-    "outline": { "px": 3, "color": "#FFFFFF" }
+    "outline": { "px": 2, "color": "#FFFFFF" }
   },
   "layout": { "lines_ahead": 0, "anchor": 0.84, "margin_px": 50, "align": "center" }
 }
