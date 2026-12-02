@@ -23,6 +23,7 @@ mod plugin;
 
 #[cfg(has_obs)]
 mod spectrum;
+mod style;
 
 /// Present so the crate is never empty.
 #[cfg(not(has_obs))]

@@ -64,8 +64,10 @@ const KEY_ART_BACKDROP: &[u8] = b"art_backdrop\0";
 const DESC_ART_BACKDROP: &[u8] = b"Show the artwork as background\0";
 const DESC_TRANSPARENT: &[u8] = b"Transparent background (no panel, no artwork)\0";
 const KEY_BACKGROUND: &[u8] = b"background\0";
+const KEY_STYLE: &[u8] = b"style\0";
 const DESC_BACKGROUND: &[u8] = b"Background colour (hidden behind the artwork)\0";
 const DESC_ACCENT: &[u8] = b"Take the sung colour from the artwork\0";
+const DESC_STYLE: &[u8] = b"Style package (colours, panel, stroke, gradient and decorations)\0";
 
 /// A static holding raw pointers needs an explicit `Sync` promise.
 struct SyncInfo(ObsSourceInfo);
@@ -411,6 +413,39 @@ impl Inner {
         self.session
             .set_offset(read_int_raw(settings, KEY_OFFSET, 0));
 
+        // The package is the base: it fills in everything the user has not
+        // overridden below, which is the same precedence the DLL applies.
+        let mut theme = Theme::default();
+        let mut package: Option<(lyr_style::Style, std::path::PathBuf)> = None;
+        let selected = read_int_raw(settings, KEY_STYLE, 0);
+        if selected > 0 {
+            let packages = crate::style::packages();
+            if let Some(package_entry) = crate::style::package_at(&packages, selected) {
+                match lyr_style::Style::from_path(&package_entry.manifest) {
+                    Ok(style) => {
+                        style.apply_to(&mut theme);
+                        let directory = package_entry
+                            .manifest
+                            .parent()
+                            .map(std::path::Path::to_path_buf)
+                            .unwrap_or_default();
+                        package = Some((style, directory));
+                    }
+                    Err(err) => {
+                        let message = format!("style {} failed: {err}", package_entry.name);
+                        if let Ok(text) = std::ffi::CString::new(message) {
+                            blog(
+                                LOG_WARNING,
+                                b"%s\0".as_ptr() as *const c_char,
+                                text.as_ptr(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.theme = theme;
+
         let spec = read_font(settings, KEY_FONT_SPEC);
         self.theme.font_px = if spec.size > 0.0 {
             spec.size
@@ -448,6 +483,42 @@ impl Inner {
         } else {
             Some(self.background)
         };
+
+        // Decoration images live beside the manifest; a missing one is a log
+        // line, not a failed update.
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        renderer.clear_sprites();
+        if let Some((style, directory)) = package {
+            for (index, decoration) in style.decorations.iter().enumerate() {
+                let file = directory.join(&decoration.image);
+                match std::fs::read(&file) {
+                    Ok(bytes) => {
+                        if !renderer.set_sprite(index, &bytes) {
+                            let message = format!("sprite {} did not decode", file.display());
+                            if let Ok(text) = std::ffi::CString::new(message) {
+                                blog(
+                                    LOG_WARNING,
+                                    b"%s\0".as_ptr() as *const c_char,
+                                    text.as_ptr(),
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let message = format!("cannot read {}: {err}", file.display());
+                        if let Ok(text) = std::ffi::CString::new(message) {
+                            blog(
+                                LOG_WARNING,
+                                b"%s\0".as_ptr() as *const c_char,
+                                text.as_ptr(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Rebuild the renderer when the family changes, and keep the artwork.
@@ -666,6 +737,7 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
         EMPTY.as_ptr() as *const c_char,
     );
     obs_data_set_default_int(settings, KEY_OFFSET.as_ptr() as *const c_char, 0);
+    obs_data_set_default_int(settings, KEY_STYLE.as_ptr() as *const c_char, 0);
     let font = obs_data_create();
     if !font.is_null() {
         obs_data_set_string(
@@ -769,6 +841,25 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
         KEY_BACKGROUND.as_ptr() as *const c_char,
         locale::label("BackgroundColour", DESC_BACKGROUND),
     );
+    // Style packages found under the plugin's data directory. The setting stores
+    // an index, so a package renamed on disk falls back to "None" rather than
+    // pointing at someone else's colours.
+    let style = obs_properties_add_list(
+        props,
+        KEY_STYLE.as_ptr() as *const c_char,
+        locale::label("Style", DESC_STYLE),
+        OBS_COMBO_TYPE_LIST,
+        OBS_COMBO_FORMAT_INT,
+    );
+    if let Ok(none) = std::ffi::CString::new(locale::string("StyleNone", "None")) {
+        obs_property_list_add_int(style, none.as_ptr() as *const c_char, 0);
+    }
+    for (index, package) in crate::style::packages().iter().enumerate() {
+        if let Ok(name) = std::ffi::CString::new(package.name.as_str()) {
+            obs_property_list_add_int(style, name.as_ptr() as *const c_char, index as i64 + 1);
+        }
+    }
+
     // Repair buttons: a wrong match has to be removable from the dialog the
     // user already has open, not from a command line while OBS keeps running.
     let _ = obs_properties_add_button2(
@@ -1028,6 +1119,20 @@ pub extern "C" fn obs_module_load() -> bool {
             // Said once at load so the path is discoverable without a playing
             // track; the resolver worker uses the same directory.
             log_info(&format!("lyrics cached under {}", dir.display()));
+        }
+
+        // A user who installed no styles should see that in the log rather than
+        // wonder why the list is empty.
+        let packages = crate::style::packages();
+        let directory = crate::style::directory()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "none".to_string());
+        log_info(&format!(
+            "styles: {} package(s) under {directory}",
+            packages.len()
+        ));
+        for package in &packages {
+            log_info(&format!("style available: {}", package.name));
         }
 
         if std::env::var_os("LYR_OBS_PROPS_SELFTEST").is_some() {
