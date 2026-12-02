@@ -132,6 +132,28 @@ impl Default for Decoration {
     }
 }
 
+/// A two-stop colour ramp across a line of text.
+///
+/// The stops are absolute canvas positions rather than per-glyph ones, so every
+/// glyph of a line samples the same ramp and the colour runs continuously
+/// through the words.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gradient {
+    pub from: Color,
+    pub to: Color,
+    pub x0: f32,
+    pub x1: f32,
+}
+
+impl Gradient {
+    /// The colour at `x`, clamped to the ramp's ends.
+    pub fn at(&self, x: f32) -> Color {
+        let span = (self.x1 - self.x0).max(1.0);
+        let t = ((x - self.x0) / span).clamp(0.0, 1.0);
+        Color::lerp(self.from, self.to, t)
+    }
+}
+
 /// Stroke around the glyphs, drawn behind the fill.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Outline {
@@ -196,6 +218,8 @@ pub struct Theme {
     pub outline: Option<Outline>,
     /// Sprite decorations, positioned against the frame, panel or text boxes.
     pub decorations: Vec<Decoration>,
+    /// Two-stop ramp applied to every line's fill, left to right.
+    pub gradient: Option<(Color, Color)>,
     pub align: Align,
     pub margin_px: f32,
     /// How many upcoming lines to show under the active one.
@@ -244,6 +268,7 @@ impl Default for Theme {
             shadow: Some(Shadow::default()),
             outline: None,
             decorations: Vec::new(),
+            gradient: None,
             align: Align::Center,
             margin_px: 80.0,
             lines_ahead: 1,
@@ -371,6 +396,8 @@ pub enum Cmd {
         /// Dilate the glyph by this many pixels before blitting: the stroke
         /// pass. Zero draws the glyph as is.
         stroke_px: f32,
+        /// Colour ramp over the line, sampled per pixel by the backend.
+        gradient: Option<Gradient>,
     },
 }
 
@@ -953,6 +980,7 @@ impl<'a> Builder<'a> {
                             size_px: size,
                             wipe: None,
                             stroke_px: 0.0,
+                            gradient: None,
                         });
                         x += adv;
                     }
@@ -979,6 +1007,7 @@ impl<'a> Builder<'a> {
                         size_px: size,
                         wipe: None,
                         stroke_px: 0.0,
+                        gradient: None,
                     });
                     x += adv;
                 }
@@ -998,12 +1027,21 @@ impl<'a> Builder<'a> {
                         size_px: size,
                         wipe: None,
                         stroke_px: width,
+                        gradient: None,
                     });
                     x += adv;
                 }
             }
         }
 
+        // A line-wide ramp: every glyph samples the same span, so the colour
+        // runs continuously through the words rather than restarting at each.
+        let gradient = self.theme.gradient.map(|(from, to)| Gradient {
+            from,
+            to,
+            x0,
+            x1: x0 + advances.iter().sum::<f32>(),
+        });
         let mut x = x0;
         for ((ch, adv), color) in text.chars().zip(advances).zip(colors.iter()) {
             scene.cmds.push(Cmd::Glyph {
@@ -1014,6 +1052,7 @@ impl<'a> Builder<'a> {
                 size_px: size,
                 wipe,
                 stroke_px: 0.0,
+                gradient,
             });
             x += adv;
         }
@@ -1166,6 +1205,51 @@ mod tests {
         builder.build(t, &mut cursor)
     }
 
+    #[test]
+    fn a_ramp_is_anchored_to_the_line() {
+        let from = Color::rgb(1.0, 0.0, 0.0);
+        let to = Color::rgb(0.0, 0.0, 1.0);
+        let ramp = Gradient {
+            from,
+            to,
+            x0: 100.0,
+            x1: 300.0,
+        };
+        assert_eq!(ramp.at(100.0), from);
+        assert_eq!(ramp.at(300.0), to);
+        let middle = ramp.at(200.0);
+        assert!((middle.r - 0.5).abs() < 0.01 && (middle.b - 0.5).abs() < 0.01);
+        // Outside the span the ends hold, so a glyph poking past the line does
+        // not wrap to the other colour.
+        assert_eq!(ramp.at(0.0), from);
+        assert_eq!(ramp.at(900.0), to);
+    }
+
+    #[test]
+    fn a_gradient_theme_puts_a_ramp_on_every_glyph() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme {
+            gradient: Some((Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0))),
+            ..Theme::default()
+        };
+        let scene = build_at(&lyrics, &theme, 1500);
+        let ramps: Vec<Gradient> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    gradient: Some(gradient),
+                    ..
+                } => Some(*gradient),
+                _ => None,
+            })
+            .collect();
+        assert!(!ramps.is_empty(), "the fill glyphs carry a ramp");
+        // One span for the whole line, not one per glyph.
+        let first = ramps.first().unwrap();
+        assert!(ramps.iter().all(|r| r.x0 == first.x0 && r.x1 == first.x1));
+        assert!(first.x1 > first.x0);
+    }
     #[test]
     fn an_outline_adds_one_dilated_glyph_per_character() {
         let lyrics = lyrics_with_two_lines();

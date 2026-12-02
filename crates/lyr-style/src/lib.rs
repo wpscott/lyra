@@ -301,6 +301,16 @@ impl Style {
         if let Some(outline) = self.text.outline {
             theme.outline = Some(outline);
         }
+        // Two stops make a ramp. `text.gradient` wins over the palette's sung
+        // stops, because a style that names both means the explicit one.
+        let ramp = if self.text.gradient.len() >= 2 {
+            Some((self.text.gradient[0], self.text.gradient[1]))
+        } else if self.palette.sung.len() >= 2 {
+            Some((self.palette.sung[0], self.palette.sung[1]))
+        } else {
+            None
+        };
+        theme.gradient = ramp;
         theme.decorations = self
             .decorations
             .iter()
@@ -418,12 +428,7 @@ fn parse_palette(
 
     if let Some(field) = object.get("sung") {
         match stops(field) {
-            Some(colors) => {
-                if colors.len() > 1 {
-                    warnings.push("palette.sung: gradients are not drawn yet".into());
-                }
-                palette.sung = colors;
-            }
+            Some(colors) => palette.sung = colors,
             None => warnings.push("palette.sung is not a colour".into()),
         }
     }
@@ -503,12 +508,7 @@ fn parse_text(
     }
     if let Some(gradient) = object.get("gradient") {
         match stops(gradient) {
-            Some(colors) => {
-                if colors.len() > 1 {
-                    warnings.push("text.gradient is not drawn yet".into());
-                }
-                text.gradient = colors;
-            }
+            Some(colors) => text.gradient = colors,
             None => warnings.push("text.gradient is not a colour list".into()),
         }
     }
@@ -750,13 +750,17 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_fields_are_reported_not_ignored() {
+    fn a_gradient_reaches_the_theme() {
         let style = Style::from_json(package()).unwrap();
-        assert!(style.warnings.iter().any(|w| w.contains("gradient")));
-        assert_eq!(
-            style.to_theme(40.0).decorations.len(),
-            1,
-            "a decoration reaches the theme"
+        let theme = style.to_theme(40.0);
+        let (from, to) = theme.gradient.expect("a ramp");
+        assert_eq!(from, hex("#C8324E").unwrap());
+        assert_eq!(to, hex("#E5536B").unwrap());
+        assert_eq!(theme.decorations.len(), 1, "a decoration reaches the theme");
+        assert!(
+            !style.warnings.iter().any(|w| w.contains("gradient")),
+            "a drawn field must not warn: {:?}",
+            style.warnings
         );
     }
 
