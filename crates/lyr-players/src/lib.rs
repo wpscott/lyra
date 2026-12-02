@@ -15,9 +15,9 @@
 #[cfg(windows)]
 mod kugou;
 mod limits;
-mod pattern;
 #[cfg(windows)]
 mod netease;
+mod pattern;
 #[cfg(windows)]
 mod pe;
 #[cfg(windows)]
@@ -79,7 +79,6 @@ pub fn debug_visibility() -> (usize, Vec<String>) {
         .collect();
     (pids.len(), names)
 }
-
 
 /// Read twice, a moment apart, and accept only a pair that agrees.
 ///
@@ -184,7 +183,10 @@ pub extern "C" fn lyr_players_error(buffer: *mut u8, size: usize) -> usize {
 #[cfg(feature = "probe-ffi")]
 #[no_mangle]
 pub extern "C" fn lyr_players_describe(buffer: *mut u8, size: usize) -> usize {
-    let text = LAST_DESCRIPTION.lock().map(|s| s.clone()).unwrap_or_default();
+    let text = LAST_DESCRIPTION
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
     let bytes = text.as_bytes();
     let count = bytes.len().min(size.saturating_sub(1));
     unsafe {

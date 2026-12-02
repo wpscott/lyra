@@ -57,7 +57,10 @@ pub struct MemoryCache {
 
 impl MemoryCache {
     pub fn new(capacity: usize) -> Self {
-        Self { capacity, ..Self::default() }
+        Self {
+            capacity,
+            ..Self::default()
+        }
     }
 
     pub fn capacity(&self) -> usize {
@@ -141,7 +144,9 @@ impl MemoryCache {
     /// Forget one track, for a match the user says is wrong.
     pub fn remove(&mut self, key: &TrackKey) {
         let hash = cache::hash(key);
-        let Some(&slot) = self.index.get(&hash) else { return };
+        let Some(&slot) = self.index.get(&hash) else {
+            return;
+        };
         if self.slots[slot].key != *key {
             return;
         }
@@ -203,7 +208,9 @@ impl MemoryCache {
     }
 
     fn evict_oldest(&mut self) -> bool {
-        let Some(slot) = self.oldest else { return false };
+        let Some(slot) = self.oldest else {
+            return false;
+        };
         self.unlink(slot);
         self.index.remove(&self.slots[slot].hash);
         // Keep the slot for reuse rather than shrinking the arena.
@@ -296,7 +303,10 @@ mod tests {
         cache.put(&key("a"), entry("first"));
         cache.put(&key("a"), entry("second"));
         assert_eq!(cache.len(), 1);
-        assert_eq!(cache.get(&key("a")).map(|e| e.detail.as_str()), Some("second"));
+        assert_eq!(
+            cache.get(&key("a")).map(|e| e.detail.as_str()),
+            Some("second")
+        );
     }
 
     #[test]
@@ -324,7 +334,11 @@ mod tests {
             cache.put(&key(&format!("t{index}")), entry("x"));
         }
         assert_eq!(cache.len(), 2);
-        assert!(cache.slots.len() <= 4, "arena grew to {}", cache.slots.len());
+        assert!(
+            cache.slots.len() <= 4,
+            "arena grew to {}",
+            cache.slots.len()
+        );
     }
 
     #[test]

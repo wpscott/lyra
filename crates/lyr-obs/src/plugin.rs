@@ -143,7 +143,10 @@ enum Lookup {
 impl Lookup {
     fn notice(self) -> Option<String> {
         match self {
-            Lookup::Idle => Some(locale::string("NoticeWaiting", "waiting for a media session")),
+            Lookup::Idle => Some(locale::string(
+                "NoticeWaiting",
+                "waiting for a media session",
+            )),
             Lookup::Looking => Some(locale::string("NoticeLooking", "looking up lyrics")),
             Lookup::Missing => Some(locale::string("NoticeMissing", "no synced lyrics found")),
             Lookup::Found => None,
@@ -204,46 +207,51 @@ impl Session {
         let (request_tx, request_rx) = mpsc::channel::<Request>();
         let (result_tx, result_rx) = mpsc::channel::<Option<lyr_resolve::Resolved>>();
         let library = self.library_dir.clone();
-        let spawned = std::thread::Builder::new().name("lyr-obs-resolve".into()).spawn(move || {
-            let mut resolver = lyr_resolve::Resolver::new().with_network();
-            // The plugin keeps its own cache, so repairing a lyric in OBS leaves
-            // the desktop overlay alone and vice versa. The path needs no
-            // configuration: it sits beside the standalone cache.
+        let spawned = std::thread::Builder::new()
+            .name("lyr-obs-resolve".into())
+            .spawn(move || {
+                let mut resolver = lyr_resolve::Resolver::new().with_network();
+                // The plugin keeps its own cache, so repairing a lyric in OBS leaves
+                // the desktop overlay alone and vice versa. The path needs no
+                // configuration: it sits beside the standalone cache.
 
-        if let Some(dir) = lyr_resolve::cache::obs_dir() {
-                let message = format!("lyrics cached under {}", dir.display());
-                if let Ok(text) = std::ffi::CString::new(message) {
-                    unsafe {
-                        blog(LOG_INFO, b"%s\0".as_ptr() as *const c_char, text.as_ptr());
+                if let Some(dir) = lyr_resolve::cache::obs_dir() {
+                    let message = format!("lyrics cached under {}", dir.display());
+                    if let Ok(text) = std::ffi::CString::new(message) {
+                        unsafe {
+                            blog(LOG_INFO, b"%s\0".as_ptr() as *const c_char, text.as_ptr());
+                        }
+                    }
+                    resolver = resolver.with_cache_dir(dir);
+                }
+                if !library.is_empty() {
+                    resolver = resolver.with_local_dir(&library);
+                }
+                while let Ok(request) = request_rx.recv() {
+                    let found = match request {
+                        Request::Resolve(key) => resolver.resolve(&key).ok().flatten(),
+                        Request::Forget(key) => {
+                            // Drop the wrong lyric and refuse it, then look again so
+                            // the next best source can answer immediately.
+                            let refused = resolver.forget(&key);
+                            eprintln!(
+                                "lyr-obs: forgot {} - {} ({refused:?})",
+                                key.artist, key.title
+                            );
+                            resolver.resolve(&key).ok().flatten()
+                        }
+                        Request::Allow(key) => {
+                            let needle = format!("{} - {}", key.title, key.artist);
+                            let allowed = resolver.allow(&needle);
+                            eprintln!("lyr-obs: allowed {} again ({allowed:?})", needle);
+                            resolver.resolve(&key).ok().flatten()
+                        }
+                    };
+                    if result_tx.send(found).is_err() {
+                        break;
                     }
                 }
-                resolver = resolver.with_cache_dir(dir);
-            }
-            if !library.is_empty() {
-                resolver = resolver.with_local_dir(&library);
-            }
-            while let Ok(request) = request_rx.recv() {
-                let found = match request {
-                    Request::Resolve(key) => resolver.resolve(&key).ok().flatten(),
-                    Request::Forget(key) => {
-                        // Drop the wrong lyric and refuse it, then look again so
-                        // the next best source can answer immediately.
-                        let refused = resolver.forget(&key);
-                        eprintln!("lyr-obs: forgot {} - {} ({refused:?})", key.artist, key.title);
-                        resolver.resolve(&key).ok().flatten()
-                    }
-                    Request::Allow(key) => {
-                        let needle = format!("{} - {}", key.title, key.artist);
-                        let allowed = resolver.allow(&needle);
-                        eprintln!("lyr-obs: allowed {} again ({allowed:?})", needle);
-                        resolver.resolve(&key).ok().flatten()
-                    }
-                };
-                if result_tx.send(found).is_err() {
-                    break;
-                }
-            }
-        });
+            });
         if spawned.is_ok() {
             self.request_tx = Some(request_tx);
             self.result_rx = Some(result_rx);
@@ -288,8 +296,14 @@ impl Session {
                             }
                         }
                     }
-                    Ok(lyr_smtc::Event::Position { position_ms, updated_filetime, playing, rate }) => {
-                        let age_us = lyr_smtc::age_us_from(updated_filetime, lyr_smtc::filetime_now());
+                    Ok(lyr_smtc::Event::Position {
+                        position_ms,
+                        updated_filetime,
+                        playing,
+                        rate,
+                    }) => {
+                        let age_us =
+                            lyr_smtc::age_us_from(updated_filetime, lyr_smtc::filetime_now());
                         self.clock.observe_age(position_ms, age_us, playing, rate);
                     }
                     Ok(lyr_smtc::Event::Artwork { bytes, .. }) => out.artwork = Some(bytes),
@@ -308,7 +322,11 @@ impl Session {
             while let Ok(found) = results.try_recv() {
                 match found {
                     Some(found) => {
-                        eprintln!("lyr-obs: resolved {} lines from {}", found.lyrics.len(), found.source.as_str());
+                        eprintln!(
+                            "lyr-obs: resolved {} lines from {}",
+                            found.lyrics.len(),
+                            found.source.as_str()
+                        );
                         self.lookup = Lookup::Found;
                         self.lyrics = Some(Arc::new(found.lyrics));
                         self.cursor = Cursor::new();
@@ -350,7 +368,8 @@ impl Session {
 
 impl Inner {
     fn new(width: u32, height: u32) -> Self {
-        let renderer = FontSource::system().and_then(|source| Renderer::new(width, height, &source).ok());
+        let renderer =
+            FontSource::system().and_then(|source| Renderer::new(width, height, &source).ok());
         let theme = Theme {
             font_px: (height as f32 * 0.11).clamp(16.0, 160.0),
             backdrop: None,
@@ -381,7 +400,8 @@ impl Inner {
         if settings.is_null() {
             return;
         }
-        self.session.set_offset(read_int_raw(settings, KEY_OFFSET, 0));
+        self.session
+            .set_offset(read_int_raw(settings, KEY_OFFSET, 0));
 
         let spec = read_font(settings, KEY_FONT_SPEC);
         self.theme.font_px = if spec.size > 0.0 {
@@ -405,10 +425,15 @@ impl Inner {
         self.apply_family(&spec.face, spec.bold, spec.italic);
         self.accent = read_bool(settings, KEY_ACCENT);
         self.transparent = read_bool(settings, KEY_TRANSPARENT);
-        self.background = color_from_bgr(read_int_raw(settings, KEY_BACKGROUND, DEFAULT_BACKGROUND));
+        self.background =
+            color_from_bgr(read_int_raw(settings, KEY_BACKGROUND, DEFAULT_BACKGROUND));
         // A panel behind the text is a backdrop; without one the canvas keeps
         // its zero alpha and OBS composites the source over whatever is below.
-        self.theme.backdrop = if self.transparent { None } else { Some(self.background) };
+        self.theme.backdrop = if self.transparent {
+            None
+        } else {
+            Some(self.background)
+        };
         let library = read_string(settings, KEY_LIBRARY);
         if library != self.library_dir {
             self.library_dir = library.clone();
@@ -486,7 +511,9 @@ impl Inner {
     /// Rasterise and upload. Called inside the graphics context.
     unsafe fn draw(&mut self, effect: *mut c_void) {
         let now = self.session.position_ms();
-        let Some(renderer) = &mut self.renderer else { return };
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
 
         let notice = self.session.notice();
         let scene = {
@@ -507,7 +534,11 @@ impl Inner {
 
         // libobs blends straight alpha; the canvas is premultiplied.
         self.bgra.resize((width * height * 4) as usize, 0);
-        for (dst, src) in self.bgra.chunks_exact_mut(4).zip(canvas.pixels.chunks_exact(4)) {
+        for (dst, src) in self
+            .bgra
+            .chunks_exact_mut(4)
+            .zip(canvas.pixels.chunks_exact(4))
+        {
             let alpha = src[3];
             if alpha == 0 {
                 dst.fill(0);
@@ -524,7 +555,8 @@ impl Inner {
             if !self.texture.is_null() {
                 gs_texture_destroy(self.texture);
             }
-            self.texture = gs_texture_create(width, height, GS_BGRA, 1, std::ptr::null(), GS_DYNAMIC);
+            self.texture =
+                gs_texture_create(width, height, GS_BGRA, 1, std::ptr::null(), GS_DYNAMIC);
             self.texture_size = (width, height);
         }
         if self.texture.is_null() {
@@ -560,7 +592,12 @@ unsafe fn lock_source(data: *mut c_void) -> Option<std::sync::MutexGuard<'static
         return None;
     }
     let source = &*(data as *const Source);
-    Some(source.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    Some(
+        source
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    )
 }
 
 unsafe extern "C" fn source_name(_type_data: *mut c_void) -> *const c_char {
@@ -575,7 +612,9 @@ unsafe extern "C" fn source_create(settings: *mut c_void, _source: *mut c_void) 
         inner.apply_settings(settings);
         inner.apply_art(&read_string(settings, KEY_ART));
         inner.refresh_accent();
-        Box::into_raw(Box::new(Source { inner: std::sync::Mutex::new(inner) })) as *mut c_void
+        Box::into_raw(Box::new(Source {
+            inner: std::sync::Mutex::new(inner),
+        })) as *mut c_void
     }));
     result.unwrap_or(std::ptr::null_mut())
 }
@@ -586,7 +625,10 @@ unsafe extern "C" fn source_destroy(data: *mut c_void) {
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let source = Box::from_raw(data as *mut Source);
-        let mut inner = source.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut inner = source
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some((mut watcher, _)) = inner.session.watcher.take() {
             watcher.stop();
         }
@@ -615,21 +657,41 @@ unsafe extern "C" fn source_height(data: *mut c_void) -> u32 {
 unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_int(settings, KEY_WIDTH.as_ptr() as *const c_char, 1280);
     obs_data_set_default_int(settings, KEY_HEIGHT.as_ptr() as *const c_char, 300);
-    obs_data_set_default_string(settings, KEY_ART.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
+    obs_data_set_default_string(
+        settings,
+        KEY_ART.as_ptr() as *const c_char,
+        EMPTY.as_ptr() as *const c_char,
+    );
     obs_data_set_default_int(settings, KEY_OFFSET.as_ptr() as *const c_char, 0);
     let font = obs_data_create();
     if !font.is_null() {
-        obs_data_set_string(font, FONT_FACE.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
+        obs_data_set_string(
+            font,
+            FONT_FACE.as_ptr() as *const c_char,
+            EMPTY.as_ptr() as *const c_char,
+        );
         obs_data_set_int(font, FONT_SIZE.as_ptr() as *const c_char, 0);
-        obs_data_set_string(font, FONT_STYLE.as_ptr() as *const c_char, b"Regular\0".as_ptr() as *const c_char);
+        obs_data_set_string(
+            font,
+            FONT_STYLE.as_ptr() as *const c_char,
+            b"Regular\0".as_ptr() as *const c_char,
+        );
         obs_data_set_int(font, FONT_FLAGS.as_ptr() as *const c_char, 0);
         obs_data_set_default_obj(settings, KEY_FONT_SPEC.as_ptr() as *const c_char, font);
         obs_data_release(font);
     }
     obs_data_set_default_int(settings, KEY_SUNG.as_ptr() as *const c_char, DEFAULT_SUNG);
-    obs_data_set_default_int(settings, KEY_UNSUNG.as_ptr() as *const c_char, DEFAULT_UNSUNG);
+    obs_data_set_default_int(
+        settings,
+        KEY_UNSUNG.as_ptr() as *const c_char,
+        DEFAULT_UNSUNG,
+    );
     obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
-    obs_data_set_default_string(settings, KEY_LIBRARY.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
+    obs_data_set_default_string(
+        settings,
+        KEY_LIBRARY.as_ptr() as *const c_char,
+        EMPTY.as_ptr() as *const c_char,
+    );
     obs_data_set_default_bool(settings, KEY_ACCENT.as_ptr() as *const c_char, false);
 }
 
@@ -666,9 +728,21 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
         KEY_FONT_SPEC.as_ptr() as *const c_char,
         locale::label("Font", DESC_FONT_SPEC),
     );
-    let _ = obs_properties_add_color(props, KEY_SUNG.as_ptr() as *const c_char, locale::label("SungColour", DESC_SUNG));
-    let _ = obs_properties_add_color(props, KEY_UNSUNG.as_ptr() as *const c_char, locale::label("UnsungColour", DESC_UNSUNG));
-    let _ = obs_properties_add_color(props, KEY_IDLE.as_ptr() as *const c_char, locale::label("IdleColour", DESC_IDLE));
+    let _ = obs_properties_add_color(
+        props,
+        KEY_SUNG.as_ptr() as *const c_char,
+        locale::label("SungColour", DESC_SUNG),
+    );
+    let _ = obs_properties_add_color(
+        props,
+        KEY_UNSUNG.as_ptr() as *const c_char,
+        locale::label("UnsungColour", DESC_UNSUNG),
+    );
+    let _ = obs_properties_add_color(
+        props,
+        KEY_IDLE.as_ptr() as *const c_char,
+        locale::label("IdleColour", DESC_IDLE),
+    );
     let _ = obs_properties_add_text(
         props,
         KEY_LIBRARY.as_ptr() as *const c_char,
@@ -681,7 +755,11 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
         locale::label("ArtworkFile", DESC_ART),
         OBS_TEXT_DEFAULT,
     );
-    let _ = obs_properties_add_bool(props, KEY_ACCENT.as_ptr() as *const c_char, locale::label("AccentColour", DESC_ACCENT));
+    let _ = obs_properties_add_bool(
+        props,
+        KEY_ACCENT.as_ptr() as *const c_char,
+        locale::label("AccentColour", DESC_ACCENT),
+    );
     let _ = obs_properties_add_bool(
         props,
         KEY_TRANSPARENT.as_ptr() as *const c_char,
@@ -718,13 +796,21 @@ unsafe fn log_info(message: &str) {
 }
 
 /// Ask the worker to forget the playing track, then resolve it again.
-unsafe extern "C" fn forget_current(_props: *mut c_void, _property: *mut c_void, data: *mut c_void) -> bool {
+unsafe extern "C" fn forget_current(
+    _props: *mut c_void,
+    _property: *mut c_void,
+    data: *mut c_void,
+) -> bool {
     let _ = catch_unwind(AssertUnwindSafe(|| send_repair(data, Request::Forget)));
     true
 }
 
 /// Clear the refusals recorded for the playing track.
-unsafe extern "C" fn allow_current(_props: *mut c_void, _property: *mut c_void, data: *mut c_void) -> bool {
+unsafe extern "C" fn allow_current(
+    _props: *mut c_void,
+    _property: *mut c_void,
+    data: *mut c_void,
+) -> bool {
     let _ = catch_unwind(AssertUnwindSafe(|| send_repair(data, Request::Allow)));
     true
 }
@@ -833,7 +919,6 @@ fn color_from_bgr(value: i64) -> lyr_scene::Color {
     )
 }
 
-
 unsafe fn read_string(settings: *mut c_void, key: &[u8]) -> String {
     if settings.is_null() {
         return String::new();
@@ -842,7 +927,9 @@ unsafe fn read_string(settings: *mut c_void, key: &[u8]) -> String {
     if text.is_null() {
         return String::new();
     }
-    std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
+    std::ffi::CStr::from_ptr(text)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// What OBS's font dialog stores: face, style, size and flags.
@@ -854,7 +941,12 @@ struct FontSpec {
 }
 
 unsafe fn read_font(settings: *mut c_void, key: &[u8]) -> FontSpec {
-    let mut spec = FontSpec { face: String::new(), size: 0.0, bold: false, italic: false };
+    let mut spec = FontSpec {
+        face: String::new(),
+        size: 0.0,
+        bold: false,
+        italic: false,
+    };
     if settings.is_null() {
         return spec;
     }
@@ -907,7 +999,9 @@ unsafe fn report_host_version() {
     if version.is_null() {
         return;
     }
-    let version = std::ffi::CStr::from_ptr(version).to_string_lossy().into_owned();
+    let version = std::ffi::CStr::from_ptr(version)
+        .to_string_lossy()
+        .into_owned();
     if version.starts_with("30.") {
         return;
     }
@@ -918,7 +1012,11 @@ unsafe fn report_host_version() {
         "lyric_obs was built against OBS 30; host is {version}. The source ABI is unchanged, so this is informational."
     );
     if let Ok(text) = std::ffi::CString::new(message) {
-        blog(crate::obs::LOG_INFO, b"%s\0".as_ptr() as *const c_char, text.as_ptr());
+        blog(
+            crate::obs::LOG_INFO,
+            b"%s\0".as_ptr() as *const c_char,
+            text.as_ptr(),
+        );
     }
 }
 

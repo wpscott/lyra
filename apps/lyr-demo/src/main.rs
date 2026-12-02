@@ -10,8 +10,8 @@
 
 use std::process::ExitCode;
 
-use lyr_render::{FontSource, Renderer};
 use lyr_clock::MediaClock;
+use lyr_render::{FontSource, Renderer};
 use lyr_scene::{Align, Builder, Color, Shadow, Theme};
 
 struct Args {
@@ -82,7 +82,9 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            let options = lyr_parse::ParseOptions { merge_translations: !args.no_translations };
+            let options = lyr_parse::ParseOptions {
+                merge_translations: !args.no_translations,
+            };
             match lyr_parse::parse_with_options(&text, lyr_parse::detect(&text), options) {
                 Ok(lyrics) => lyrics,
                 Err(err) => {
@@ -97,13 +99,15 @@ fn main() -> ExitCode {
 
     let source = match (&args.font, &args.font_family) {
         (Some(path), _) => FontSource::new(path),
-        (None, Some(family)) => match FontSource::styled(family, args.font_bold, args.font_italic) {
-            Some(source) => source,
-            None => {
-                eprintln!("error: no font family {family:?} on this machine");
-                return ExitCode::from(1);
+        (None, Some(family)) => {
+            match FontSource::styled(family, args.font_bold, args.font_italic) {
+                Some(source) => source,
+                None => {
+                    eprintln!("error: no font family {family:?} on this machine");
+                    return ExitCode::from(1);
+                }
             }
-        },
+        }
         (None, None) => match FontSource::system() {
             Some(source) => source,
             None => {
@@ -141,7 +145,11 @@ fn main() -> ExitCode {
             font_px: (args.height as f32 * 0.078).clamp(24.0, 96.0),
             backdrop: Some(panel),
             align: Align::Center,
-            shadow: if args.shadow == "none" { None } else { Some(Shadow::default()) },
+            shadow: if args.shadow == "none" {
+                None
+            } else {
+                Some(Shadow::default())
+            },
             ..Theme::default()
         }
     };
@@ -174,24 +182,24 @@ fn main() -> ExitCode {
 
     if args.window {
         return match run_window(
-        lyrics,
-        &source,
-        RunOptions {
-            width: args.width,
-            height: args.height,
-            theme,
-            seconds: args.seconds,
-            follow: args.follow,
-            auto,
-            cache_dir: args.cache.as_deref(),
-            library_dir: args.library.as_deref(),
-            art: args.art.as_deref(),
-            monitor: args.monitor,
-            accent: args.accent,
-            frame: args.frame.as_deref(),
-            frame_at: args.frame_at,
-        },
-    ) {
+            lyrics,
+            &source,
+            RunOptions {
+                width: args.width,
+                height: args.height,
+                theme,
+                seconds: args.seconds,
+                follow: args.follow,
+                auto,
+                cache_dir: args.cache.as_deref(),
+                library_dir: args.library.as_deref(),
+                art: args.art.as_deref(),
+                monitor: args.monitor,
+                accent: args.accent,
+                frame: args.frame.as_deref(),
+                frame_at: args.frame_at,
+            },
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
@@ -241,13 +249,18 @@ fn main() -> ExitCode {
             p95,
             samples[samples.len() - 1],
             1000.0 / mean,
-            if renderer.has_artwork() { "artwork" } else { "no artwork" }
+            if renderer.has_artwork() {
+                "artwork"
+            } else {
+                "no artwork"
+            }
         );
         return ExitCode::SUCCESS;
     }
 
     let metrics = renderer.metrics();
-    let builder = Builder::new(&lyrics, &theme, &metrics, args.width, args.height).with_notice(args.notice.as_deref());
+    let builder = Builder::new(&lyrics, &theme, &metrics, args.width, args.height)
+        .with_notice(args.notice.as_deref());
     let mut cursor = lyrics.cursor();
     let scene = builder.build(args.at, &mut cursor);
     renderer.render(&scene);
@@ -291,7 +304,9 @@ fn parse_args() -> Result<Option<Args>, String> {
         Some(first) if first == "--help" || first == "-h" => {
             println!("usage: lyr-demo [lyrics-file] [--at MS] [--out PNG] [--width N] [--height N] [--font PATH]");
             println!();
-            println!("       [--art PATH] [--notice TEXT] [--backdrop light|dark|none] [--shadow none]");
+            println!(
+                "       [--art PATH] [--notice TEXT] [--backdrop light|dark|none] [--shadow none]"
+            );
             println!("       [--window [--follow [--seconds N]]] [--cache DIR] [--library DIR] [--bench N]");
             println!();
             println!("without a file, --window --follow resolves lyrics for the playing track");
@@ -338,7 +353,12 @@ fn parse_args() -> Result<Option<Args>, String> {
     let collected: Vec<String> = args.collect();
     let mut i = 0;
     while i < collected.len() {
-        let value = || collected.get(i + 1).cloned().ok_or_else(|| format!("{} needs a value", collected[i]));
+        let value = || {
+            collected
+                .get(i + 1)
+                .cloned()
+                .ok_or_else(|| format!("{} needs a value", collected[i]))
+        };
         match collected[i].as_str() {
             "--at" => {
                 out.at = value()?.parse().map_err(|_| "bad --at value".to_string())?;
@@ -349,11 +369,15 @@ fn parse_args() -> Result<Option<Args>, String> {
                 i += 2;
             }
             "--width" => {
-                out.width = value()?.parse().map_err(|_| "bad --width value".to_string())?;
+                out.width = value()?
+                    .parse()
+                    .map_err(|_| "bad --width value".to_string())?;
                 i += 2;
             }
             "--height" => {
-                out.height = value()?.parse().map_err(|_| "bad --height value".to_string())?;
+                out.height = value()?
+                    .parse()
+                    .map_err(|_| "bad --height value".to_string())?;
                 i += 2;
             }
             "--font-family" => {
@@ -364,7 +388,11 @@ fn parse_args() -> Result<Option<Args>, String> {
                 out.font_bold = match value()?.to_ascii_lowercase().as_str() {
                     "bold" => true,
                     "normal" => false,
-                    other => return Err(format!("--font-weight expects bold or normal, got {other:?}")),
+                    other => {
+                        return Err(format!(
+                            "--font-weight expects bold or normal, got {other:?}"
+                        ))
+                    }
                 };
                 i += 2;
             }
@@ -372,12 +400,20 @@ fn parse_args() -> Result<Option<Args>, String> {
                 out.font_italic = match value()?.to_ascii_lowercase().as_str() {
                     "italic" => true,
                     "normal" => false,
-                    other => return Err(format!("--font-style expects italic or normal, got {other:?}")),
+                    other => {
+                        return Err(format!(
+                            "--font-style expects italic or normal, got {other:?}"
+                        ))
+                    }
                 };
                 i += 2;
             }
             "--font-size" => {
-                out.font_px = Some(value()?.parse::<f32>().map_err(|_| "--font-size needs a number".to_string())?);
+                out.font_px = Some(
+                    value()?
+                        .parse::<f32>()
+                        .map_err(|_| "--font-size needs a number".to_string())?,
+                );
                 i += 2;
             }
             "--sung" => {
@@ -417,7 +453,9 @@ fn parse_args() -> Result<Option<Args>, String> {
                 i += 2;
             }
             "--frame-at" => {
-                out.frame_at = value()?.parse().map_err(|_| "--frame-at needs seconds".to_string())?;
+                out.frame_at = value()?
+                    .parse()
+                    .map_err(|_| "--frame-at needs seconds".to_string())?;
                 i += 2;
             }
             "--spectrum" => {
@@ -425,11 +463,19 @@ fn parse_args() -> Result<Option<Args>, String> {
                 i += 2;
             }
             "--glow" => {
-                out.glow = Some(value()?.parse::<f32>().map_err(|_| "--glow needs a number".to_string())?);
+                out.glow = Some(
+                    value()?
+                        .parse::<f32>()
+                        .map_err(|_| "--glow needs a number".to_string())?,
+                );
                 i += 2;
             }
             "--feather" => {
-                out.feather = Some(value()?.parse::<f32>().map_err(|_| "--feather needs a number".to_string())?);
+                out.feather = Some(
+                    value()?
+                        .parse::<f32>()
+                        .map_err(|_| "--feather needs a number".to_string())?,
+                );
                 i += 2;
             }
             "--accent" => {
@@ -441,11 +487,17 @@ fn parse_args() -> Result<Option<Args>, String> {
                 i += 1;
             }
             "--monitor" => {
-                out.monitor = value()?.parse::<u32>().map_err(|_| "--monitor needs a number".to_string())?;
+                out.monitor = value()?
+                    .parse::<u32>()
+                    .map_err(|_| "--monitor needs a number".to_string())?;
                 i += 2;
             }
             "--bench" => {
-                out.bench = Some(value()?.parse::<u32>().map_err(|_| "--bench needs a frame count".to_string())?);
+                out.bench = Some(
+                    value()?
+                        .parse::<u32>()
+                        .map_err(|_| "--bench needs a frame count".to_string())?,
+                );
                 i += 2;
             }
             "--notice" => {
@@ -465,7 +517,11 @@ fn parse_args() -> Result<Option<Args>, String> {
                 i += 2;
             }
             "--seconds" => {
-                out.seconds = Some(value()?.parse().map_err(|_| "bad --seconds value".to_string())?);
+                out.seconds = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "bad --seconds value".to_string())?,
+                );
                 i += 2;
             }
             other => return Err(format!("unknown argument: {other}")),
@@ -620,7 +676,11 @@ fn run_window(
 
     println!(
         "overlay running{}, press Esc to stop",
-        if follow { " (following the media session)" } else { "" }
+        if follow {
+            " (following the media session)"
+        } else {
+            ""
+        }
     );
     loop {
         if !overlay.pump() {
@@ -634,7 +694,11 @@ fn run_window(
         if let Some((_, events)) = &watcher {
             match events.recv_timeout(Duration::from_millis(0)) {
                 Ok(Event::Session(info)) => {
-                    let title = if info.title.is_empty() { "(untitled)" } else { &info.title };
+                    let title = if info.title.is_empty() {
+                        "(untitled)"
+                    } else {
+                        &info.title
+                    };
                     println!("now playing: {title} / {}", info.artist);
                     if auto {
                         let key = TrackKey {
@@ -651,7 +715,12 @@ fn run_window(
                         }
                     }
                 }
-                Ok(Event::Position { position_ms, updated_filetime, playing, rate }) => {
+                Ok(Event::Position {
+                    position_ms,
+                    updated_filetime,
+                    playing,
+                    rate,
+                }) => {
                     let age_us = age_us_from(updated_filetime, filetime_now());
                     clock.observe_age(position_ms, age_us, playing, rate);
                 }
@@ -694,7 +763,8 @@ fn run_window(
 
         let t = clock.position_ms();
         let scene = {
-            let builder = Builder::new(&lyrics, &theme, &metrics, width, height).with_notice(lookup.notice());
+            let builder =
+                Builder::new(&lyrics, &theme, &metrics, width, height).with_notice(lookup.notice());
             builder.build(t, &mut cursor)
         };
         renderer.render(&scene);
@@ -704,8 +774,13 @@ fn run_window(
         if let Some(path) = frame {
             if started.elapsed() >= Duration::from_secs(frame_at) && lookup == Lookup::Found {
                 let rgba = renderer.canvas().to_rgba();
-                lyr_render::png::write_file(path, width, height, &rgba).map_err(|e| e.to_string())?;
-                println!("wrote {path} at {:.1}s (line {:?})", started.elapsed().as_secs_f32(), scene.line_index);
+                lyr_render::png::write_file(path, width, height, &rgba)
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "wrote {path} at {:.1}s (line {:?})",
+                    started.elapsed().as_secs_f32(),
+                    scene.line_index
+                );
                 break;
             }
         }
@@ -732,7 +807,14 @@ fn write_spectrum(path: &str, width: u32, height: u32) -> Result<(), String> {
     for i in 0..8192 {
         let t = i as f32 / 48_000.0;
         let mut sample = 0.0;
-        for (hz, gain) in [(110.0, 0.9), (220.0, 0.7), (440.0, 0.5), (880.0, 0.35), (1760.0, 0.2), (3520.0, 0.12)] {
+        for (hz, gain) in [
+            (110.0, 0.9),
+            (220.0, 0.7),
+            (440.0, 0.5),
+            (880.0, 0.35),
+            (1760.0, 0.2),
+            (3520.0, 0.12),
+        ] {
             sample += (std::f32::consts::TAU * hz * t).sin() * gain;
         }
         samples.push(sample * 0.25);
@@ -741,9 +823,16 @@ fn write_spectrum(path: &str, width: u32, height: u32) -> Result<(), String> {
     analyzer.tick();
 
     let mut canvas = lyr_render::Canvas::new(width, height);
-    lyr_render::spectrum::draw_bars(&mut canvas, analyzer.bands(), &lyr_render::spectrum::Bars::default());
+    lyr_render::spectrum::draw_bars(
+        &mut canvas,
+        analyzer.bands(),
+        &lyr_render::spectrum::Bars::default(),
+    );
     let rgba = canvas.to_rgba();
     lyr_render::png::write_file(path, width, height, &rgba).map_err(|e| e.to_string())?;
-    println!("wrote {path} ({width}x{height}, {} bands)", analyzer.bands().len());
+    println!(
+        "wrote {path} ({width}x{height}, {} bands)",
+        analyzer.bands().len()
+    );
     Ok(())
 }

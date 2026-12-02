@@ -9,9 +9,9 @@
 #![allow(unsafe_code)]
 
 use crate::limits::Timeline;
+use crate::pattern::{self, Pattern};
 use crate::pe::{self, PeBuild};
 use crate::process::{Module, Process};
-use crate::pattern::{self, Pattern};
 use crate::TimelineReader;
 
 const PLAYER_MODULE: &str = "kgplayer.dll";
@@ -126,8 +126,10 @@ impl Reader {
             .ok_or_else(|| {
                 format!(
                     "unknown KuGou build (kgplayer {:08x}/{} kugou {:08x}/{})",
-                    loaded_player.timestamp, loaded_player.image_size,
-                    loaded_duration.timestamp, loaded_duration.image_size
+                    loaded_player.timestamp,
+                    loaded_player.image_size,
+                    loaded_duration.timestamp,
+                    loaded_duration.image_size
                 )
             })?;
 
@@ -146,7 +148,9 @@ impl Reader {
             }
         }
 
-        let quartz = process.module(QUARTZ_MODULE).map(|m: &Module| (m.base, m.size));
+        let quartz = process
+            .module(QUARTZ_MODULE)
+            .map(|m: &Module| (m.base, m.size));
         let resolved = profile
             .position_signature
             .and_then(|signature| resolve_signature(&process, &player, signature));
@@ -214,7 +218,9 @@ impl Reader {
     /// `quartz.dll`, which is what separates a live filter from a stale pointer.
     fn playing(&self) -> Option<bool> {
         let (quartz_base, quartz_size) = self.quartz?;
-        let graph = self.process.read_ptr(self.player_base + self.layout.graph_root)?;
+        let graph = self
+            .process
+            .read_ptr(self.player_base + self.layout.graph_root)?;
         let filter = self.process.read_ptr(graph.checked_add(0xC0)?)?;
         let filter = self.process.read_ptr(filter.checked_add(0xB8)?)?;
         let vtable = self.process.read_ptr(filter)?;
@@ -232,10 +238,16 @@ impl TimelineReader for Reader {
     }
 
     fn read(&mut self) -> Result<Timeline, String> {
-        let position_ms = self.position_ms().ok_or_else(|| "cannot read KuGou position".to_string())?;
+        let position_ms = self
+            .position_ms()
+            .ok_or_else(|| "cannot read KuGou position".to_string())?;
         let duration_ms = self.duration_ms();
         let playing = self.playing().unwrap_or(true);
-        Ok(Timeline { position_ms, duration_ms, playing })
+        Ok(Timeline {
+            position_ms,
+            duration_ms,
+            playing,
+        })
     }
 }
 
@@ -284,7 +296,8 @@ mod tests {
             let displacement_at = start + 7;
             let patch = (*displacement as i64 - (displacement_at as i64 + 4)) as i32;
             bytes[displacement_at..displacement_at + 4].copy_from_slice(&patch.to_le_bytes());
-            bytes[displacement_at + 4..displacement_at + 10].copy_from_slice(&[0x66, 0x0f, 0x2f, 0x0d, 0, 0]);
+            bytes[displacement_at + 4..displacement_at + 10]
+                .copy_from_slice(&[0x66, 0x0f, 0x2f, 0x0d, 0, 0]);
             at += 32;
         }
         bytes

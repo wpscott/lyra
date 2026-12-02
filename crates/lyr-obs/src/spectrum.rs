@@ -11,8 +11,8 @@
 use std::ffi::{c_char, c_void};
 use std::sync::{Mutex, OnceLock};
 
-use lyr_render::Canvas;
 use lyr_render::spectrum::Bars;
+use lyr_render::Canvas;
 use lyr_scene::Color;
 use lyr_spectrum::Analyzer;
 
@@ -159,7 +159,11 @@ impl Inner {
 
         // libobs blends straight alpha; the canvas is premultiplied.
         self.bgra.resize((width * height * 4) as usize, 0);
-        for (dst, src) in self.bgra.chunks_exact_mut(4).zip(canvas.pixels.chunks_exact(4)) {
+        for (dst, src) in self
+            .bgra
+            .chunks_exact_mut(4)
+            .zip(canvas.pixels.chunks_exact(4))
+        {
             let alpha = src[3];
             if alpha == 0 {
                 dst.fill(0);
@@ -230,35 +234,94 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_int(settings, KEY_STYLE.as_ptr() as *const c_char, 0);
     obs_data_set_default_int(settings, KEY_SENSITIVITY.as_ptr() as *const c_char, 100);
     obs_data_set_default_bool(settings, KEY_BACKGROUND.as_ptr() as *const c_char, true);
-    obs_data_set_default_string(settings, KEY_LOW.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
-    obs_data_set_default_string(settings, KEY_HIGH.as_ptr() as *const c_char, EMPTY.as_ptr() as *const c_char);
+    obs_data_set_default_string(
+        settings,
+        KEY_LOW.as_ptr() as *const c_char,
+        EMPTY.as_ptr() as *const c_char,
+    );
+    obs_data_set_default_string(
+        settings,
+        KEY_HIGH.as_ptr() as *const c_char,
+        EMPTY.as_ptr() as *const c_char,
+    );
 }
 
 unsafe extern "C" fn source_properties(_data: *mut c_void) -> *mut c_void {
     let props = obs_properties_create();
-    let _ = obs_properties_add_int(props, KEY_WIDTH.as_ptr() as *const c_char, crate::locale::label("SpectrumWidth", DESC_WIDTH), 160, 7680, 10);
-    let _ = obs_properties_add_int(props, KEY_HEIGHT.as_ptr() as *const c_char, crate::locale::label("SpectrumHeight", DESC_HEIGHT), 40, 2160, 10);
-    let _ = obs_properties_add_int(props, KEY_STYLE.as_ptr() as *const c_char, crate::locale::label("SpectrumStyle", DESC_STYLE), 0, 1, 1);
-    let _ = obs_properties_add_int(props, KEY_SENSITIVITY.as_ptr() as *const c_char, crate::locale::label("SpectrumSensitivity", DESC_SENSITIVITY), 10, 300, 5);
-    let _ = obs_properties_add_color(props, KEY_LOW.as_ptr() as *const c_char, crate::locale::label("SpectrumLow", DESC_LOW));
-    let _ = obs_properties_add_color(props, KEY_HIGH.as_ptr() as *const c_char, crate::locale::label("SpectrumHigh", DESC_HIGH));
-    let _ = obs_properties_add_bool(props, KEY_BACKGROUND.as_ptr() as *const c_char, crate::locale::label("SpectrumBackground", DESC_BACKGROUND));
-    let _ = obs_properties_add_int(props, KEY_BANDS.as_ptr() as *const c_char, crate::locale::label("SpectrumBands", DESC_BANDS), 8, 128, 1);
+    let _ = obs_properties_add_int(
+        props,
+        KEY_WIDTH.as_ptr() as *const c_char,
+        crate::locale::label("SpectrumWidth", DESC_WIDTH),
+        160,
+        7680,
+        10,
+    );
+    let _ = obs_properties_add_int(
+        props,
+        KEY_HEIGHT.as_ptr() as *const c_char,
+        crate::locale::label("SpectrumHeight", DESC_HEIGHT),
+        40,
+        2160,
+        10,
+    );
+    let _ = obs_properties_add_int(
+        props,
+        KEY_STYLE.as_ptr() as *const c_char,
+        crate::locale::label("SpectrumStyle", DESC_STYLE),
+        0,
+        1,
+        1,
+    );
+    let _ = obs_properties_add_int(
+        props,
+        KEY_SENSITIVITY.as_ptr() as *const c_char,
+        crate::locale::label("SpectrumSensitivity", DESC_SENSITIVITY),
+        10,
+        300,
+        5,
+    );
+    let _ = obs_properties_add_color(
+        props,
+        KEY_LOW.as_ptr() as *const c_char,
+        crate::locale::label("SpectrumLow", DESC_LOW),
+    );
+    let _ = obs_properties_add_color(
+        props,
+        KEY_HIGH.as_ptr() as *const c_char,
+        crate::locale::label("SpectrumHigh", DESC_HIGH),
+    );
+    let _ = obs_properties_add_bool(
+        props,
+        KEY_BACKGROUND.as_ptr() as *const c_char,
+        crate::locale::label("SpectrumBackground", DESC_BACKGROUND),
+    );
+    let _ = obs_properties_add_int(
+        props,
+        KEY_BANDS.as_ptr() as *const c_char,
+        crate::locale::label("SpectrumBands", DESC_BANDS),
+        8,
+        128,
+        1,
+    );
     props
 }
 
 unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
     let Some(mut inner) = lock(data) else { return };
-    inner.width = obs_data_get_int(settings, KEY_WIDTH.as_ptr() as *const c_char).clamp(160, 7680) as u32;
-    inner.height = obs_data_get_int(settings, KEY_HEIGHT.as_ptr() as *const c_char).clamp(40, 2160) as u32;
+    inner.width =
+        obs_data_get_int(settings, KEY_WIDTH.as_ptr() as *const c_char).clamp(160, 7680) as u32;
+    inner.height =
+        obs_data_get_int(settings, KEY_HEIGHT.as_ptr() as *const c_char).clamp(40, 2160) as u32;
     inner.style = obs_data_get_int(settings, KEY_STYLE.as_ptr() as *const c_char);
-    inner.sensitivity = obs_data_get_int(settings, KEY_SENSITIVITY.as_ptr() as *const c_char) as f32 / 100.0;
+    inner.sensitivity =
+        obs_data_get_int(settings, KEY_SENSITIVITY.as_ptr() as *const c_char) as f32 / 100.0;
     inner.background = if obs_data_get_bool(settings, KEY_BACKGROUND.as_ptr() as *const c_char) {
         Some(Color::rgba(0.03, 0.05, 0.09, 0.85))
     } else {
         None
     };
-    let bands = obs_data_get_int(settings, KEY_BANDS.as_ptr() as *const c_char).clamp(8, 128) as usize;
+    let bands =
+        obs_data_get_int(settings, KEY_BANDS.as_ptr() as *const c_char).clamp(8, 128) as usize;
     if inner.bands.len() != bands {
         inner.bands = vec![0.0; bands];
     }
@@ -276,7 +339,9 @@ unsafe extern "C" fn source_tick(data: *mut c_void, _seconds: f32) {
     *last = Some(now);
     drop(last);
 
-    let Ok(mut analyzer) = analyzer().try_lock() else { return };
+    let Ok(mut analyzer) = analyzer().try_lock() else {
+        return;
+    };
     analyzer.tick();
     let levels = analyzer.bands().to_vec();
     drop(analyzer);
@@ -291,7 +356,8 @@ unsafe extern "C" fn source_tick(data: *mut c_void, _seconds: f32) {
                 .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
                 .map(|(i, _)| i)
                 .unwrap_or(0);
-            let loudest_sample = f32::from_bits(MAX_SAMPLE.swap(0, std::sync::atomic::Ordering::Relaxed));
+            let loudest_sample =
+                f32::from_bits(MAX_SAMPLE.swap(0, std::sync::atomic::Ordering::Relaxed));
             eprintln!(
                 "lyr-obs: spectrum peak {peak:.2} at band {loudest} of {}, loudest sample {loudest_sample:.3}",
                 levels.len()

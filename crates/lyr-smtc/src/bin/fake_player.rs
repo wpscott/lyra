@@ -24,7 +24,9 @@ fn main() {
         eprintln!("usage: fake-player <file> [--seconds N]");
         std::process::exit(2);
     };
-    let seconds = flag(&args, "--seconds").and_then(|v| v.parse().ok()).unwrap_or(20);
+    let seconds = flag(&args, "--seconds")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
     let title = flag(&args, "--title").unwrap_or_else(|| "Test Fixture Track".to_string());
     let artist = flag(&args, "--artist").unwrap_or_else(|| "Fake Player".to_string());
 
@@ -39,7 +41,10 @@ fn main() {
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 fn play(path: &str, seconds: u64, title: &str, artist: &str) -> windows::core::Result<()> {
@@ -83,7 +88,9 @@ fn set_metadata(player: &MediaPlayer, title: &str, artist: &str) {
         return;
     };
     let _ = controls.SetIsEnabled(true);
-    let Ok(updater) = controls.DisplayUpdater() else { return };
+    let Ok(updater) = controls.DisplayUpdater() else {
+        return;
+    };
     let _ = updater.SetType(MediaPlaybackType::Music);
     if let Ok(music) = updater.MusicProperties() {
         let _ = music.SetTitle(&HSTRING::from(title));

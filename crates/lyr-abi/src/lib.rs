@@ -56,7 +56,8 @@ pub const LYR_FLAG_WINDOW: u32 = 4;
 pub const LYR_FLAG_KEEP_TRANSLATION_LINES: u32 = 8;
 
 /// Event callback. `json` is UTF-8 and only valid for the duration of the call.
-pub type LyrEventFn = Option<unsafe extern "C" fn(user: *mut c_void, kind: i32, json: *const c_char)>;
+pub type LyrEventFn =
+    Option<unsafe extern "C" fn(user: *mut c_void, kind: i32, json: *const c_char)>;
 
 /// Creation options. `struct_size` must be set to `sizeof(LyrOptions)`.
 #[repr(C)]
@@ -79,7 +80,6 @@ pub struct LyrOptions {
     // ---- appended after 0.1.0 -------------------------------------------
     // A host built against an older header stops before these; they are read
     // only when `struct_size` covers them.
-
     /// Optional font family, UTF-8, `NULL` for the default.
     pub font_family: *const c_char,
     /// Font size in pixels; `0` derives it from the height.
@@ -174,7 +174,8 @@ impl Shared {
     }
 
     fn emit(&self, kind: i32, payload: serde_json::Value) {
-        let Some((user, Some(callback))) = *self.callback.lock().unwrap_or_else(|e| e.into_inner()) else {
+        let Some((user, Some(callback))) = *self.callback.lock().unwrap_or_else(|e| e.into_inner())
+        else {
             return;
         };
         let json = payload.to_string();
@@ -280,8 +281,14 @@ pub unsafe extern "C" fn lyr_set_event_callback(
     callback: LyrEventFn,
 ) -> i32 {
     match catch_unwind(AssertUnwindSafe(|| {
-        let Some(engine) = engine.as_ref() else { return LYR_E_INVALID };
-        let mut slot = engine.shared.callback.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(engine) = engine.as_ref() else {
+            return LYR_E_INVALID;
+        };
+        let mut slot = engine
+            .shared
+            .callback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *slot = callback.map(|f| (user as usize, Some(f)));
         LYR_OK
     })) {
@@ -300,9 +307,15 @@ pub unsafe extern "C" fn lyr_set_event_callback(
 /// # Safety
 /// `text` must be a NUL-terminated UTF-8 string.
 #[no_mangle]
-pub unsafe extern "C" fn lyr_set_lyrics_text(engine: *mut LyrEngine, text: *const c_char, format: i32) -> i32 {
+pub unsafe extern "C" fn lyr_set_lyrics_text(
+    engine: *mut LyrEngine,
+    text: *const c_char,
+    format: i32,
+) -> i32 {
     match catch_unwind(AssertUnwindSafe(|| {
-        let Some(engine) = engine.as_ref() else { return LYR_E_INVALID };
+        let Some(engine) = engine.as_ref() else {
+            return LYR_E_INVALID;
+        };
         if text.is_null() {
             set_last_error("lyrics text is null");
             return LYR_E_INVALID;
@@ -322,7 +335,11 @@ pub unsafe extern "C" fn lyr_set_lyrics_text(engine: *mut LyrEngine, text: *cons
         };
         match parsed {
             Ok(lyrics) => {
-                *engine.shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(lyrics));
+                *engine
+                    .shared
+                    .lyrics
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(lyrics));
                 LYR_OK
             }
             Err(err) => {
@@ -345,7 +362,9 @@ pub unsafe extern "C" fn lyr_set_lyrics_text(engine: *mut LyrEngine, text: *cons
 /// `engine` must be a valid handle.
 #[no_mangle]
 pub unsafe extern "C" fn lyr_set_offset_ms(engine: *mut LyrEngine, offset_ms: i64) -> i32 {
-    let Some(engine) = engine.as_ref() else { return LYR_E_INVALID };
+    let Some(engine) = engine.as_ref() else {
+        return LYR_E_INVALID;
+    };
     engine.shared.offset_ms.store(offset_ms, Ordering::SeqCst);
     LYR_OK
 }
@@ -356,8 +375,14 @@ pub unsafe extern "C" fn lyr_set_offset_ms(engine: *mut LyrEngine, offset_ms: i6
 /// `engine` must be a valid handle.
 #[no_mangle]
 pub unsafe extern "C" fn lyr_is_running(engine: *mut LyrEngine) -> i32 {
-    let Some(engine) = engine.as_ref() else { return 0 };
-    if engine.shared.running.load(Ordering::SeqCst) { 1 } else { 0 }
+    let Some(engine) = engine.as_ref() else {
+        return 0;
+    };
+    if engine.shared.running.load(Ordering::SeqCst) {
+        1
+    } else {
+        0
+    }
 }
 
 /// Last error on the calling thread, or `NULL`.
@@ -427,7 +452,12 @@ fn appended_offsets() -> AppendedOffsets {
 }
 
 /// Copy an appended field out of the caller's struct when it is there.
-unsafe fn read_appended<T: Copy>(options: *const LyrOptions, offset: usize, size: u32, fallback: T) -> T {
+unsafe fn read_appended<T: Copy>(
+    options: *const LyrOptions,
+    offset: usize,
+    size: u32,
+    fallback: T,
+) -> T {
     if (size as usize) < offset + std::mem::size_of::<T>() {
         return fallback;
     }
@@ -453,7 +483,11 @@ unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
     let opts = Options {
         width: raw.width.clamp(64, 8192),
         height: raw.height.clamp(64, 8192),
-        top_fraction: if raw.top_fraction > 0.0 && raw.top_fraction < 1.0 { raw.top_fraction } else { 0.55 },
+        top_fraction: if raw.top_fraction > 0.0 && raw.top_fraction < 1.0 {
+            raw.top_fraction
+        } else {
+            0.55
+        },
         follow: raw.flags & LYR_FLAG_FOLLOW != 0,
         resolve: raw.flags & LYR_FLAG_RESOLVE != 0,
         window: raw.flags & LYR_FLAG_WINDOW != 0,
@@ -461,18 +495,31 @@ unsafe fn create_impl(options: *const LyrOptions) -> *mut LyrEngine {
         font_path: read_string(raw.font_path),
         cache_dir: read_string(raw.cache_dir),
         library_dir: read_string(raw.library_dir),
-        font_family: read_string(read_appended(options, offsets.font_family, size, std::ptr::null())),
+        font_family: read_string(read_appended(
+            options,
+            offsets.font_family,
+            size,
+            std::ptr::null(),
+        )),
         font_px: read_appended(options, offsets.font_px, size, 0.0f32),
         sung: read_color(read_appended(options, offsets.sung, size, 0u32)),
         unsung: read_color(read_appended(options, offsets.unsung, size, 0u32)),
         idle: read_color(read_appended(options, offsets.idle, size, 0u32)),
         font_bold: read_appended(options, offsets.font_style, size, 0u32) & 1 != 0,
         font_italic: read_appended(options, offsets.font_style, size, 0u32) & 2 != 0,
-        art_path: read_string(read_appended(options, offsets.art_path, size, std::ptr::null())),
+        art_path: read_string(read_appended(
+            options,
+            offsets.art_path,
+            size,
+            std::ptr::null(),
+        )),
         monitor: read_appended(options, offsets.monitor, size, 0u32),
     };
 
-    let engine = Box::new(LyrEngine { shared: Arc::new(Shared::new(opts)), thread: Mutex::new(None) });
+    let engine = Box::new(LyrEngine {
+        shared: Arc::new(Shared::new(opts)),
+        thread: Mutex::new(None),
+    });
     Box::into_raw(engine)
 }
 
@@ -514,7 +561,10 @@ unsafe fn start_impl(engine: *mut LyrEngine) -> i32 {
     engine.shared.stop.store(false, Ordering::SeqCst);
     engine.shared.running.store(true, Ordering::SeqCst);
     let shared = Arc::clone(&engine.shared);
-    match std::thread::Builder::new().name("lyr-engine".into()).spawn(move || runtime(shared)) {
+    match std::thread::Builder::new()
+        .name("lyr-engine".into())
+        .spawn(move || runtime(shared))
+    {
         Ok(handle) => {
             *slot = Some(handle);
             LYR_OK
@@ -628,12 +678,10 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
             (None, Some(family)) => FontSource::styled(family, opts.font_bold, opts.font_italic),
             (None, None) => FontSource::system(),
         }
-        .ok_or_else(|| {
-            match (&opts.font_path, &opts.font_family) {
-                (Some(path), _) => format!("cannot open font {path}"),
-                (_, Some(family)) => format!("no font family {family:?} on this machine"),
-                _ => "no system font found".to_string(),
-            }
+        .ok_or_else(|| match (&opts.font_path, &opts.font_family) {
+            (Some(path), _) => format!("cannot open font {path}"),
+            (_, Some(family)) => format!("no font family {family:?} on this machine"),
+            _ => "no system font found".to_string(),
         })?;
         let mut renderer = Renderer::new(opts.width, opts.height, &source)?;
         if let Some(path) = &opts.art_path {
@@ -652,7 +700,12 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                 ),
             }
         }
-        let overlay = lyr_render::window::Overlay::on_monitor(opts.width, opts.height, opts.top_fraction, opts.monitor)?;
+        let overlay = lyr_render::window::Overlay::on_monitor(
+            opts.width,
+            opts.height,
+            opts.top_fraction,
+            opts.monitor,
+        )?;
         Some((renderer, overlay))
     } else {
         None
@@ -715,12 +768,18 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                             if key.is_usable() && last_key.as_ref() != Some(&key) {
                                 last_key = Some(key.clone());
                                 let _ = request_tx.send(key);
-                            lookup = Lookup::Looking;
+                                lookup = Lookup::Looking;
                             }
                         }
                     }
-                    Ok(lyr_smtc::Event::Position { position_ms, updated_filetime, playing, rate }) => {
-                        let age_us = lyr_smtc::age_us_from(updated_filetime, lyr_smtc::filetime_now());
+                    Ok(lyr_smtc::Event::Position {
+                        position_ms,
+                        updated_filetime,
+                        playing,
+                        rate,
+                    }) => {
+                        let age_us =
+                            lyr_smtc::age_us_from(updated_filetime, lyr_smtc::filetime_now());
                         clock.observe_age(position_ms, age_us, playing, rate);
                     }
                     Ok(lyr_smtc::Event::Artwork { bytes, .. }) => pending_art = Some(bytes),
@@ -748,18 +807,26 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                                 "detail": found.detail,
                             }),
                         );
-                        *shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(found.lyrics));
+                        *shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(Arc::new(found.lyrics));
                         lookup = Lookup::Found;
                     }
                     None => {
-                        shared.emit(LYR_EVENT_LYRICS, serde_json::json!({ "source": null, "lines": 0 }));
+                        shared.emit(
+                            LYR_EVENT_LYRICS,
+                            serde_json::json!({ "source": null, "lines": 0 }),
+                        );
                         lookup = Lookup::Missing;
                     }
                 }
             }
         }
 
-        let snapshot = shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let snapshot = shared
+            .lyrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let changed = match (&current, &snapshot) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
             (None, None) => false,
@@ -818,7 +885,11 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                 let empty = empty_lyrics();
                 let document = current.as_deref().unwrap_or(empty);
                 let metrics = renderer.metrics();
-                let notice = if current.is_some() { None } else { lookup.notice() };
+                let notice = if current.is_some() {
+                    None
+                } else {
+                    lookup.notice()
+                };
                 let builder = Builder::new(document, &theme, &metrics, opts.width, opts.height)
                     .with_notice(notice);
                 builder.build(now, &mut cursor)
@@ -928,13 +999,22 @@ mod tests {
         assert!(!engine.is_null());
 
         let good = CString::new("[00:01.00]hello\n[00:02.00]world\n").unwrap();
-        assert_eq!(unsafe { lyr_set_lyrics_text(engine, good.as_ptr(), 0) }, LYR_OK);
+        assert_eq!(
+            unsafe { lyr_set_lyrics_text(engine, good.as_ptr(), 0) },
+            LYR_OK
+        );
 
         let bad = CString::new("not a lyric file").unwrap();
-        assert_eq!(unsafe { lyr_set_lyrics_text(engine, bad.as_ptr(), 0) }, LYR_E_INVALID);
+        assert_eq!(
+            unsafe { lyr_set_lyrics_text(engine, bad.as_ptr(), 0) },
+            LYR_E_INVALID
+        );
         assert!(!lyr_last_error().is_null());
 
-        assert_eq!(unsafe { lyr_set_lyrics_text(engine, std::ptr::null(), 0) }, LYR_E_INVALID);
+        assert_eq!(
+            unsafe { lyr_set_lyrics_text(engine, std::ptr::null(), 0) },
+            LYR_E_INVALID
+        );
         unsafe { lyr_destroy(engine) };
     }
 
@@ -944,7 +1024,10 @@ mod tests {
         let engine = unsafe { lyr_create(&opts) };
         let syllable = CString::new("[4]Hold (0,400)the (400,300)note(700,500)\n").unwrap();
         // Auto-detection would also work; forcing the format must too.
-        assert_eq!(unsafe { lyr_set_lyrics_text(engine, syllable.as_ptr(), 2) }, LYR_OK);
+        assert_eq!(
+            unsafe { lyr_set_lyrics_text(engine, syllable.as_ptr(), 2) },
+            LYR_OK
+        );
         unsafe { lyr_destroy(engine) };
     }
 
@@ -971,7 +1054,10 @@ mod tests {
         let opts = options();
         let engine = unsafe { lyr_create(&opts) };
         let user = &counter as *const _ as *mut c_void;
-        assert_eq!(unsafe { lyr_set_event_callback(engine, user, Some(on_event)) }, LYR_OK);
+        assert_eq!(
+            unsafe { lyr_set_event_callback(engine, user, Some(on_event)) },
+            LYR_OK
+        );
         assert_eq!(unsafe { lyr_start(engine) }, LYR_OK);
 
         // READY is emitted once the runtime thread is up; STOPPED on shutdown.
@@ -1014,12 +1100,14 @@ mod tests {
         assert_eq!(read_color(sung), Some(0x00FF00));
 
         // A pointer field reads back through the same guard.
-        let missing: *const c_char = unsafe { read_appended(base, offsets.art_path, size, std::ptr::null()) };
+        let missing: *const c_char =
+            unsafe { read_appended(base, offsets.art_path, size, std::ptr::null()) };
         assert!(missing.is_null(), "the short struct has no art path");
         let path = std::ffi::CString::new("cover.png").expect("path");
         sample.art_path = path.as_ptr();
         let base = &sample as *const LyrOptions;
-        let art: *const c_char = unsafe { read_appended(base, offsets.art_path, full, std::ptr::null()) };
+        let art: *const c_char =
+            unsafe { read_appended(base, offsets.art_path, full, std::ptr::null()) };
         assert_eq!(unsafe { read_string(art) }.as_deref(), Some("cover.png"));
     }
 

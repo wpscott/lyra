@@ -44,7 +44,9 @@ pub struct SystemTimeSource {
 
 impl SystemTimeSource {
     pub fn new() -> Self {
-        Self { origin: Instant::now() }
+        Self {
+            origin: Instant::now(),
+        }
     }
 }
 
@@ -68,7 +70,9 @@ pub struct ManualTimeSource {
 
 impl ManualTimeSource {
     pub fn new(start_us: i64) -> Self {
-        Self { now_us: Arc::new(AtomicI64::new(start_us)) }
+        Self {
+            now_us: Arc::new(AtomicI64::new(start_us)),
+        }
     }
 
     pub fn set(&self, us: i64) {
@@ -101,11 +105,21 @@ pub struct Sample {
 
 impl Sample {
     pub fn playing(position_ms: i64, reported_at_us: i64) -> Self {
-        Self { position_ms, reported_at_us, playing: true, rate: 1.0 }
+        Self {
+            position_ms,
+            reported_at_us,
+            playing: true,
+            rate: 1.0,
+        }
     }
 
     pub fn paused(position_ms: i64, reported_at_us: i64) -> Self {
-        Self { position_ms, reported_at_us, playing: false, rate: 0.0 }
+        Self {
+            position_ms,
+            reported_at_us,
+            playing: false,
+            rate: 0.0,
+        }
     }
 }
 
@@ -133,7 +147,7 @@ pub struct Snapshot {
     pub user_offset_ms: i64,
     pub samples: u64,
     pub resyncs: u64,
-  }
+}
 
 #[derive(Debug)]
 struct Inner {
@@ -187,7 +201,10 @@ impl MediaClock {
     }
 
     pub fn with_source(time: Box<dyn TimeSource>) -> Self {
-        Self { inner: Mutex::new(Inner::default()), time }
+        Self {
+            inner: Mutex::new(Inner::default()),
+            time,
+        }
     }
 
     /// True once at least one sample has been applied.
@@ -244,11 +261,19 @@ impl MediaClock {
             return Observed::Frozen;
         }
 
-        let rate = if sample.rate.is_finite() && sample.rate > 0.0 { sample.rate } else { 1.0 };
-        let reported = if sample.reported_at_us <= 0 { wall } else { sample.reported_at_us };
+        let rate = if sample.rate.is_finite() && sample.rate > 0.0 {
+            sample.rate
+        } else {
+            1.0
+        };
+        let reported = if sample.reported_at_us <= 0 {
+            wall
+        } else {
+            sample.reported_at_us
+        };
         // Where the player should be right now, if it kept running.
-        let expected_us = sample.position_ms * 1000
-            + ((wall - reported) as f64 * rate).round() as i64;
+        let expected_us =
+            sample.position_ms * 1000 + ((wall - reported) as f64 * rate).round() as i64;
 
         if !inner.ready {
             inner.ready = true;
@@ -325,14 +350,12 @@ impl MediaClock {
     /// exceed this clock's own uptime (a report produced before the clock was
     /// created), and a negative timestamp would otherwise be mistaken for "no
     /// timestamp".
-    pub fn observe_age(
-        &self,
-        position_ms: i64,
-        age_us: i64,
-        playing: bool,
-        rate: f64,
-    ) -> Observed {
-        let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };
+    pub fn observe_age(&self, position_ms: i64, age_us: i64, playing: bool, rate: f64) -> Observed {
+        let rate = if rate.is_finite() && rate > 0.0 {
+            rate
+        } else {
+            1.0
+        };
         let age_ms = age_us.max(0) as f64 / 1000.0;
         let projected = if playing {
             position_ms as f64 + age_ms * rate
@@ -406,7 +429,11 @@ impl MediaClock {
         let wall = self.time.now_us();
         let inner = self.lock();
         Snapshot {
-            position_ms: if inner.ready { self.raw_us(&inner, wall) / 1000 } else { 0 },
+            position_ms: if inner.ready {
+                self.raw_us(&inner, wall) / 1000
+            } else {
+                0
+            },
             playing: inner.playing,
             rate: inner.rate,
             user_offset_ms: inner.user_offset_us / 1000,
@@ -486,7 +513,11 @@ mod tests {
 
         // Converged after the slew window.
         time.advance_ms(1600);
-        assert!((clock.position_ms() - 2700).abs() <= 5, "got {}", clock.position_ms());
+        assert!(
+            (clock.position_ms() - 2700).abs() <= 5,
+            "got {}",
+            clock.position_ms()
+        );
     }
 
     #[test]
@@ -690,11 +721,18 @@ mod tests {
             if elapsed >= next_report || changed {
                 next_report = elapsed + 6_000.0;
                 // The report describes a playhead sampled shortly before we read it.
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 let jitter_ms = ((seed >> 33) % 51) as f64 - 25.0;
                 let age_ms = 150.0;
                 let reported = true_ms - if playing { age_ms * rate } else { 0.0 } + jitter_ms;
-                clock.observe_age(reported.round() as i64, (age_ms * 1000.0) as i64, playing, rate);
+                clock.observe_age(
+                    reported.round() as i64,
+                    (age_ms * 1000.0) as i64,
+                    playing,
+                    rate,
+                );
             }
 
             let error = (clock.position_ms() as f64 - true_ms).abs() as i64;

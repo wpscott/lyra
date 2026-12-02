@@ -61,7 +61,9 @@ fn parse_line(line: &str) -> Option<Line> {
     let mut cursor = 0usize;
     while let Some(open_rel) = body[cursor..].find('(') {
         let open = cursor + open_rel;
-        let Some(close_rel) = body[open..].find(')') else { break };
+        let Some(close_rel) = body[open..].find(')') else {
+            break;
+        };
         let close = open + close_rel;
         let Some((word_start, word_duration)) = parse_three(&body[open + 1..close]) else {
             cursor = open + 1;

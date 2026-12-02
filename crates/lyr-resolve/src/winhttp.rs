@@ -73,7 +73,12 @@ fn parse_url(url: &str) -> Result<Url, String> {
         }
         _ => (authority.to_string(), default_port),
     };
-    Ok(Url { secure, host, port, path: path.to_string() })
+    Ok(Url {
+        secure,
+        host,
+        port,
+        path: path.to_string(),
+    })
 }
 
 impl WinHttp {
@@ -100,13 +105,22 @@ impl WinHttp {
             let _ = WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
 
             let host = HSTRING::from(url.host.as_str());
-            let connect = Handle(WinHttpConnect(session.0, PCWSTR(host.as_ptr()), url.port, 0));
+            let connect = Handle(WinHttpConnect(
+                session.0,
+                PCWSTR(host.as_ptr()),
+                url.port,
+                0,
+            ));
             if connect.is_null() {
                 return Err(format!("cannot connect to {}", url.host));
             }
 
             let path = HSTRING::from(url.path.as_str());
-            let flags = if url.secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+            let flags = if url.secure {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            };
             let request = Handle(WinHttpOpenRequest(
                 connect.0,
                 method,
@@ -130,7 +144,11 @@ impl WinHttp {
             WinHttpSendRequest(
                 request.0,
                 Some(&header[..header.len() - 1]),
-                if body.is_some() { Some(body_bytes.as_ptr() as *const c_void) } else { None },
+                if body.is_some() {
+                    Some(body_bytes.as_ptr() as *const c_void)
+                } else {
+                    None
+                },
                 body_bytes.len() as u32,
                 body_bytes.len() as u32,
                 0,
@@ -171,7 +189,10 @@ impl WinHttp {
                 }
             }
 
-            Ok(Response { status: status as u16, body: String::from_utf8_lossy(&body).into_owned() })
+            Ok(Response {
+                status: status as u16,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            })
         }
     }
 }
@@ -193,7 +214,12 @@ impl HttpGet for WinHttp {
         self.request(w!("POST"), url, Some(body), &[])
     }
 
-    fn post_form_with(&self, url: &str, body: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
+    fn post_form_with(
+        &self,
+        url: &str,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Response, String> {
         self.request(w!("POST"), url, Some(body), headers)
     }
 }

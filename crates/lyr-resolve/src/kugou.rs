@@ -50,7 +50,11 @@ impl<'a> Client<'a> {
     }
 
     /// Candidates for a free-text query.
-    pub fn search(&self, keyword: &str, duration_ms: Option<i64>) -> Result<Vec<Candidate>, String> {
+    pub fn search(
+        &self,
+        keyword: &str,
+        duration_ms: Option<i64>,
+    ) -> Result<Vec<Candidate>, String> {
         let mut url = format!(
             "{SEARCH}?ver=1&man=yes&client=pc&keyword={}",
             encode_component(keyword)
@@ -74,7 +78,10 @@ impl<'a> Client<'a> {
         );
         let response = self.http.get_with(&url, HEADERS)?;
         if response.status != 200 {
-            return Err(format!("KuGou's lyric download answered {}", response.status));
+            return Err(format!(
+                "KuGou's lyric download answered {}",
+                response.status
+            ));
         }
         let Some(content) = parse_download(&response.body) else {
             return Ok(None);
@@ -143,8 +150,12 @@ fn parse_search(body: &str) -> Result<Vec<Candidate>, String> {
     };
     let mut out = Vec::new();
     for item in parsed.candidates.unwrap_or_default() {
-        let Some(id) = item.id.as_ref().map(value_to_string) else { continue };
-        let Some(access_key) = item.accesskey else { continue };
+        let Some(id) = item.id.as_ref().map(value_to_string) else {
+            continue;
+        };
+        let Some(access_key) = item.accesskey else {
+            continue;
+        };
         if id.is_empty() || access_key.is_empty() {
             continue;
         }
@@ -205,7 +216,10 @@ mod tests {
     fn an_empty_answer_is_not_an_error() {
         let candidates = parse_search(r#"{"status":200,"candidates":[]}"#).expect("parses");
         assert!(candidates.is_empty());
-        assert!(parse_search("not json").expect("parses").is_empty(), "an HTML answer means nothing found");
+        assert!(
+            parse_search("not json").expect("parses").is_empty(),
+            "an HTML answer means nothing found"
+        );
     }
 
     #[test]
@@ -268,11 +282,22 @@ mod live {
             .best_match("稻香", "周杰伦", Some(223_000))
             .expect("match")
             .expect("a candidate");
-        eprintln!("picked: id={} {} - {} {:?}", candidate.id, candidate.singer, candidate.song, candidate.duration_ms);
+        eprintln!(
+            "picked: id={} {} - {} {:?}",
+            candidate.id, candidate.singer, candidate.song, candidate.duration_ms
+        );
 
-        let text = client.krc(&candidate).expect("download").expect("a payload");
-        let lyrics = lyr_parse::krc::parse_with(&text, lyr_parse::ParseOptions::default()).expect("parses");
-        let with_syllables = lyrics.lines.iter().filter(|l| !l.syllables.is_empty()).count();
+        let text = client
+            .krc(&candidate)
+            .expect("download")
+            .expect("a payload");
+        let lyrics =
+            lyr_parse::krc::parse_with(&text, lyr_parse::ParseOptions::default()).expect("parses");
+        let with_syllables = lyrics
+            .lines
+            .iter()
+            .filter(|l| !l.syllables.is_empty())
+            .count();
         eprintln!(
             "{} lines, sync={:?}, per-character lines={with_syllables}",
             lyrics.lines.len(),

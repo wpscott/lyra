@@ -67,7 +67,11 @@ impl Analyzer {
         let channels = channels.max(1);
         for frame in samples.chunks(channels) {
             let sum: f32 = frame.iter().take(channels).sum();
-            let mono = if channels > 1 { sum / channels as f32 } else { sum };
+            let mono = if channels > 1 {
+                sum / channels as f32
+            } else {
+                sum
+            };
             self.ring[self.position] = mono;
             self.position = (self.position + 1) % self.size;
             self.filled = (self.filled + 1).min(self.size);
@@ -114,13 +118,18 @@ impl Analyzer {
         for (band, (start, end)) in self.bands.iter_mut().zip(&self.ranges) {
             let mut peak: f32 = 0.0;
             for bin in *start..*end {
-                let magnitude = (self.re[bin] * self.re[bin] + self.im[bin] * self.im[bin]).sqrt() * scale;
+                let magnitude =
+                    (self.re[bin] * self.re[bin] + self.im[bin] * self.im[bin]).sqrt() * scale;
                 peak = peak.max(magnitude);
             }
             let level = to_level(peak);
             // Rise immediately, fall slowly: a bar should jump on a kick and
             // settle over a few frames.
-            *band = if level > *band { level } else { *band * self.release + level * (1.0 - self.release) };
+            *band = if level > *band {
+                level
+            } else {
+                *band * self.release + level * (1.0 - self.release)
+            };
         }
     }
 
@@ -252,7 +261,11 @@ mod tests {
         analyzer.tick();
         let expected = band_of(&analyzer, 440.0);
         assert_eq!(loudest(&analyzer), expected);
-        assert!(analyzer.bands()[expected] > 0.7, "{}", analyzer.bands()[expected]);
+        assert!(
+            analyzer.bands()[expected] > 0.7,
+            "{}",
+            analyzer.bands()[expected]
+        );
     }
 
     #[test]

@@ -20,7 +20,10 @@ fn main() {
         return;
     };
 
-    println!("cargo:rustc-link-search=native={}", lib.parent().unwrap().display());
+    println!(
+        "cargo:rustc-link-search=native={}",
+        lib.parent().unwrap().display()
+    );
     println!("cargo:rustc-link-lib=obs");
     println!("cargo:rustc-cfg=has_obs");
     println!("cargo:rerun-if-changed={}", lib.display());

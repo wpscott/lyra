@@ -36,7 +36,11 @@ pub fn parse_with_options(
     let mut raw: Vec<Raw> = Vec::new();
 
     for (lineno, line) in text.lines().enumerate() {
-        let line = if lineno == 0 { line.trim_start_matches('\u{feff}') } else { line };
+        let line = if lineno == 0 {
+            line.trim_start_matches('\u{feff}')
+        } else {
+            line
+        };
         let mut rest = line.trim_end_matches('\r');
         let mut times: Vec<i64> = Vec::new();
 
@@ -66,14 +70,22 @@ pub fn parse_with_options(
         if body.is_empty() && !meta_is_interesting(&meta) {
             // A bare timestamp marks an instrumental gap; keep it as a blank line.
             for t in times {
-                raw.push(Raw { start_ms: t, text: String::new(), words: None });
+                raw.push(Raw {
+                    start_ms: t,
+                    text: String::new(),
+                    words: None,
+                });
             }
             continue;
         }
 
         for t in times {
             let words = parse_word_tags(body, t);
-            raw.push(Raw { start_ms: t, text: body.to_string(), words });
+            raw.push(Raw {
+                start_ms: t,
+                text: body.to_string(),
+                words,
+            });
         }
     }
 
@@ -266,7 +278,9 @@ pub fn parse_word_tags(text: &str, base_ms: i64) -> Option<Vec<(i64, String)>> {
 
     while let Some(open_rel) = text[cursor..].find('<') {
         let open = cursor + open_rel;
-        let Some(close_rel) = text[open..].find('>') else { break };
+        let Some(close_rel) = text[open..].find('>') else {
+            break;
+        };
         let close = open + close_rel;
         let inner = &text[open + 1..close];
         match parse_time_ms(inner) {
@@ -432,7 +446,9 @@ mod tests {
         let src = "[00:01.00]a\n[00:01.00]b\n[00:03.00]c\n";
         // Merging would turn the pair into a translation; this covers the case
         // where merging is off and both lines stay on the timeline.
-        let options = crate::ParseOptions { merge_translations: false };
+        let options = crate::ParseOptions {
+            merge_translations: false,
+        };
         let lyrics = parse_with_options(src, None, options).unwrap();
         assert_eq!(lyrics.len(), 3);
         assert!(lyrics.validate().is_empty(), "{:?}", lyrics.validate());
@@ -449,7 +465,9 @@ mod tests {
     #[test]
     fn arbitrary_input_never_panics() {
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
-        let alphabet: Vec<char> = "[]<>:,.-0123456789 \tabc\u{4e2d}\u{6587}\n".chars().collect();
+        let alphabet: Vec<char> = "[]<>:,.-0123456789 \tabc\u{4e2d}\u{6587}\n"
+            .chars()
+            .collect();
         for _ in 0..2000 {
             let mut s = String::new();
             for _ in 0..48 {

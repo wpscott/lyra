@@ -43,7 +43,10 @@ impl Track {
     }
 
     pub fn is_synced(&self) -> bool {
-        self.synced_lyrics.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+        self.synced_lyrics
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
     }
 
     pub fn duration_ms(&self) -> Option<i64> {
@@ -67,11 +70,17 @@ pub struct Client<'a> {
 
 impl<'a> Client<'a> {
     pub fn new(http: &'a dyn HttpGet) -> Self {
-        Self { http, base: DEFAULT_BASE.to_string() }
+        Self {
+            http,
+            base: DEFAULT_BASE.to_string(),
+        }
     }
 
     pub fn with_base(http: &'a dyn HttpGet, base: impl Into<String>) -> Self {
-        Self { http, base: base.into() }
+        Self {
+            http,
+            base: base.into(),
+        }
     }
 
     /// Exact lookup. `Ok(None)` means the API has no record for this track.
@@ -172,7 +181,10 @@ mod tests {
 
     #[test]
     fn parses_a_get_response() {
-        let fake = Fake(Ok(Response { status: 200, body: TRACK_JSON.into() }));
+        let fake = Fake(Ok(Response {
+            status: 200,
+            body: TRACK_JSON.into(),
+        }));
         let client = Client::new(&fake);
         let track = client.get(&query()).unwrap().unwrap();
         assert_eq!(track.track_name, "Cruel Summer");
@@ -183,14 +195,20 @@ mod tests {
 
     #[test]
     fn missing_track_is_not_an_error() {
-        let fake = Fake(Ok(Response { status: 404, body: "{}".into() }));
+        let fake = Fake(Ok(Response {
+            status: 404,
+            body: "{}".into(),
+        }));
         let client = Client::new(&fake);
         assert!(client.get(&query()).unwrap().is_none());
     }
 
     #[test]
     fn server_errors_are_reported() {
-        let fake = Fake(Ok(Response { status: 500, body: String::new() }));
+        let fake = Fake(Ok(Response {
+            status: 500,
+            body: String::new(),
+        }));
         let client = Client::new(&fake);
         assert!(client.get(&query()).is_err());
     }
@@ -215,11 +233,18 @@ mod tests {
         impl HttpGet for Echo {
             fn get(&self, url: &str) -> Result<Response, String> {
                 // 404 keeps `get` from trying to parse the echoed URL.
-                Ok(Response { status: 404, body: url.to_string() })
+                Ok(Response {
+                    status: 404,
+                    body: url.to_string(),
+                })
             }
         }
         let client = Client::new(&Echo);
-        let query = Query { title: "周杰伦".into(), artist: "A & B".into(), ..Query::default() };
+        let query = Query {
+            title: "周杰伦".into(),
+            artist: "A & B".into(),
+            ..Query::default()
+        };
         let response = client.http.get("https://x/y").unwrap();
         assert!(response.body.contains("/y"));
         let _ = client.get(&query);

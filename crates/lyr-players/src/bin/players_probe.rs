@@ -18,7 +18,11 @@ fn main() {
         .and_then(|i| args.get(i + 1))
         .and_then(|s| s.parse::<u64>().ok());
 
-    let wanted: Vec<Player> = match args.iter().find(|a| !a.starts_with("--")).map(|s| s.as_str()) {
+    let wanted: Vec<Player> = match args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .map(|s| s.as_str())
+    {
         Some("kugou") => vec![Player::KuGou],
         Some("netease") => vec![Player::NetEase],
         Some("--watch") => vec![Player::NetEase, Player::KuGou],

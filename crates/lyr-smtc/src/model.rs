@@ -34,7 +34,12 @@ impl MediaInfo {
 
     /// A stable key for lyric lookup, ignoring the album.
     pub fn key(&self) -> String {
-        format!("{}|{}|{}", normalize(&self.title), normalize(&self.artist), self.duration_ms.unwrap_or(0))
+        format!(
+            "{}|{}|{}",
+            normalize(&self.title),
+            normalize(&self.artist),
+            self.duration_ms.unwrap_or(0)
+        )
     }
 }
 
@@ -194,8 +199,20 @@ mod tests {
 
     #[test]
     fn key_ignores_album_and_case() {
-        let a = MediaInfo { title: "Song ".into(), artist: "A".into(), album: "X".into(), duration_ms: Some(1000), ..Default::default() };
-        let b = MediaInfo { title: "song".into(), artist: "a ".into(), album: "Y".into(), duration_ms: Some(1000), ..Default::default() };
+        let a = MediaInfo {
+            title: "Song ".into(),
+            artist: "A".into(),
+            album: "X".into(),
+            duration_ms: Some(1000),
+            ..Default::default()
+        };
+        let b = MediaInfo {
+            title: "song".into(),
+            artist: "a ".into(),
+            album: "Y".into(),
+            duration_ms: Some(1000),
+            ..Default::default()
+        };
         assert_eq!(a.key(), b.key());
     }
 }

@@ -48,7 +48,11 @@ const EXPORTS: [&str; 10] = [
 ];
 
 fn dll_path() -> Option<PathBuf> {
-    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("target")

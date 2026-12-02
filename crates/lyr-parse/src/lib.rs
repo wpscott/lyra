@@ -6,14 +6,14 @@
 
 #![forbid(unsafe_code)]
 
-pub mod lrc;
 pub mod krc;
-pub mod yrc;
-pub mod qrc;
-mod qdec;
-pub mod ttml;
-pub mod ruby;
+pub mod lrc;
 pub mod lyricify;
+mod qdec;
+pub mod qrc;
+pub mod ruby;
+pub mod ttml;
+pub mod yrc;
 
 pub use lyr_model::{Cursor, Issue, Line, Lyrics, Meta, Role, Syllable, SyncKind};
 
@@ -69,7 +69,10 @@ pub struct ParseError {
 
 impl ParseError {
     pub fn new(line: usize, message: impl Into<String>) -> Self {
-        Self { line, message: message.into() }
+        Self {
+            line,
+            message: message.into(),
+        }
     }
 }
 
@@ -101,7 +104,9 @@ pub struct ParseOptions {
 
 impl Default for ParseOptions {
     fn default() -> Self {
-        Self { merge_translations: true }
+        Self {
+            merge_translations: true,
+        }
     }
 }
 
@@ -142,12 +147,13 @@ pub fn detect(text: &str) -> Format {
                 krc_lines += 1;
                 continue;
             }
-            if inner.contains(',') && inner.split_once(',').map(|(a, b)| {
-                !a.trim().is_empty()
-                    && !b.trim().is_empty()
-                    && a.trim().bytes().all(|c| c.is_ascii_digit())
-                    && b.trim().bytes().all(|c| c.is_ascii_digit())
-            }) == Some(true)
+            if inner.contains(',')
+                && inner.split_once(',').map(|(a, b)| {
+                    !a.trim().is_empty()
+                        && !b.trim().is_empty()
+                        && a.trim().bytes().all(|c| c.is_ascii_digit())
+                        && b.trim().bytes().all(|c| c.is_ascii_digit())
+                }) == Some(true)
             {
                 qrc_lines += 1;
                 continue;
@@ -202,7 +208,9 @@ fn has_pair(s: &str) -> bool {
     let mut from = 0usize;
     while let Some(open_rel) = s[from..].find('(') {
         let open = from + open_rel;
-        let Some(close_rel) = s[open..].find(')') else { return false };
+        let Some(close_rel) = s[open..].find(')') else {
+            return false;
+        };
         let close = open + close_rel;
         if lyricify::parse_pair(&s[open + 1..close]).is_some() {
             return true;
@@ -237,7 +245,6 @@ pub fn parse_with_options(text: &str, format: Format, options: ParseOptions) -> 
     apply_ruby(&mut lyrics);
     Ok(lyrics)
 }
-
 
 /// Fill `Line::ruby` from the three furigana spellings and drop the markers
 /// from the visible text.
@@ -378,7 +385,9 @@ mod tests {
 
     #[test]
     fn keeps_both_lines_when_merging_is_off() {
-        let options = ParseOptions { merge_translations: false };
+        let options = ParseOptions {
+            merge_translations: false,
+        };
         let lyrics = parse_with_options(BILINGUAL, Format::Lrc, options).expect("parses");
         assert_eq!(lyrics.lines.len(), 4);
         assert!(lyrics.lines.iter().all(|line| line.translation.is_none()));
@@ -386,7 +395,8 @@ mod tests {
 
     #[test]
     fn syllable_translation_follows_its_line() {
-        let text = "[4]Hold (1000,400)the (1400,300)line\n守住这条线\n[4]And (3000,300)let (3300,300)go\n";
+        let text =
+            "[4]Hold (1000,400)the (1400,300)line\n守住这条线\n[4]And (3000,300)let (3300,300)go\n";
         let lyrics = parse_with(text, Format::LyricifySyllable).expect("parses");
         assert_eq!(lyrics.lines.len(), 2);
         assert_eq!(lyrics.lines[0].translation.as_deref(), Some("守住这条线"));
@@ -398,7 +408,10 @@ mod tests {
         let text = "[00:10.00]<00:10.00>Hold <00:10.40>the <00:10.70>line\n[00:10.00]守住这条线\n";
         let lyrics = parse(text).expect("parses");
         assert_eq!(lyrics.lines.len(), 1);
-        assert!(lyrics.lines[0].is_syllable_synced(), "word tags survive the merge");
+        assert!(
+            lyrics.lines[0].is_syllable_synced(),
+            "word tags survive the merge"
+        );
         assert_eq!(lyrics.lines[0].translation.as_deref(), Some("守住这条线"));
     }
 }

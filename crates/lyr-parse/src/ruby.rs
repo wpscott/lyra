@@ -33,7 +33,11 @@ pub fn extract(text: &str) -> (String, Vec<Ruby>) {
                     if !base.is_empty() && !reading.is_empty() {
                         let start = out.len();
                         out.extend(base.chars());
-                        ruby.push(Ruby { start, len: base.chars().count(), reading: reading.to_string() });
+                        ruby.push(Ruby {
+                            start,
+                            len: base.chars().count(),
+                            reading: reading.to_string(),
+                        });
                         index = close + 1;
                         continue;
                     }
@@ -47,7 +51,11 @@ pub fn extract(text: &str) -> (String, Vec<Ruby>) {
                 let reading = reading.trim();
                 if !reading.is_empty() {
                     if let Some((start, len)) = kanji_run(&out) {
-                        ruby.push(Ruby { start, len, reading: reading.to_string() });
+                        ruby.push(Ruby {
+                            start,
+                            len,
+                            reading: reading.to_string(),
+                        });
                         index = close + 1;
                         continue;
                     }
@@ -61,7 +69,11 @@ pub fn extract(text: &str) -> (String, Vec<Ruby>) {
                 let reading = reading.trim();
                 if !reading.is_empty() && reading.chars().all(is_kana) {
                     if let Some((start, len)) = kanji_run(&out) {
-                        ruby.push(Ruby { start, len, reading: reading.to_string() });
+                        ruby.push(Ruby {
+                            start,
+                            len,
+                            reading: reading.to_string(),
+                        });
                         index = close + 1;
                         continue;
                     }
@@ -175,7 +187,12 @@ mod tests {
 
     #[test]
     fn unmatched_markers_are_kept() {
-        for text in ["東京《とうきょう", "{東京|とうきょう", "東京(", "plain text"] {
+        for text in [
+            "東京《とうきょう",
+            "{東京|とうきょう",
+            "東京(",
+            "plain text",
+        ] {
             let (stripped, ruby) = extract(text);
             assert_eq!(stripped, text);
             assert!(ruby.is_empty(), "{text:?} produced {ruby:?}");
