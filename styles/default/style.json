@@ -8,5 +8,6 @@
     "translation": "#D9DEE9D9"
   },
   "text": { "size_px": 56, "glow": 0.0, "shadow": true },
+  "panel": { "fill": "#090B12F2", "border": { "px": 0, "color": "#00000000" }, "radius_px": 28 },
   "layout": { "lines_ahead": 1, "anchor": 0.5, "margin_px": 80, "align": "center" }
 }

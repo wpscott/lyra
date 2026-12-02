@@ -400,9 +400,18 @@ fn apply_style(theme: &mut Theme, style: &serde_json::Value) -> Result<Vec<Strin
         if let Some(fill) = panel.get("fill").and_then(style_color) {
             theme.backdrop = Some(fill);
         }
-        if panel.get("border").is_some() || panel.get("radius_px").is_some() {
-            warnings
-                .push("panel border and radius are not drawn yet; only the fill applies".into());
+        if let Some(radius) = panel.get("radius_px").and_then(|v| v.as_f64()) {
+            theme.panel_radius = (radius as f32).max(0.0);
+        }
+        if let Some(border) = panel.get("border") {
+            if let Some(px) = border.get("px").and_then(|v| v.as_f64()) {
+                theme.panel_border_px = (px as f32).max(0.0);
+            }
+            if let Some(color) = border.get("color").and_then(style_color) {
+                if color.a > 0.0 && theme.panel_border_px > 0.0 {
+                    theme.panel_border = Some(color);
+                }
+            }
         }
     }
 
