@@ -55,6 +55,12 @@ try {
     # plugin folder, the legacy one from data\obs-plugins\<module>\locale.
     New-Item -ItemType Directory -Force -Path "$obs\plugins\lyric_obs\data\locale" | Out-Null
     Copy-Item "crates\lyr-obs\data\locale\*.ini" "$obs\plugins\lyric_obs\data\locale\" -Force
+    # Style packages travel with the plugin too: the source's Style list reads
+    # them from data\styles, and the legacy layout from data\obs-plugins.
+    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyric_obs\data\styles" | Out-Null
+    Copy-Item "styles\*" "$obs\plugins\lyric_obs\data\styles\" -Recurse -Force
+    New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyric_obs\styles" | Out-Null
+    Copy-Item "styles\*" "$obs\data\obs-plugins\lyric_obs\styles\" -Recurse -Force
     New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyric_obs\locale" | Out-Null
     Copy-Item "crates\lyr-obs\data\locale\*.ini" "$obs\data\obs-plugins\lyric_obs\locale\" -Force
     Copy-Item "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE" $obs -Force

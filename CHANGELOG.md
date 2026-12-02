@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.0
+
+- The OBS source has a **Style** combo. Packages are discovered under
+  `plugins/lyric_obs/data/styles/<name>/style.json` (and the legacy
+  `data/obs-plugins/lyric_obs/styles`), listed by folder name with `None` first,
+  and a saved index that no longer exists falls back to `None` rather than to
+  whichever package moved into its place.
+- Selecting a package applies it under the property values — colours, font size
+  and the panel switches still win — and loads its decoration images into the
+  renderer, with a log line per image that fails.
+- The plugin logs how many packages it found and their names at load, so an empty
+  list is diagnosable without opening the dialog.
+- `release.ps1` ships `styles/` inside the plugin archive, in both layouts.
+- 369 tests.
+
 ## 0.12.0
 
 - Two-stop gradients on the lyric text. `Gradient { from, to, x0, x1 }` carries

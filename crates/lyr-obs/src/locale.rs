@@ -110,7 +110,7 @@ fn locale_dir() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn module_path() -> Option<PathBuf> {
+pub(crate) fn module_path() -> Option<PathBuf> {
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::System::LibraryLoader::{
         GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -138,7 +138,7 @@ fn module_path() -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn module_path() -> Option<PathBuf> {
+pub(crate) fn module_path() -> Option<PathBuf> {
     None
 }
 
