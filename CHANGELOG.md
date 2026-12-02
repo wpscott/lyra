@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.0
+
+- Romanisation. A line's `romanization` is drawn under the translation, smaller
+  and fainter, sized and faded by `parts.romanization`; `parts.translation.opacity`
+  now applies too. TTML `x-roman` paragraphs fold into the line above instead of
+  becoming a line of their own, which is how a Japanese song with a romanised
+  subtitle arrives.
+- `fixtures/romanized.ttml` shows the arrangement, and the gallery grew a strip.
+- 378 tests.
+
 ## 0.18.0
 
 - Line transitions. `Theme::transition` fades a line in over `fade_ms` and slides

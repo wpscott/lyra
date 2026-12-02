@@ -308,6 +308,11 @@ pub struct Theme {
     pub idle: Color,
     pub translation: Color,
     pub translation_px: f32,
+    /// Alpha multiplier for the translation line.
+    pub translation_opacity: f32,
+    /// Romanisation line under the translation; zero hides it.
+    pub romanization_px: f32,
+    pub romanization_opacity: f32,
     pub shadow: Option<Shadow>,
     /// Stroke drawn behind the fill; `None` keeps the flat look.
     pub outline: Option<Outline>,
@@ -368,6 +373,9 @@ impl Default for Theme {
             idle: Color::rgba(0.72, 0.75, 0.82, 0.55),
             translation: Color::rgba(0.85, 0.87, 0.92, 0.85),
             translation_px: 32.0,
+            translation_opacity: 1.0,
+            romanization_px: 24.0,
+            romanization_opacity: 0.6,
             shadow: Some(Shadow::default()),
             outline: None,
             decorations: Vec::new(),
@@ -835,19 +843,47 @@ impl<'a> Builder<'a> {
         if let Some(translation) = line.translation.as_deref().filter(|t| !t.is_empty()) {
             let th = self.metrics.line_height_px(self.theme.translation_px);
             y += self.theme.line_gap_px * 0.35;
+            let color = self.theme.translation.with_alpha(
+                self.theme.translation.a * self.theme.translation_opacity.clamp(0.0, 1.0),
+            );
             self.push_plain(
                 &mut scene,
                 PlainText {
                     text: translation,
                     top: y,
                     size: self.theme.translation_px,
-                    color: self.theme.translation,
+                    color,
                     layer: Layer::Translation,
                     max_width,
                     align: self.align_for(line.role),
                 },
             );
             y += th;
+        }
+
+        // Romanisation sits under the translation, smaller and fainter; a style
+        // that names no size for it leaves the default one.
+        if self.theme.romanization_px > 0.0 {
+            if let Some(romanization) = line.romanization.as_deref().filter(|t| !t.is_empty()) {
+                let rh = self.metrics.line_height_px(self.theme.romanization_px);
+                y += self.theme.line_gap_px * 0.2;
+                let color = self.theme.translation.with_alpha(
+                    self.theme.translation.a * self.theme.romanization_opacity.clamp(0.0, 1.0),
+                );
+                self.push_plain(
+                    &mut scene,
+                    PlainText {
+                        text: romanization,
+                        top: y,
+                        size: self.theme.romanization_px,
+                        color,
+                        layer: Layer::Translation,
+                        max_width,
+                        align: self.align_for(line.role),
+                    },
+                );
+                y += rh;
+            }
         }
 
         // In a long gap the dots replace the preview line: the next line is far
@@ -1636,6 +1672,40 @@ mod tests {
         let first = ramps.first().unwrap();
         assert!(ramps.iter().all(|r| r.x0 == first.x0 && r.x1 == first.x1));
         assert!(first.x1 > first.x0);
+    }
+    #[test]
+    fn a_romanisation_draws_under_the_translation() {
+        let mut lyrics = Lyrics {
+            lines: vec![{
+                let mut line = Line::plain("hoshi", 0, 2000);
+                line.translation = Some("Under the stars".into());
+                line.romanization = Some("hoshi".into());
+                line
+            }],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let scene = build_at(&lyrics, &Theme::default(), 500);
+        let translation: Vec<f32> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    layer: Layer::Translation,
+                    rect,
+                    ..
+                } => Some(rect.y),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !translation.is_empty(),
+            "translation and romanisation drawn"
+        );
+        // Two rows: the translation and, lower down, the romanisation.
+        let top = translation.iter().cloned().fold(f32::MAX, f32::min);
+        let bottom = translation.iter().cloned().fold(0.0f32, f32::max);
+        assert!(bottom > top, "the romanisation sits below the translation");
     }
     #[test]
     fn a_line_fades_in_and_slides_up() {
