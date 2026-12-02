@@ -29,7 +29,6 @@ const DESC_WIDTH: &[u8] = b"Width\0";
 const DESC_HEIGHT: &[u8] = b"Height\0";
 const AUTHOR: &[u8] = b"lyric-overlay\0";
 const DESCRIPTION: &[u8] = b"Renders synced lyrics for the system media session\0";
-const IMAGE_PARAM: &[u8] = b"image\0";
 const EMPTY: &[u8] = b"\0";
 const KEY_ART: &[u8] = b"art\0";
 const DESC_ART: &[u8] = b"Artwork file (PNG or JPEG, used when the player publishes none)\0";
@@ -543,17 +542,11 @@ impl Inner {
 
         gs_texture_set_image(self.texture, self.bgra.as_ptr(), width * 4, false);
 
-        // Non-custom-draw sources get the default effect; bind the texture to its
-        // `image` parameter and let it draw.
-        if effect.is_null() {
-            return;
-        }
-        let image = gs_effect_get_param_by_name(effect, IMAGE_PARAM.as_ptr() as *const c_char);
-        if image.is_null() {
-            return;
-        }
-        gs_effect_set_texture(image, self.texture);
-        gs_draw_sprite(self.texture, 0, width, height);
+        // `obs_source_draw` binds the default effect, its technique and the
+        // vertex shader; calling `gs_draw_sprite` directly leaves no shader and
+        // libobs logs "No vertex shader specified" every frame.
+        let _ = effect;
+        obs_source_draw(self.texture, 0, 0, width, height, false);
     }
 }
 

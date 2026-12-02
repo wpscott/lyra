@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- Both sources draw through `obs_source_draw` instead of calling `gs_draw_sprite`
+  themselves. Drawing without a bound effect leaves no vertex shader, and OBS logs
+  `device_draw (D3D11): No vertex shader specified` together with
+  `effect_setval_inline: invalid param` every frame the source is visible.
+
 ## 0.3.0
 
 - Six spectrum styles, chosen from a drop-down instead of a number: **bars**,

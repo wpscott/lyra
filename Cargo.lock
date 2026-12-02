@@ -201,7 +201,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "lyr-abi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lyr-clock",
  "lyr-model",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "lyr-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lyr-clock",
  "lyr-model",
@@ -227,11 +227,11 @@ dependencies = [
 
 [[package]]
 name = "lyr-clock"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "lyr-demo"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lyr-clock",
  "lyr-model",
@@ -245,18 +245,18 @@ dependencies = [
 
 [[package]]
 name = "lyr-host"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "lyr-model"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "lyr-obs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lyr-clock",
  "lyr-model",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "lyr-parse"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "lyr-model",
@@ -279,14 +279,14 @@ dependencies = [
 
 [[package]]
 name = "lyr-players"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "lyr-render"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ab_glyph",
  "image",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "lyr-resolve"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes",
  "lyr-model",
@@ -310,14 +310,14 @@ dependencies = [
 
 [[package]]
 name = "lyr-scene"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lyr-model",
 ]
 
 [[package]]
 name = "lyr-smtc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lyr-clock",
  "lyr-model",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "lyr-spectrum"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "md-5"
