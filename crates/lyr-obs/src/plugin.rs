@@ -491,8 +491,8 @@ impl Inner {
         };
         renderer.clear_sprites();
         if let Some((style, directory)) = package {
-            for (index, decoration) in style.decorations.iter().enumerate() {
-                let file = directory.join(&decoration.image);
+            for (index, image) in style.image_files().iter().enumerate() {
+                let file = directory.join(image);
                 match std::fs::read(&file) {
                     Ok(bytes) => {
                         if !renderer.set_sprite(index, &bytes) {

@@ -132,6 +132,38 @@ impl Default for Decoration {
     }
 }
 
+/// A burst of sprite particles from a line.
+///
+/// Nothing is simulated: a particle's position is a closed form of its age, so
+/// the same frame time always produces the same picture and a dropped frame
+/// costs nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Emit {
+    /// Slot in the backend's sprite table.
+    pub image: usize,
+    pub count: usize,
+    pub lifetime_ms: (u32, u32),
+    /// Pixels per second, `(min, max)` for each axis.
+    pub velocity_px_s: ((f32, f32), (f32, f32)),
+    pub gravity_px_s2: f32,
+    pub size_px: (f32, f32),
+    pub opacity: f32,
+}
+
+impl Default for Emit {
+    fn default() -> Self {
+        Self {
+            image: 0,
+            count: 24,
+            lifetime_ms: (600, 1_400),
+            velocity_px_s: ((-40.0, 40.0), (-140.0, -40.0)),
+            gravity_px_s2: 60.0,
+            size_px: (3.0, 9.0),
+            opacity: 0.85,
+        }
+    }
+}
+
 /// The three dots that fill an instrumental gap.
 ///
 /// A gap with nothing in it reads as a broken overlay; a small pulse reads as a
@@ -267,6 +299,8 @@ pub struct Theme {
     pub emphasis: Option<Emphasis>,
     /// Dots drawn in a gap between lines.
     pub interlude: Option<Interlude>,
+    /// Sprite particles emitted when a line starts.
+    pub emit: Option<Emit>,
     pub align: Align,
     pub margin_px: f32,
     /// How many upcoming lines to show under the active one.
@@ -318,6 +352,7 @@ impl Default for Theme {
             gradient: None,
             emphasis: None,
             interlude: None,
+            emit: None,
             align: Align::Center,
             margin_px: 80.0,
             lines_ahead: 1,
@@ -379,6 +414,31 @@ impl TextMetrics for ApproxMetrics {
 }
 
 /// East-Asian wide and fullwidth ranges, plus emoji blocks.
+/// A stable pseudo-random integer per particle index: the burst must look the
+/// same on every frame, so nothing here may depend on time or address.
+fn hash_index(index: usize) -> u32 {
+    let mut x = index as u32 ^ 0x9E37_79B9;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 13;
+    x = x.wrapping_mul(0xC2B2_AE35);
+    x ^ (x >> 16)
+}
+
+fn hash_unit(seed: u32, slot: u32) -> f32 {
+    let mixed = hash_index(seed as usize + slot as usize * 7919);
+    (mixed & 0xFFFF) as f32 / 65_535.0
+}
+
+fn lerp_f32(min: f32, max: f32, t: f32) -> f32 {
+    min + (max - min) * t.clamp(0.0, 1.0)
+}
+
+fn lerp_u32(range: (u32, u32), seed: u32) -> u32 {
+    let (min, max) = (range.0.min(range.1), range.0.max(range.1));
+    min + ((max - min) as f32 * hash_unit(seed, 4)) as u32
+}
+
 pub fn is_wide(ch: char) -> bool {
     matches!(ch as u32,
         0x1100..=0x115F
@@ -929,6 +989,7 @@ impl<'a> Builder<'a> {
             karaoke,
             scales.as_deref(),
         );
+        self.push_emit(scene, line, Rect::new(x0, top, total, h), time_ms);
         if !line.ruby.is_empty() {
             self.push_ruby(scene, line, &advances, x0, ruby_top);
         }
@@ -970,6 +1031,63 @@ impl<'a> Builder<'a> {
         Some(scales)
     }
     /// Whether the playhead is in an instrumental gap long enough for dots.
+    /// The particles a line has already thrown off, as of `time_ms`.
+    ///
+    /// Every particle is a closed form of its age: the burst is deterministic, so
+    /// a paused frame shows the same sparks as a playing one and nothing has to be
+    /// simulated between frames.
+    fn push_emit(&self, scene: &mut Scene, line: &Line, origin: Rect, time_ms: i64) {
+        let Some(emit) = self.theme.emit else {
+            return;
+        };
+        let age = time_ms - line.start_ms;
+        if age < 0 || emit.count == 0 {
+            return;
+        }
+        let longest = emit.lifetime_ms.0.max(emit.lifetime_ms.1) as i64;
+        if age > longest {
+            return;
+        }
+        let count = emit.count.min(512);
+        for index in 0..count {
+            let seed = hash_index(index);
+            let lifetime = lerp_u32(emit.lifetime_ms, seed) as f32;
+            if lifetime <= 0.0 || age as f32 > lifetime {
+                continue;
+            }
+            let seconds = age as f32 / 1000.0;
+            let progress = (age as f32 / lifetime).clamp(0.0, 1.0);
+            let (vx_min, vx_max) = emit.velocity_px_s.0;
+            let (vy_min, vy_max) = emit.velocity_px_s.1;
+            let vx = lerp_f32(vx_min, vx_max, hash_unit(seed, 1));
+            let vy = lerp_f32(vy_min, vy_max, hash_unit(seed, 2));
+            // Particles leave from somewhere along the line rather than from one
+            // point: a single origin reads as a firework, a spread reads as the
+            // line shedding sparks.
+            let x = origin.x + origin.w * hash_unit(seed, 5) + vx * seconds;
+            let y = origin.y
+                + origin.h * 0.4
+                + vy * seconds
+                + 0.5 * emit.gravity_px_s2 * seconds * seconds;
+            let size = lerp_f32(
+                0.05_f32.max(emit.size_px.0),
+                0.05_f32.max(emit.size_px.1),
+                hash_unit(seed, 3),
+            );
+            // Fade and shrink together, which is what makes a spark read as
+            // burning out rather than being switched off.
+            let alpha = emit.opacity.clamp(0.0, 1.0) * (1.0 - progress);
+            if alpha <= 0.004 {
+                continue;
+            }
+            scene.cmds.push(Cmd::Sprite {
+                rect: Rect::new(x - size * 0.5, y - size * 0.5, size, size),
+                image: emit.image,
+                opacity: alpha,
+            });
+        }
+    }
+
     fn interlude_gap(&self, time_ms: i64) -> bool {
         const GAP_MIN_MS: i64 = 1_200;
         if self.theme.interlude.is_none() {
@@ -1469,6 +1587,41 @@ mod tests {
         assert!(ramps.iter().all(|r| r.x0 == first.x0 && r.x1 == first.x1));
         assert!(first.x1 > first.x0);
     }
+    #[test]
+    fn a_line_throws_sparks_that_fade_with_age() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme {
+            emit: Some(Emit {
+                image: 0,
+                count: 24,
+                ..Emit::default()
+            }),
+            ..Theme::default()
+        };
+        let spark_count = |scene: &Scene| {
+            scene
+                .cmds
+                .iter()
+                .filter(|cmd| matches!(cmd, Cmd::Sprite { .. }))
+                .count()
+        };
+        // "hello world" starts at 1000 ms.
+        let early = spark_count(&build_at(&lyrics, &theme, 1_050));
+        let later = spark_count(&build_at(&lyrics, &theme, 1_600));
+        assert!(early > 0, "sparks right after the line starts");
+        assert!(
+            later <= early,
+            "the burst thins as particles expire: {early} then {later}"
+        );
+        assert_eq!(spark_count(&build_at(&lyrics, &theme, 6_000)), 0);
+        // Determinism: the same time gives the same picture.
+        assert_eq!(
+            build_at(&lyrics, &theme, 1_050).digest(),
+            build_at(&lyrics, &theme, 1_050).digest()
+        );
+        assert_eq!(spark_count(&build_at(&lyrics, &Theme::default(), 1_050)), 0);
+    }
+
     #[test]
     fn a_gap_gets_dots_and_a_short_gap_does_not() {
         let mut lyrics = Lyrics {

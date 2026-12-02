@@ -13,5 +13,17 @@
     { "image": "vine.png", "anchor": "panel.top-left", "offset_px": [14, -40], "size_px": [190, 133], "layer": "over-text", "opacity": 1.0 },
     { "image": "badge.png", "anchor": "panel.top-right", "offset_px": [-26, -28], "size_px": [96, 96], "layer": "over-text", "opacity": 0.95 }
   ],
-  "layout": { "lines_ahead": 1, "anchor": 0.5, "margin_px": 70, "align": "center" }
+  "layout": { "lines_ahead": 1, "anchor": 0.5, "margin_px": 70, "align": "center" },
+  "effects": {
+    "emit": {
+      "trigger": "line-start",
+      "sprite": "petal.png",
+      "count": 28,
+      "lifetime_ms": [900, 2200],
+      "velocity_px_s": [[-90, 90], [-170, -60]],
+      "gravity_px_s2": 120,
+      "size_px": [5, 12],
+      "opacity": 0.85
+    }
+  }
 }
