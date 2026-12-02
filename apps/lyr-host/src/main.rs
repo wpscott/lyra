@@ -43,10 +43,13 @@ type Create = unsafe extern "C" fn(*const LyrOptions) -> *mut c_void;
 type Simple = unsafe extern "C" fn(*mut c_void) -> i32;
 type SetCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, Option<EventFn>) -> i32;
 type LastError = extern "C" fn() -> *const c_char;
+type SetLyrics = unsafe extern "C" fn(*mut c_void, *const c_char, i32) -> i32;
+type RenderFrame = unsafe extern "C" fn(*mut c_void, u32, u32, i64, *mut u8, u32) -> i32;
 
 const FLAG_FOLLOW: u32 = 1;
 const FLAG_RESOLVE: u32 = 2;
 const FLAG_WINDOW: u32 = 4;
+const FLAG_OFFSCREEN: u32 = 16;
 
 fn event_name(kind: i32) -> &'static str {
     match kind {
@@ -78,6 +81,24 @@ fn main() -> ExitCode {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(20);
+    let offscreen = args.iter().any(|a| a == "--offscreen");
+    let width = args
+        .iter()
+        .position(|a| a == "--width")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(1280);
+    let height = args
+        .iter()
+        .position(|a| a == "--height")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(300);
+    let save = args
+        .iter()
+        .position(|a| a == "--save")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
     let art = args
         .iter()
         .position(|a| a == "--art")
@@ -134,10 +155,14 @@ fn main() -> ExitCode {
 
         let options = LyrOptions {
             struct_size: std::mem::size_of::<LyrOptions>() as u32,
-            width: 1280,
-            height: 300,
+            width,
+            height,
             top_fraction: 0.55,
-            flags: FLAG_FOLLOW | FLAG_RESOLVE | FLAG_WINDOW,
+            flags: if offscreen {
+                FLAG_FOLLOW | FLAG_RESOLVE | FLAG_OFFSCREEN
+            } else {
+                FLAG_FOLLOW | FLAG_RESOLVE | FLAG_WINDOW
+            },
             font_path: std::ptr::null(),
             cache_dir: std::ptr::null(),
             library_dir: std::ptr::null(),
@@ -168,6 +193,76 @@ fn main() -> ExitCode {
             eprintln!("error: lyr_start failed");
             destroy(engine);
             return ExitCode::from(1);
+        }
+
+        if offscreen {
+            // The whole point of the offscreen path: a foreign caller gets
+            // pixels it can upload into its own scene.
+            let set_lyrics: SetLyrics = std::mem::transmute(resolve("lyr_set_lyrics_text"));
+            let render: RenderFrame = std::mem::transmute(resolve("lyr_render_frame"));
+            let text = CString::new(
+                "[00:00.00]Offscreen frame from a foreign caller\n[00:04.00]Second line\n",
+            )
+            .unwrap();
+            if set_lyrics(engine, text.as_ptr(), 1) != 0 {
+                eprintln!("error: lyr_set_lyrics_text failed");
+            }
+            let width = options.width;
+            let height = options.height;
+            let stride = width * 4;
+            let mut buffer = vec![0u8; (stride * height) as usize];
+            let mut frames = 0u32;
+            let mut painted_frames = 0u32;
+            let mut samples: Vec<Duration> = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(seconds.min(10));
+            let mut last_alpha = 0u64;
+            while Instant::now() < deadline {
+                let started = Instant::now();
+                let code = render(engine, width, height, -1, buffer.as_mut_ptr(), stride);
+                let elapsed = started.elapsed();
+                if code == 0 {
+                    frames += 1;
+                    // The first few calls fault pages and warm the branch
+                    // predictor; they are not what a steady-state caller sees.
+                    if frames > 5 {
+                        samples.push(elapsed);
+                    }
+                    let alpha: u64 = buffer.chunks_exact(4).map(|px| px[3] as u64).sum();
+                    if alpha > 0 {
+                        painted_frames += 1;
+                        last_alpha = alpha;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            if frames > 0 {
+                samples.sort_unstable();
+                let mean = samples.iter().sum::<Duration>() / samples.len().max(1) as u32;
+                let p95 = samples
+                    .get(samples.len() * 95 / 100)
+                    .copied()
+                    .unwrap_or_default();
+                let worst = samples.last().copied().unwrap_or_default();
+                println!(
+                    "offscreen: {frames} frames, {painted_frames} painted, copy mean {:.3} ms, p95 {:.3} ms, worst {:.3} ms at {width}x{height}",
+                    mean.as_secs_f64() * 1000.0,
+                    p95.as_secs_f64() * 1000.0,
+                    worst.as_secs_f64() * 1000.0,
+                );
+                println!("offscreen: summed alpha of the last painted frame {last_alpha}");
+            } else {
+                eprintln!("error: no frames were produced");
+            }
+            if let Some(path) = save {
+                match std::fs::write(&path, &buffer) {
+                    Ok(()) => println!("wrote {path} (BGRA, {stride} bytes per row)"),
+                    Err(err) => eprintln!("error: cannot write {path}: {err}"),
+                }
+            }
+            stop(engine);
+            destroy(engine);
+            println!("done");
+            return ExitCode::SUCCESS;
         }
 
         println!("engine running for {seconds}s, press Esc over the overlay to stop early");
