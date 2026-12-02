@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0
+
+- Golden digests per style field: one pinned scene digest each for the panel,
+  stroke, gradient, emphasis, transition, interlude and per-line override, so a
+  change to what any field draws fails a test named after it. The gradient is now
+  part of the glyph digest, without which a ramp change was invisible.
+- Drawing a rounded panel got 8× cheaper: the interior of each scanline is a bulk
+  integer fill instead of a per-pixel blend, and a border is drawn as a ring rather
+  than an outer fill followed by an inner one. A 4K frame with a full-frame panel,
+  two sprites and 28 particles went from 158 ms to 18.8 ms; 1080p with the same
+  style is 5.4 ms.
+- Measured the S4 budget: 4K with the effects and no panel is 3.5 ms, and 200
+  particles cost 0.3 ms more, so the particles were never the expense — a
+  full-frame translucent panel is.
+- 383 tests.
+
 ## 1.0.0
 
 The project is Lyra. Every name follows: the folder, the crate prefixes

@@ -709,22 +709,40 @@ impl Scene {
                     layer,
                     size_px,
                     stroke_px,
+                    gradient,
                     ..
-                } => out.push_str(&format!(
-                    "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2} {:.1} {:.1}\n",
-                    layer,
-                    ch,
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    color.r,
-                    color.g,
-                    color.b,
-                    color.a,
-                    size_px,
-                    stroke_px
-                )),
+                } => {
+                    // The ramp is part of what a backend draws, so it belongs in
+                    // the digest: without it a gradient change is invisible to a
+                    // golden test.
+                    let ramp = match gradient {
+                        Some(ramp) => format!(
+                            "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
+                            ramp.from.r,
+                            ramp.from.g,
+                            ramp.from.b,
+                            ramp.to.r,
+                            ramp.to.g,
+                            ramp.to.b
+                        ),
+                        None => "none".to_string(),
+                    };
+                    out.push_str(&format!(
+                        "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2} {:.1} {:.1} {ramp}\n",
+                        layer,
+                        ch,
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h,
+                        color.r,
+                        color.g,
+                        color.b,
+                        color.a,
+                        size_px,
+                        stroke_px
+                    ));
+                }
             }
         }
         out
@@ -1756,6 +1774,150 @@ mod tests {
         let top = translation.iter().cloned().fold(f32::MAX, f32::min);
         let bottom = translation.iter().cloned().fold(0.0f32, f32::max);
         assert!(bottom > top, "the romanisation sits below the translation");
+    }
+    /// FNV-1a over the digest: the golden value for a field.
+    fn golden_hash(scene: &Scene) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in scene.digest().as_bytes() {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    /// One golden digest per style field.
+    ///
+    /// The digest is backend-neutral — geometry, colours, the ramp and the command
+    /// order, no font pixels — so it is stable across machines where a rendered
+    /// image is not, and a change to any field's output fails a test named after
+    /// it.
+    #[test]
+    fn golden_digests_per_style_field() {
+        let lyrics = lyrics_with_two_lines();
+        let base = Theme::default();
+        let golden: [(&str, u64); 8] = [
+            ("baseline", 0x2365_b7b5_34b0_295c),
+            ("panel", 0x249b_65e3_f815_ad5d),
+            ("stroke", 0x03ae_c6b2_bb5a_c999),
+            ("gradient", 0xbf8c_b80a_7562_eb88),
+            ("emphasis", 0xec4e_3d74_ff5a_0edb),
+            ("transition", 0x2e0f_da9d_d451_723b),
+            ("interlude", 0x7abd_1856_1923_2407),
+            ("override", 0xb56a_e3a0_ab01_b1b2),
+        ];
+        let cases: [(&str, Theme); 8] = [
+            ("baseline", base.clone()),
+            (
+                "panel",
+                Theme {
+                    backdrop: Some(Color::rgba(0.05, 0.06, 0.1, 0.94)),
+                    panel_radius: 28.0,
+                    panel_border: Some(Color::rgb(0.9, 0.8, 0.6)),
+                    panel_border_px: 2.0,
+                    ..base.clone()
+                },
+            ),
+            (
+                "stroke",
+                Theme {
+                    outline: Some(Outline {
+                        px: 2.0,
+                        color: Color::rgb(1.0, 0.96, 0.9),
+                    }),
+                    ..base.clone()
+                },
+            ),
+            (
+                "gradient",
+                Theme {
+                    gradient: Some((Color::rgb(1.0, 0.1, 0.2), Color::rgb(0.2, 0.4, 1.0))),
+                    ..base.clone()
+                },
+            ),
+            (
+                "emphasis",
+                Theme {
+                    emphasis: Some(Emphasis {
+                        scale: 2.0,
+                        neighbour_scale: 0.55,
+                        neighbour_opacity: 0.35,
+                    }),
+                    ..base.clone()
+                },
+            ),
+            (
+                "transition",
+                Theme {
+                    transition: Some(Transition {
+                        fade_ms: 400,
+                        slide_px: 20.0,
+                        out_ms: 240,
+                    }),
+                    ..base.clone()
+                },
+            ),
+            (
+                "interlude",
+                Theme {
+                    interlude: Some(Interlude {
+                        dots: 3,
+                        period_ms: 900,
+                    }),
+                    ..base.clone()
+                },
+            ),
+            (
+                "override",
+                Theme {
+                    line_styles: vec![LineStyle {
+                        line: 0,
+                        sung: Some(Color::rgb(1.0, 0.34, 0.42)),
+                        unsung: Some(Color::rgb(0.97, 0.94, 0.88)),
+                        font_px: Some(72.0),
+                    }],
+                    ..base.clone()
+                },
+            ),
+        ];
+        // The emphasis needs per-syllable timing and the interlude needs a gap; a
+        // plain line exercises neither and their digests would match the baseline.
+        let mut syllable_lyrics = Lyrics {
+            lines: vec![Line::from_syllables(
+                vec![
+                    Syllable::new("hello ", 1000, 500),
+                    Syllable::new("world", 1500, 1500),
+                ],
+                Role::Lead,
+            )],
+            ..Lyrics::new()
+        };
+        syllable_lyrics.normalize();
+        let mut gap_lyrics = Lyrics {
+            lines: vec![
+                Line::from_syllables(vec![Syllable::new("one", 0, 800)], Role::Lead),
+                Line::from_syllables(vec![Syllable::new("two", 9000, 800)], Role::Lead),
+            ],
+            ..Lyrics::new()
+        };
+        gap_lyrics.normalize();
+
+        let at = 1_200;
+        for (name, theme) in cases {
+            let hash = match name {
+                "emphasis" => golden_hash(&build_at(&syllable_lyrics, &theme, at)),
+                "interlude" => golden_hash(&build_at(&gap_lyrics, &theme, 3000)),
+                _ => golden_hash(&build_at(&lyrics, &theme, at)),
+            };
+            let expected = golden
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, hash)| *hash)
+                .expect("a pinned digest for every field");
+            println!("GOLDEN {name} {hash:#018x}");
+            if expected != 0 {
+                assert_eq!(hash, expected, "golden digest changed for {name}");
+            }
+        }
     }
     #[test]
     fn a_line_override_changes_one_line_only() {

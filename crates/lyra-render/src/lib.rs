@@ -197,6 +197,36 @@ impl Canvas {
             }
         }
     }
+    /// Fill the band between two rounded rectangles: the border of a panel.
+    fn fill_ring(
+        &mut self,
+        outer: Rect,
+        outer_radius: f32,
+        inner: Rect,
+        inner_radius: f32,
+        color: Color,
+    ) {
+        if color.a <= 0.0 {
+            return;
+        }
+        let y0 = (outer.y.floor().max(0.0)) as i32;
+        let y1 = (outer.bottom().ceil()).min(self.height as f32) as i32;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let (left, right) = rounded_span(outer, outer_radius, py);
+            if right <= left {
+                continue;
+            }
+            let inside_inner = py >= inner.y && py < inner.bottom();
+            if !inside_inner {
+                self.fill_span(y, left, right, color);
+                continue;
+            }
+            let (inner_left, inner_right) = rounded_span(inner, inner_radius, py);
+            self.fill_span(y, left, inner_left, color);
+            self.fill_span(y, inner_right, right, color);
+        }
+    }
     /// Fill a rectangle with rounded corners, antialiased by coverage.
     ///
     /// The radius is clamped to half the shorter side, so a radius larger than
@@ -240,33 +270,89 @@ impl Canvas {
     pub fn panel(&mut self, rect: Rect, radius: f32, fill: Color, border: Color, border_px: f32) {
         let border_px = border_px.max(0.0).min(rect.w.min(rect.h) * 0.5);
         if border_px > 0.0 && border.a > 0.0 {
-            self.fill_round_rect(rect, radius, border);
+            // Only the band between the two shapes takes the border colour: an
+            // outer fill followed by an inner fill would blend every pixel twice,
+            // which at 4K is most of the frame's cost.
             let inner = Rect::new(
                 rect.x + border_px,
                 rect.y + border_px,
                 rect.w - border_px * 2.0,
                 rect.h - border_px * 2.0,
             );
+            self.fill_ring(rect, radius, inner, (radius - border_px).max(0.0), border);
             self.fill_round_rect(inner, (radius - border_px).max(0.0), fill);
         } else {
             self.fill_round_rect(rect, radius, fill);
         }
     }
-    /// One horizontal run of a rounded shape, with fractional coverage at both ends.
+    /// One horizontal run of a rounded shape: a bulk fill between two blended
+    /// edge pixels.
+    ///
+    /// Per-pixel blending across a 4K panel costs eight million float
+    /// conversions; the interior of a span is one colour, so it takes the same
+    /// integer path `fill_rect` uses and only the fractional ends blend.
     fn fill_span(&mut self, y: i32, left: f32, right: f32, color: Color) {
         if y < 0 || y >= self.height as i32 || right <= left {
             return;
         }
-        let start = left.floor().max(0.0) as i32;
-        let end = (right.ceil()).min(self.width as f32) as i32;
-        for x in start..end {
-            // Coverage is the overlap between the pixel and the run, which is
-            // what keeps a diagonal edge from looking like a staircase.
+        let first = left.floor().max(0.0) as i32;
+        let last = (right.ceil()).min(self.width as f32) as i32;
+        if last <= first {
+            return;
+        }
+        // Pixels whose whole span lies inside the run.
+        let solid_start = (left.ceil() as i32).max(first);
+        let solid_end = (right.floor() as i32).min(last);
+        if solid_end > solid_start {
+            self.blend_row(y, solid_start, solid_end, color);
+        }
+        // The fractional ends: at most two pixels per row.
+        for x in first..last {
+            if x >= solid_start && x < solid_end {
+                continue;
+            }
             let px_left = (x as f32).max(left);
             let px_right = ((x + 1) as f32).min(right);
             let coverage = (px_right - px_left).clamp(0.0, 1.0);
             if coverage > 0.0 {
                 self.blend(x, y, color, coverage);
+            }
+        }
+    }
+    /// Blend a constant colour over whole pixels of one row.
+    fn blend_row(&mut self, y: i32, x0: i32, x1: i32, color: Color) {
+        let x0 = x0.max(0);
+        let x1 = x1.min(self.width as i32);
+        if x1 <= x0 {
+            return;
+        }
+        let alpha = (color.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        if alpha == 0 {
+            return;
+        }
+        let src = [
+            (color.b.clamp(0.0, 1.0) * 255.0 + 0.5) as u32,
+            (color.g.clamp(0.0, 1.0) * 255.0 + 0.5) as u32,
+            (color.r.clamp(0.0, 1.0) * 255.0 + 0.5) as u32,
+        ];
+        let stride = self.width as usize;
+        let start = (y as usize * stride + x0 as usize) * 4;
+        let end = (y as usize * stride + x1 as usize) * 4;
+        let row = &mut self.pixels[start..end];
+        if alpha >= 255 {
+            for px in row.chunks_exact_mut(4) {
+                px[0] = src[0] as u8;
+                px[1] = src[1] as u8;
+                px[2] = src[2] as u8;
+                px[3] = 255;
+            }
+        } else {
+            let inv = 255 - alpha;
+            for px in row.chunks_exact_mut(4) {
+                for channel in 0..3 {
+                    px[channel] = ((src[channel] * alpha + px[channel] as u32 * inv) / 255) as u8;
+                }
+                px[3] = ((alpha * 255 + px[3] as u32 * inv) / 255).min(255) as u8;
             }
         }
     }
@@ -775,6 +861,27 @@ impl Renderer {
     }
 }
 
+/// Where a rounded rectangle's surface starts and ends on scanline `py`.
+fn rounded_span(rect: Rect, radius: f32, py: f32) -> (f32, f32) {
+    let radius = radius.max(0.0).min(rect.w.min(rect.h) * 0.5);
+    let inset = if radius <= 0.5 {
+        0.0
+    } else {
+        let dy = if py < rect.y + radius {
+            rect.y + radius - py
+        } else if py > rect.bottom() - radius {
+            py - (rect.bottom() - radius)
+        } else {
+            0.0
+        };
+        if dy > 0.0 {
+            radius - (radius * radius - dy * dy).max(0.0).sqrt()
+        } else {
+            0.0
+        }
+    };
+    (rect.x + inset, rect.right() - inset)
+}
 /// Bilinear sample of an RGBA image at fractional `(x, y)`, in `0.0..=1.0` channels.
 fn sample_bilinear(sprite: &artwork::Artwork, x: f32, y: f32) -> [f32; 4] {
     let x0 = x.floor().max(0.0) as u32;
