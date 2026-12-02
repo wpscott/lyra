@@ -758,17 +758,34 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
                                 "app": info.app,
                             }),
                         );
-                        if let Some(request_tx) = &request_tx {
-                            let key = lyr_resolve::TrackKey {
-                                title: info.title.clone(),
-                                artist: info.artist.clone(),
-                                album: info.album.clone(),
-                                duration_ms: info.duration_ms,
+                        let key = lyr_resolve::TrackKey {
+                            title: info.title.clone(),
+                            artist: info.artist.clone(),
+                            album: info.album.clone(),
+                            duration_ms: info.duration_ms,
+                        };
+                        if last_key.as_ref() != Some(&key) {
+                            last_key = Some(key.clone());
+                            // Nothing from the previous song survives the
+                            // switch, so a host never shows the wrong words
+                            // while the new track is being looked up.
+                            current = None;
+                            cursor = Cursor::new();
+                            last_line = None;
+                            *shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            lookup = if key.is_usable() {
+                                Lookup::Looking
+                            } else {
+                                Lookup::Idle
                             };
-                            if key.is_usable() && last_key.as_ref() != Some(&key) {
-                                last_key = Some(key.clone());
-                                let _ = request_tx.send(key);
-                                lookup = Lookup::Looking;
+                            shared.emit(
+                                LYR_EVENT_LYRICS,
+                                serde_json::json!({ "source": "", "lines": 0, "detail": "new track" }),
+                            );
+                            if key.is_usable() {
+                                if let Some(request_tx) = &request_tx {
+                                    let _ = request_tx.send(key);
+                                }
                             }
                         }
                     }

@@ -60,9 +60,11 @@ const KEY_ALLOW: &[u8] = b"allow_current\0";
 const DESC_ALLOW: &[u8] = b"Trust this track again (clear its refusals)\0";
 const KEY_ACCENT: &[u8] = b"accent\0";
 const KEY_TRANSPARENT: &[u8] = b"transparent\0";
+const KEY_ART_BACKDROP: &[u8] = b"art_backdrop\0";
+const DESC_ART_BACKDROP: &[u8] = b"Show the artwork as background\0";
 const DESC_TRANSPARENT: &[u8] = b"Transparent background (no panel, no artwork)\0";
 const KEY_BACKGROUND: &[u8] = b"background\0";
-const DESC_BACKGROUND: &[u8] = b"Background colour (ignored when transparent)\0";
+const DESC_BACKGROUND: &[u8] = b"Background colour (hidden behind the artwork)\0";
 const DESC_ACCENT: &[u8] = b"Take the sung colour from the artwork\0";
 
 /// A static holding raw pointers needs an explicit `Sync` promise.
@@ -109,6 +111,7 @@ struct Inner {
     family: String,
     accent: bool,
     transparent: bool,
+    art_backdrop: bool,
     background: lyr_scene::Color,
     bold: bool,
     italic: bool,
@@ -119,6 +122,7 @@ struct Inner {
 unsafe impl Send for Inner {}
 
 /// What the resolver worker is asked to do.
+#[derive(Debug)]
 enum Request {
     Resolve(lyr_resolve::TrackKey),
     /// Forget this track and refuse the document that was served.
@@ -128,7 +132,7 @@ enum Request {
 }
 
 /// What the source should say while it has nothing to show.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Lookup {
     Idle,
     Looking,
@@ -183,6 +187,38 @@ impl Session {
             last_key: None,
             lookup: Lookup::Idle,
             started: false,
+        }
+    }
+
+    /// A new track clears what is on screen.
+    ///
+    /// Players republish their metadata while the same song plays, so only a
+    /// different identity acts: otherwise the words would blink away mid-line.
+    fn on_session(&mut self, info: &lyr_smtc::MediaInfo, out: &mut TickOutput) {
+        let key = lyr_resolve::TrackKey {
+            title: info.title.clone(),
+            artist: info.artist.clone(),
+            album: info.album.clone(),
+            duration_ms: info.duration_ms,
+        };
+        if self.last_key.as_ref() == Some(&key) {
+            return;
+        }
+
+        self.last_key = Some(key.clone());
+        self.lyrics = None;
+        self.cursor = Cursor::new();
+        self.lookup = if key.is_usable() {
+            Lookup::Looking
+        } else {
+            Lookup::Idle
+        };
+        out.new_track = true;
+        eprintln!("lyr-obs: session {:?} - {:?}", key.title, key.artist);
+        if key.is_usable() {
+            if let Some(request_tx) = &self.request_tx {
+                let _ = request_tx.send(Request::Resolve(key));
+            }
         }
     }
 
@@ -254,27 +290,12 @@ impl Session {
         }
 
         let mut out = TickOutput::default();
+        let mut sessions = Vec::new();
 
         if let Some((_, events)) = &self.watcher {
             loop {
                 match events.try_recv() {
-                    Ok(lyr_smtc::Event::Session(info)) => {
-                        out.new_track = true;
-                        self.lookup = Lookup::Looking;
-                        eprintln!("lyr-obs: session {:?} - {:?}", info.title, info.artist);
-                        if let Some(request_tx) = &self.request_tx {
-                            let key = lyr_resolve::TrackKey {
-                                title: info.title,
-                                artist: info.artist,
-                                album: info.album,
-                                duration_ms: info.duration_ms,
-                            };
-                            if key.is_usable() && self.last_key.as_ref() != Some(&key) {
-                                self.last_key = Some(key.clone());
-                                let _ = request_tx.send(Request::Resolve(key));
-                            }
-                        }
-                    }
+                    Ok(lyr_smtc::Event::Session(info)) => sessions.push(info),
                     Ok(lyr_smtc::Event::Position {
                         position_ms,
                         updated_filetime,
@@ -295,6 +316,11 @@ impl Session {
                     Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
                 }
             }
+        }
+
+        // Handled after the watcher borrow ends: a session event mutates state.
+        for info in sessions {
+            self.on_session(&info, &mut out);
         }
 
         if let Some(results) = &self.result_rx {
@@ -369,6 +395,7 @@ impl Inner {
             family: String::new(),
             accent: false,
             transparent: true,
+            art_backdrop: true,
             background: lyr_scene::Color::rgb(0.05, 0.06, 0.08),
             bold: false,
             italic: false,
@@ -407,10 +434,15 @@ impl Inner {
         self.apply_family(&spec.face, spec.bold, spec.italic);
         self.accent = read_bool(settings, KEY_ACCENT);
         self.transparent = read_bool(settings, KEY_TRANSPARENT);
+        self.art_backdrop = read_bool(settings, KEY_ART_BACKDROP);
         self.background =
             crate::color::from_bgr(read_int_raw(settings, KEY_BACKGROUND, DEFAULT_BACKGROUND));
-        // A panel behind the text is a backdrop; without one the canvas keeps
-        // its zero alpha and OBS composites the source over whatever is below.
+
+        // Three looks from two switches: nothing, the cover, or the colour. The
+        // panel is drawn whenever the source is not transparent, so a track whose
+        // player publishes no cover still gets a background; the artwork, when it
+        // is drawn, simply covers it.
+        self.theme.artwork = !self.transparent && self.art_backdrop;
         self.theme.backdrop = if self.transparent {
             None
         } else {
@@ -660,6 +692,7 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
     obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
 
     obs_data_set_default_bool(settings, KEY_ACCENT.as_ptr() as *const c_char, false);
+    obs_data_set_default_bool(settings, KEY_ART_BACKDROP.as_ptr() as *const c_char, true);
 }
 
 unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
@@ -720,6 +753,11 @@ unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
         props,
         KEY_ACCENT.as_ptr() as *const c_char,
         locale::label("AccentColour", DESC_ACCENT),
+    );
+    let _ = obs_properties_add_bool(
+        props,
+        KEY_ART_BACKDROP.as_ptr() as *const c_char,
+        locale::label("ArtworkBackdrop", DESC_ART_BACKDROP),
     );
     let _ = obs_properties_add_bool(
         props,
@@ -1028,4 +1066,77 @@ pub extern "C" fn obs_module_author() -> *const c_char {
 #[no_mangle]
 pub extern "C" fn obs_module_description() -> *const c_char {
     DESCRIPTION.as_ptr() as *const c_char
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lyr_smtc::MediaInfo;
+
+    fn info(title: &str, artist: &str) -> MediaInfo {
+        MediaInfo {
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: String::new(),
+            duration_ms: Some(200_000),
+            app: "test".to_string(),
+            has_art: false,
+        }
+    }
+
+    /// Skipping to another song must not leave the previous words on screen.
+    #[test]
+    fn a_new_track_clears_the_lyric() {
+        let mut session = Session::new();
+        let (tx, rx) = mpsc::channel::<Request>();
+        session.request_tx = Some(tx);
+        session.lyrics = Some(Arc::new(Lyrics::new()));
+        session.lookup = Lookup::Found;
+
+        let mut out = TickOutput::default();
+        session.on_session(&info("one", "artist"), &mut out);
+
+        assert!(session.lyrics.is_none(), "the old lyric is gone");
+        assert_eq!(session.lookup, Lookup::Looking);
+        assert!(out.new_track);
+        match rx.try_recv() {
+            Ok(Request::Resolve(key)) => assert_eq!(key.title, "one"),
+            other => panic!("expected a resolve request, got {other:?}"),
+        }
+    }
+
+    /// Players republish metadata for the song that is already playing.
+    #[test]
+    fn a_repeat_of_the_same_track_keeps_the_lyric() {
+        let mut session = Session::new();
+        let (tx, rx) = mpsc::channel::<Request>();
+        session.request_tx = Some(tx);
+
+        let mut out = TickOutput::default();
+        session.on_session(&info("one", "artist"), &mut out);
+        let _ = rx.try_recv();
+
+        session.lyrics = Some(Arc::new(Lyrics::new()));
+        let mut out = TickOutput::default();
+        session.on_session(&info("one", "artist"), &mut out);
+
+        assert!(session.lyrics.is_some(), "the same track keeps its lyric");
+        assert!(!out.new_track, "and does not reset the clock");
+        assert!(rx.try_recv().is_err(), "and asks for nothing");
+    }
+
+    #[test]
+    fn a_track_without_metadata_shows_nothing_and_asks_for_nothing() {
+        let mut session = Session::new();
+        let (tx, rx) = mpsc::channel::<Request>();
+        session.request_tx = Some(tx);
+        session.lyrics = Some(Arc::new(Lyrics::new()));
+
+        let mut out = TickOutput::default();
+        session.on_session(&info("", ""), &mut out);
+
+        assert!(session.lyrics.is_none());
+        assert_eq!(session.lookup, Lookup::Idle);
+        assert!(rx.try_recv().is_err());
+    }
 }
