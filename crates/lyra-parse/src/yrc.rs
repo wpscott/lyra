@@ -12,14 +12,25 @@
 //! parser failure is therefore never fatal to the caller — it means "this song
 //! has no word-level data".
 
-use crate::{Line, Lyrics, Meta, ParseError, ParseOptions, Result, Role, Syllable, SyncKind};
+use crate::{timing, Line, Lyrics, Meta, ParseError, ParseOptions, Result, Role};
+use crate::{Syllable, SyncKind};
 
 /// Whether `text` looks like a YRC document.
 pub fn looks_like_yrc(text: &str) -> bool {
     text.lines()
-        .find(|line| !line.trim().is_empty() && !line.trim().starts_with('{'))
-        .map(|line| line.starts_with('[') && line.contains("]("))
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('{'))
+        .map(is_timed_line)
         .unwrap_or(false)
+}
+
+/// Whether a line opens the way only YRC does: `[start,duration](start,duration,0)`.
+///
+/// QRC has the same line header, and a word sung in brackets can follow it
+/// directly, as in `[2000,1000](Ooh)(2000,1000)`. Only the three numbers tell
+/// the two apart.
+pub(crate) fn is_timed_line(line: &str) -> bool {
+    timing::opens_with_a_timed_word(line, ('(', ')'))
 }
 
 /// Parse a YRC document.
@@ -52,44 +63,18 @@ pub fn parse_with(text: &str, _options: ParseOptions) -> Result<Lyrics> {
 
 /// `[start,duration](start,duration,0)text…`
 fn parse_line(line: &str) -> Option<Line> {
-    let rest = line.strip_prefix('[')?;
-    let close = rest.find(']')?;
-    let (start, duration) = parse_pair(&rest[..close])?;
-    let body = &rest[close + 1..];
-
-    let mut syllables = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(open_rel) = body[cursor..].find('(') {
-        let open = cursor + open_rel;
-        let Some(close_rel) = body[open..].find(')') else {
-            break;
-        };
-        let close = open + close_rel;
-        let Some((word_start, word_duration)) = parse_three(&body[open + 1..close]) else {
-            cursor = open + 1;
-            continue;
-        };
-        let text_start = close + 1;
-        let text_end = body[text_start..]
-            .find('(')
-            .map(|rel| text_start + rel)
-            .unwrap_or(body.len());
-        syllables.push(Syllable {
-            start_ms: word_start,
-            dur_ms: word_duration.min(u32::MAX as i64) as u32,
-            text: body[text_start..text_end].to_string(),
-        });
-        cursor = text_end;
-    }
+    let (header, body) = line.strip_prefix('[')?.split_once(']')?;
+    let (start, duration) = timing::parse_pair(header)?;
+    let syllables: Vec<Syllable> = timing::words_after(body, ('(', ')'), timing::parse_word_triple)
+        .into_iter()
+        .map(|((start, duration), text)| Syllable::new(text, start, duration))
+        .collect();
 
     let text: String = syllables.iter().map(|s| s.text.as_str()).collect();
     let end_ms = if duration > 0 {
         start + duration
     } else {
-        syllables
-            .last()
-            .map(|s| s.start_ms + s.dur_ms as i64)
-            .unwrap_or(start)
+        syllables.last().map(|s| s.end_ms()).unwrap_or(start)
     };
     Some(Line {
         start_ms: start,
@@ -101,22 +86,6 @@ fn parse_line(line: &str) -> Option<Line> {
         role: Role::Lead,
         ruby: Vec::new(),
     })
-}
-
-fn parse_pair(input: &str) -> Option<(i64, i64)> {
-    let (a, b) = input.split_once(',')?;
-    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
-}
-
-/// `start,duration,0` — the third field is always zero.
-fn parse_three(input: &str) -> Option<(i64, i64)> {
-    let mut parts = input.split(',');
-    let start: i64 = parts.next()?.trim().parse().ok()?;
-    let duration: i64 = parts.next()?.trim().parse().ok()?;
-    if duration < 0 {
-        return None;
-    }
-    Some((start, duration))
 }
 
 #[cfg(test)]
@@ -154,8 +123,29 @@ mod tests {
     }
 
     #[test]
+    fn brackets_in_the_words_stay_in_the_line() {
+        let words = |line: &str| -> Vec<String> {
+            let lyrics = parse_with(line, ParseOptions::default()).expect("parses");
+            let syllables = &lyrics.lines[0].syllables;
+            syllables.iter().map(|s| s.text.clone()).collect()
+        };
+        assert_eq!(
+            words("[0,1500](0,500,0)oh (500,500,0)(yeah) (1000,500,0)baby"),
+            ["oh ", "(yeah) ", "baby"]
+        );
+        // Each bracket timed on its own.
+        assert_eq!(
+            words("[0,900](0,100,0)((100,700,0)Ooh(800,100,0))"),
+            ["(", "Ooh", ")"]
+        );
+    }
+
+    #[test]
     fn documents_are_recognised_by_their_shape() {
         assert!(looks_like_yrc(SAMPLE));
+        assert!(!looks_like_yrc("[2000,1000](Ooh)(2000,1000)"), "QRC");
+        assert!(!looks_like_yrc("[2000,1000](2000,400)(2400,600)"), "QRC");
+        assert!(!looks_like_yrc("[00:01.00](1,2,3)"), "LRC");
         assert!(!looks_like_yrc("[00:01.00]plain lrc"));
         assert!(!looks_like_yrc("{\"t\":0}"));
         assert!(!looks_like_yrc(""));

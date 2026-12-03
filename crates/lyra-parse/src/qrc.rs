@@ -10,7 +10,8 @@
 //! `Decrypter/Qrc/Decrypter.cs`), which in turn follows the format QQ Music
 //! itself uses.
 
-use crate::{Line, Lyrics, Meta, ParseError, ParseOptions, Result, Role, Syllable, SyncKind};
+use crate::{timing, xml, Line, Lyrics, Meta, ParseError, ParseOptions, Result, Role};
+use crate::{Syllable, SyncKind};
 
 /// Whether `text` looks like the encrypted transport form rather than a lyric.
 ///
@@ -59,11 +60,7 @@ pub fn decrypt(text: &str) -> std::result::Result<String, String> {
         cipher.crypt(block);
     }
 
-    let mut reader = flate2::read::ZlibDecoder::new(&plain[..]);
-    let mut out = Vec::new();
-    std::io::Read::read_to_end(&mut reader, &mut out)
-        .map_err(|e| format!("the payload is not zlib data: {e}"))?;
-
+    let out = crate::inflate(&plain)?;
     let bom = "\u{feff}".as_bytes();
     let body = out.strip_prefix(bom).unwrap_or(&out);
     String::from_utf8(body.to_vec()).map_err(|e| format!("the payload is not UTF-8: {e}"))
@@ -73,7 +70,15 @@ pub fn decrypt(text: &str) -> std::result::Result<String, String> {
 ///
 /// Each line starts with `[start,duration]` and holds one `text(start,duration)`
 /// group per syllable; lines without a prefix still contribute their syllables.
-pub fn parse_with(text: &str, options: ParseOptions) -> Result<Lyrics> {
+///
+/// QRC translations arrive as a separate document, so there is nothing to merge
+/// here. The options are accepted so callers can pass one policy.
+pub fn parse_with(text: &str, _options: ParseOptions) -> Result<Lyrics> {
+    read(text).map(|lyrics| crate::apply_offset(lyrics, None))
+}
+
+/// The document as it stands, with its `[offset:]` tag still to be applied.
+pub(crate) fn read(text: &str) -> Result<Lyrics> {
     let mut lyrics = Lyrics {
         meta: Meta::default(),
         lines: Vec::new(),
@@ -85,27 +90,21 @@ pub fn parse_with(text: &str, options: ParseOptions) -> Result<Lyrics> {
     let text = text.trim_start_matches('\u{feff}');
     let unwrapped = extract_lyric_content(text);
     let text = unwrapped.as_deref().unwrap_or(text);
-    for (index, raw) in text.lines().enumerate() {
+    for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
         // Metadata lines carry no timing and are not syllables.
-        if is_info_line(line) {
-            apply_info(&mut lyrics.meta, line);
+        if let Some(tag) = info_tag(line) {
+            apply_info(&mut lyrics.meta, tag);
             continue;
         }
         if let Some(parsed) = parse_line(line) {
             lyrics.lines.push(parsed);
-        } else if index == 0 {
-            return Err(ParseError::new(1, "not a QRC line"));
         }
     }
 
-    if options.merge_translations {
-        // QRC translations arrive as a separate document, so there is nothing
-        // to merge here; the option is accepted so callers can pass one policy.
-    }
     if lyrics.lines.is_empty() {
         return Err(ParseError::new(0, "no timed lines"));
     }
@@ -113,14 +112,14 @@ pub fn parse_with(text: &str, options: ParseOptions) -> Result<Lyrics> {
     Ok(lyrics)
 }
 
-fn is_info_line(line: &str) -> bool {
-    line.starts_with('[') && !line.starts_with("[]") && line.contains(':') && line.contains(']')
+/// The `ti:Title` of `[ti:Title]`. A colon after the bracket is in the lyric.
+fn info_tag(line: &str) -> Option<&str> {
+    let (tag, _) = line.strip_prefix('[')?.split_once(']')?;
+    tag.contains(':').then_some(tag)
 }
 
-fn apply_info(meta: &mut Meta, line: &str) {
-    let Some(close) = line.find(']') else { return };
-    let inner = &line[1..close];
-    let Some((key, value)) = inner.split_once(':') else {
+fn apply_info(meta: &mut Meta, tag: &str) {
+    let Some((key, value)) = tag.split_once(':') else {
         return;
     };
     let value = value.trim();
@@ -132,7 +131,7 @@ fn apply_info(meta: &mut Meta, line: &str) {
         "ar" => meta.artist = Some(value.to_string()),
         "al" => meta.album = Some(value.to_string()),
         "by" => meta.by = Some(value.to_string()),
-        "offset" => meta.offset_ms = value.parse().unwrap_or(0),
+        "offset" => meta.offset_ms = timing::parse_ms(value).unwrap_or(0),
         _ => {}
     }
 }
@@ -142,8 +141,7 @@ fn parse_line(line: &str) -> Option<Line> {
     let (header, body) = match line.strip_prefix('[') {
         Some(rest) => match rest.find(']') {
             Some(close) => {
-                let header = &rest[..close];
-                let pair = parse_pair(header)?;
+                let pair = timing::parse_word_pair(&rest[..close])?;
                 (Some(pair), &rest[close + 1..])
             }
             None => (None, line),
@@ -151,7 +149,12 @@ fn parse_line(line: &str) -> Option<Line> {
         None => (None, line),
     };
 
-    let syllables = parse_syllables(body);
+    // A syllable's text may itself contain a bracket: QQ writes `(` as a timed
+    // syllable when the lyric sings one.
+    let syllables: Vec<Syllable> = timing::words_before(body, ('(', ')'), timing::parse_word_pair)
+        .into_iter()
+        .map(|((start, duration), text)| Syllable::new(text, start, duration))
+        .collect();
     if syllables.is_empty() && header.is_none() {
         return None;
     }
@@ -161,8 +164,8 @@ fn parse_line(line: &str) -> Option<Line> {
         .or_else(|| syllables.first().map(|s| s.start_ms))
         .unwrap_or(0);
     let end_ms = header
-        .map(|(start, duration)| start + duration)
-        .or_else(|| syllables.last().map(|s| s.start_ms + s.dur_ms as i64))
+        .map(|(start, duration)| start + i64::from(duration))
+        .or_else(|| syllables.last().map(|s| s.end_ms()))
         .unwrap_or(start_ms);
 
     let text: String = syllables.iter().map(|s| s.text.as_str()).collect();
@@ -178,74 +181,33 @@ fn parse_line(line: &str) -> Option<Line> {
     })
 }
 
-/// `start,duration` in milliseconds.
-fn parse_pair(input: &str) -> Option<(i64, i64)> {
-    let (start, rest) = input.split_once(',')?;
-    let start: i64 = start.trim().parse().ok()?;
-    let duration: i64 = rest.trim().parse().ok()?;
-    if duration < 0 {
-        return None;
-    }
-    Some((start, duration))
-}
-
-/// Every `text(start,duration)` group in `body`.
-///
-/// A syllable's text may itself contain a bracket — QQ writes `(` as a timed
-/// syllable when the lyric sings one — so the scan looks at each `)` and asks
-/// whether the nearest `(` before it opens a well-formed pair. When it does
-/// not, that `(` is text and scanning continues past it.
-fn parse_syllables(body: &str) -> Vec<Syllable> {
-    let mut out = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(close_rel) = body[cursor..].find(')') {
-        let close = cursor + close_rel;
-        let Some(open_rel) = body[cursor..close].rfind('(') else {
-            cursor = close + 1;
-            continue;
-        };
-        let open = cursor + open_rel;
-        let inner = &body[open + 1..close];
-        match parse_pair(inner) {
-            Some((start, duration)) => {
-                out.push(Syllable {
-                    start_ms: start,
-                    dur_ms: duration.min(u32::MAX as i64) as u32,
-                    text: body[cursor..open].to_string(),
-                });
-                cursor = close + 1;
-            }
-            // Not a timing group: the bracket is lyric text, so step past it
-            // and let the text accumulate into the next syllable.
-            None => {
-                cursor = open + 1;
-            }
-        }
-    }
-    out
-}
+/// What a decrypted document has and no other XML lyric does.
+pub(crate) const LYRIC_CONTENT: &str = "LyricContent=\"";
 
 /// The `LyricContent` attribute of a decrypted QRC document, if this is one.
 ///
 /// QQ wraps the lyric in `<QrcInfos><LyricInfo><Lyric_1 LyricContent="…"/>`,
 /// so a caller that decrypts has to reach one level in before parsing.
+///
+/// A quote in the lyric is not always escaped, so the attribute ends at the first
+/// one that the tag's end or another attribute follows.
 pub fn extract_lyric_content(text: &str) -> Option<String> {
-    let key = "LyricContent=\"";
-    let start = text.find(key)? + key.len();
+    let start = text.find(LYRIC_CONTENT)? + LYRIC_CONTENT.len();
     let rest = &text[start..];
-    let end = rest.find('"')?;
-    Some(decode_entities(&rest[..end]))
+    let mut quotes = rest.match_indices('"').map(|(at, _)| at);
+    let end = quotes
+        .find(|at| ends_attribute(&rest[at + 1..]))
+        .or_else(|| rest.find('"'))?;
+    Some(xml::decode_entities(&rest[..end]))
 }
 
-fn decode_entities(input: &str) -> String {
-    input
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&")
+/// Whether the tag goes on after a quote, with its end or another attribute.
+fn ends_attribute(after: &str) -> bool {
+    let rest = after.trim_start();
+    let next = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    rest.starts_with('>') || rest.starts_with("/>") || next.starts_with("=\"")
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +272,54 @@ mod tests {
         assert_eq!(syllables[1].start_ms, 200);
         assert_eq!(syllables[2].text, "b");
     }
+
+    #[test]
+    fn brackets_that_are_not_timing_stay_in_the_words() {
+        let words = |line: &str| -> Vec<String> {
+            let lyrics = parse_with(line, ParseOptions::default()).expect("parses");
+            let syllables = &lyrics.lines[0].syllables;
+            syllables.iter().map(|s| s.text.clone()).collect()
+        };
+        assert_eq!(words("[0,900](Ooh)(0,900)"), ["(Ooh)"]);
+        assert_eq!(
+            words("[0,900]oh (0,400)(yeah) (400,500)"),
+            ["oh ", "(yeah) "]
+        );
+        // Each bracket timed on its own.
+        assert_eq!(
+            words("[0,900]((0,100)Ooh(100,700))(800,100)"),
+            ["(", "Ooh", ")"]
+        );
+    }
+
+    #[test]
+    fn a_colon_in_the_words_is_not_metadata() {
+        let text = "[ti:Test]\n\
+                    [0,1000]Time: (0,500)now(500,500)\n\
+                    [1000,900]A:(1000,400)yes(1400,500)\n";
+        let lyrics = parse_with(text, ParseOptions::default()).expect("parses");
+        let lines: Vec<&str> = lyrics.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(lines, ["Time: now", "A:yes"]);
+        assert_eq!(lyrics.meta.title.as_deref(), Some("Test"));
+    }
+
+    #[test]
+    fn a_quote_in_the_words_does_not_end_the_document() {
+        let doc = "<QrcInfos><LyricInfo><Lyric_1 LyricType=\"1\" LyricContent=\"\
+                   [0,1000]say (0,500)\"hi\" (500,500)\n\
+                   [1000,1000]\"bye\"(1000,500) now(1500,500)\n\
+                   \" Extra=\"1\"/></LyricInfo></QrcInfos>";
+        let lyrics = parse_with(doc, ParseOptions::default()).expect("parses");
+        let lines: Vec<&str> = lyrics.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(lines, ["say \"hi\" ", "\"bye\" now"]);
+        let content = extract_lyric_content(doc).expect("is a QRC document");
+        assert!(content.ends_with("now(1500,500)\n"), "{content}");
+
+        // Where no quote looks like the end, the first one is.
+        let odd = extract_lyric_content("<Lyric_1 LyricContent=\"a &amp; b\" ?>");
+        assert_eq!(odd.as_deref(), Some("a & b"));
+    }
+
     #[test]
     fn a_decrypted_document_is_unwrapped_before_parsing() {
         let doc = "<QrcInfos><LyricInfo><Lyric_1 LyricType=\"1\" LyricContent=\"[0,1000]a(0,400)b(400,600)\"/></LyricInfo></QrcInfos>";

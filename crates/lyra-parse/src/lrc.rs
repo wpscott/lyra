@@ -10,7 +10,7 @@
 
 use lyra_model::{Line, Lyrics, Meta, Role, Syllable, SyncKind};
 
-use crate::{ParseError, Result};
+use crate::{timing, ParseError, Result};
 
 /// Assumed line duration when a line is the last one and no `[length:]` is given.
 pub const DEFAULT_LINE_MS: i64 = 3_000;
@@ -19,6 +19,8 @@ struct Raw {
     start_ms: i64,
     text: String,
     words: Option<Vec<(i64, String)>>,
+    /// The lines that repeat its start time.
+    followers: Vec<String>,
 }
 
 /// Parse an LRC document.
@@ -63,28 +65,19 @@ pub fn parse_with_options(
             rest = &trimmed[close + 1..];
         }
 
-        let body = rest;
-        if times.is_empty() {
-            continue;
-        }
-        if body.is_empty() && !meta_is_interesting(&meta) {
-            // A bare timestamp marks an instrumental gap; keep it as a blank line.
-            for t in times {
-                raw.push(Raw {
-                    start_ms: t,
-                    text: String::new(),
-                    words: None,
-                });
-            }
-            continue;
-        }
-
+        // A bare timestamp marks an instrumental gap; it stays as a blank line, and
+        // so does a line of word tags without any words.
         for t in times {
-            let words = parse_word_tags(body, t);
+            let words = parse_word_tags(rest, t);
+            let text = match &words {
+                Some(words) => words.iter().map(|(_, word)| word.as_str()).collect(),
+                None => rest.to_string(),
+            };
             raw.push(Raw {
                 start_ms: t,
-                text: body.to_string(),
-                words,
+                text,
+                words: words.filter(|words| !words.is_empty()),
+                followers: Vec::new(),
             });
         }
     }
@@ -97,33 +90,26 @@ pub fn parse_with_options(
 
     // A bilingual file repeats the start time: the second line is the
     // translation and leaves the timeline so the first keeps its duration.
-    let mut translations: Vec<Option<String>> = vec![None; raw.len()];
     if options.merge_translations {
         let mut merged: Vec<Raw> = Vec::with_capacity(raw.len());
-        let mut merged_translations: Vec<Option<String>> = Vec::with_capacity(raw.len());
         for item in raw {
-            let attach = match merged.last() {
-                Some(last) => {
-                    last.start_ms == item.start_ms
+            match merged.last_mut() {
+                Some(first)
+                    if first.start_ms == item.start_ms
                         && item.words.is_none()
-                        && !last.text.trim().is_empty()
-                        && !item.text.trim().is_empty()
-                        && merged_translations.last().map_or(false, |t| t.is_none())
+                        && !first.text.trim().is_empty() =>
+                {
+                    first.followers.push(item.text);
                 }
-                None => false,
-            };
-            if attach {
-                *merged_translations.last_mut().unwrap() = Some(item.text.trim().to_string());
-            } else {
-                merged.push(item);
-                merged_translations.push(None);
+                _ => merged.push(item),
             }
         }
         raw = merged;
-        translations = merged_translations;
     }
 
-    let offset = offset_override.unwrap_or(meta.offset_ms);
+    let offset = offset_override
+        .unwrap_or(meta.offset_ms)
+        .clamp(-timing::MAX_MS, timing::MAX_MS);
     let default_tail = meta.length_ms;
 
     let start_shift = -offset;
@@ -154,26 +140,32 @@ pub fn parse_with_options(
         }
 
         let mut line = match &raw[i].words {
-            Some(words) if !words.is_empty() => {
+            Some(words) => {
                 let mut syllables = Vec::with_capacity(words.len());
                 for (j, (t, txt)) in words.iter().enumerate() {
+                    if txt.is_empty() {
+                        // Only says when the word before it ends.
+                        continue;
+                    }
                     let syl_start = (t + start_shift).max(start);
+                    // The last word runs to its closing tag. Without one, or with
+                    // one that is not after the word, it runs to the next line.
+                    let is_last = words[j + 1..].iter().all(|(_, txt)| txt.is_empty());
                     let syl_end = words
                         .get(j + 1)
-                        .map(|(nt, _)| (nt + start_shift).max(syl_start))
+                        .map(|(next, _)| next + start_shift)
+                        .filter(|next| !is_last || *next > syl_start)
                         .unwrap_or(end)
                         .max(syl_start);
                     let dur = (syl_end - syl_start).max(1) as u32;
                     syllables.push(Syllable::new(txt.clone(), syl_start, dur));
                 }
-                let mut line = Line::from_syllables(syllables, Role::Lead);
-                line.end_ms = end.max(line.end_ms);
-                line
+                Line::from_syllables(syllables, Role::Lead)
             }
-            _ => Line::plain(raw[i].text.clone(), start, end),
+            None => Line::plain(raw[i].text.clone(), start, end),
         };
 
-        line.translation = translations[i].clone();
+        (line.translation, line.romanization) = crate::split_followers(&raw[i].followers);
         lyrics.lines.push(line);
     }
 
@@ -187,21 +179,13 @@ pub fn parse_with_options(
     Ok(lyrics)
 }
 
-fn meta_is_interesting(meta: &Meta) -> bool {
-    meta.title.is_some() || meta.artist.is_some() || meta.album.is_some()
-}
-
 fn apply_meta(meta: &mut Meta, key: &str, value: &str) {
     match key.to_ascii_lowercase().as_str() {
         "ti" => meta.title = Some(value.to_string()),
         "ar" => meta.artist = Some(value.to_string()),
         "al" => meta.album = Some(value.to_string()),
         "by" | "au" => meta.by = Some(value.to_string()),
-        "offset" => {
-            if let Ok(v) = value.trim().parse::<i64>() {
-                meta.offset_ms = v;
-            }
-        }
+        "offset" => meta.offset_ms = timing::parse_ms(value).unwrap_or(0),
         "length" => {
             if let Some(ms) = parse_time_ms(value) {
                 meta.length_ms = Some(ms);
@@ -266,52 +250,42 @@ fn parse_uint(s: &str, max_digits: usize) -> Option<i64> {
 /// Split enhanced-LRC text into `(timestamp, text)` pairs.
 ///
 /// Text before the first marker inherits `base_ms`, which is how players write a
-/// short lead-in before the karaoke timing starts.
+/// short lead-in before the karaoke timing starts. A marker without text after it
+/// gives an empty text, which says when the word before it ends.
+///
+/// `None` means there are no markers, an empty list that there is nothing else.
 pub fn parse_word_tags(text: &str, base_ms: i64) -> Option<Vec<(i64, String)>> {
-    if !text.contains('<') || !text.contains('>') {
+    let text = text.trim_end();
+    let tags = timing::groups(text, ('<', '>'), parse_time_ms);
+    if tags.is_empty() {
         return None;
     }
-    let mut out: Vec<(i64, String)> = Vec::new();
-    let mut current = base_ms;
-    let mut cursor = 0usize;
-    let mut found = false;
 
-    while let Some(open_rel) = text[cursor..].find('<') {
-        let open = cursor + open_rel;
-        let Some(close_rel) = text[open..].find('>') else {
-            break;
+    let mut words: Vec<(i64, String)> = Vec::with_capacity(tags.len() + 1);
+    let mut after_space = true;
+    let mut add = |start_ms: i64, chunk: &str| {
+        // `<00:01.00> one <00:01.50> two` has a space on both sides of a marker.
+        let chunk = if after_space {
+            chunk.trim_start()
+        } else {
+            chunk
         };
-        let close = open + close_rel;
-        let inner = &text[open + 1..close];
-        match parse_time_ms(inner) {
-            Some(t) => {
-                let chunk = &text[cursor..open];
-                if !chunk.is_empty() {
-                    out.push((current, chunk.to_string()));
-                }
-                current = t;
-                found = true;
-                cursor = close + 1;
-            }
-            None => {
-                // Not a timestamp, keep scanning past this bracket.
-                cursor = open + 1;
-            }
+        if !chunk.is_empty() {
+            after_space = chunk.ends_with(char::is_whitespace);
+        } else if words.last().map_or(true, |(_, word)| word.is_empty()) {
+            return;
         }
+        words.push((start_ms, chunk.to_string()));
+    };
+    let mut start_ms = base_ms;
+    let mut from = 0;
+    for tag in tags {
+        add(start_ms, &text[from..tag.start]);
+        start_ms = tag.timing;
+        from = tag.end;
     }
-
-    if !found {
-        return None;
-    }
-    let tail = &text[cursor..];
-    if !tail.is_empty() {
-        out.push((current, tail.to_string()));
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    add(start_ms, &text[from..]);
+    Some(words)
 }
 
 #[cfg(test)]
@@ -394,6 +368,135 @@ mod tests {
         assert_eq!(line.syllables[1].text, "world");
         assert_eq!(line.text, "Hello world");
         assert_eq!(lyrics.sync, SyncKind::Mixed);
+    }
+
+    #[test]
+    fn a_closing_tag_ends_the_last_word() {
+        let src = "[00:01.00]<00:01.00>one <00:01.50>two<00:02.00>\n[00:10.00]next\n";
+        let lyrics = parse(src, None).unwrap();
+        let line = &lyrics.lines[0];
+        assert_eq!(line.text, "one two");
+        assert_eq!(line.syllables.len(), 2);
+        assert_eq!(line.syllables[1].end_ms(), 2000);
+        assert_eq!(
+            line.end_ms, 2000,
+            "the line is over, not stretched to the next"
+        );
+
+        // Without a closing tag the last word runs to the next line.
+        let src = "[00:01.00]<00:01.00>one <00:01.50>two\n[00:10.00]next\n";
+        assert_eq!(parse(src, None).unwrap().lines[0].end_ms, 10_000);
+    }
+
+    #[test]
+    fn a_tag_without_text_is_a_pause() {
+        let src = "[00:01.00]<00:01.00>one<00:01.50><00:02.00>two<00:02.50>\n";
+        let lyrics = parse(src, None).unwrap();
+        let words = &lyrics.lines[0].syllables;
+        assert_eq!(words.len(), 2);
+        assert_eq!((words[0].start_ms, words[0].end_ms()), (1000, 1500));
+        assert_eq!((words[1].start_ms, words[1].end_ms()), (2000, 2500));
+    }
+
+    #[test]
+    fn a_closing_tag_before_its_word_says_nothing() {
+        // The second line repeats the word times of the first one.
+        let src = "[00:01.00][00:05.00]<00:01.00>one<00:02.00>\n[00:09.00]next\n";
+        let lyrics = parse(src, None).unwrap();
+        assert_eq!(
+            (lyrics.lines[0].end_ms, lyrics.lines[1].end_ms),
+            (2000, 9000)
+        );
+    }
+
+    #[test]
+    fn spaces_around_the_tags_are_one_space() {
+        let src = "[00:01.00] <00:01.00> one <00:01.50> two <00:02.00> \n[00:09.00]next\n";
+        let lyrics = parse(src, None).unwrap();
+        let line = &lyrics.lines[0];
+        assert_eq!(line.text, "one two ");
+        assert_eq!(line.syllables.len(), 2);
+        assert_eq!(line.end_ms, 2000);
+
+        // A space at the end of the line is no word that lasts to the next one.
+        let src = "[00:01.00]<00:01.00>one<00:02.00> \n[00:09.00]next\n";
+        assert_eq!(parse(src, None).unwrap().lines[0].end_ms, 2000);
+    }
+
+    #[test]
+    fn a_line_of_tags_alone_is_blank() {
+        let src = "[00:01.00]<00:01.00>one<00:02.00>\n[00:05.00]<00:05.00>\n";
+        let lyrics = parse(src, None).unwrap();
+        assert_eq!(lyrics.lines[1].text, "");
+        assert!(lyrics.lines[1].syllables.is_empty());
+    }
+
+    #[test]
+    fn an_angle_bracket_in_the_words_stays_in_the_line() {
+        let tags = parse_word_tags("<00:01.00>I <3 you<00:02.00>!", 0).unwrap();
+        assert_eq!(
+            tags,
+            vec![(1000, "I <3 you".to_string()), (2000, "!".to_string())]
+        );
+    }
+
+    #[test]
+    fn several_lines_at_once_stay_one_line() {
+        // Either order: only the romanisation is in Latin letters.
+        for followers in [["星夜里", "hoshi no yoru"], ["hoshi no yoru", "星夜里"]] {
+            let src = format!(
+                "[00:01.00]星の夜\n[00:01.00]{}\n[00:01.00]{}\n[00:05.00]next\n",
+                followers[0], followers[1]
+            );
+            let lyrics = parse(&src, None).unwrap();
+            assert_eq!(lyrics.len(), 2, "{followers:?}");
+            let line = &lyrics.lines[0];
+            assert_eq!((line.start_ms, line.end_ms), (1000, 5000));
+            assert_eq!(line.text, "星の夜");
+            assert_eq!(line.translation.as_deref(), Some("星夜里"));
+            assert_eq!(line.romanization.as_deref(), Some("hoshi no yoru"));
+        }
+
+        // Credits are written that way too, and none of them may be lost.
+        let src = "[00:00.00]作词：甲\n[00:00.00]作曲：乙\n[00:00.00]编曲：丙\n[00:12.00]first\n";
+        let lyrics = parse(src, None).unwrap();
+        assert_eq!(lyrics.len(), 2);
+        assert_eq!(lyrics.lines[0].text, "作词：甲");
+        assert_eq!(
+            lyrics.lines[0].translation.as_deref(),
+            Some("作曲：乙 / 编曲：丙")
+        );
+        assert!(lyrics.lines[0].romanization.is_none());
+    }
+
+    #[test]
+    fn a_blank_translation_does_not_hide_its_line() {
+        // NetEase's translation track has a bare timestamp for such a line.
+        let src = "[00:01.00]la la la\n[00:05.00]next\n[00:01.00]\n[00:05.00]下一句\n";
+        let lyrics = parse(src, None).unwrap();
+        assert_eq!(lyrics.len(), 2);
+        assert_eq!(lyrics.lines[0].text, "la la la");
+        assert_eq!(lyrics.lines[0].end_ms, 5000);
+        assert!(lyrics.lines[0].translation.is_none());
+        assert_eq!(lyrics.lines[1].translation.as_deref(), Some("下一句"));
+
+        // The other way round, the words are the line.
+        let src = "[00:01.00]\n[00:01.00]words\n[00:05.00]next\n";
+        let words = &parse(src, None).unwrap().lines[1];
+        assert_eq!((words.text.as_str(), words.end_ms), ("words", 5000));
+    }
+
+    #[test]
+    fn a_file_without_real_times_does_not_become_one_endless_row() {
+        let first_of = |name: &str| {
+            let src: Vec<String> = (0..50).map(|n| format!("[00:00.00]{name}{n}")).collect();
+            parse(&src.join("\n"), None).unwrap().lines.swap_remove(0)
+        };
+        let line = first_of("第");
+        assert_eq!(line.translation.as_deref(), Some("第1 / 第2 / 第3"));
+        let line = first_of("no. ");
+        assert_eq!(line.translation.as_deref(), Some("no. 1 / no. 2 / no. 3"));
+        assert_eq!(line.romanization.as_deref(), Some("no. 4"));
     }
 
     #[test]

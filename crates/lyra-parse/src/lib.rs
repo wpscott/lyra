@@ -1,8 +1,7 @@
 //! Format detection and a single entry point for every supported lyric format.
 //!
 //! Supported today: LRC, enhanced LRC (word timing), Lyricify Syllable and
-//! Lyricify Lines, QRC and TTML. TTML is detected so callers can report "unsupported" instead
-//! of misparsing an Apple Music file as LRC.
+//! Lyricify Lines, QRC, KRC, YRC and TTML.
 
 #![forbid(unsafe_code)]
 
@@ -12,7 +11,9 @@ pub mod lyricify;
 mod qdec;
 pub mod qrc;
 pub mod ruby;
+mod timing;
 pub mod ttml;
+mod xml;
 pub mod yrc;
 
 pub use lyra_model::{Cursor, Issue, Line, Lyrics, Meta, Role, Syllable, SyncKind};
@@ -90,11 +91,10 @@ impl std::error::Error for ParseError {}
 
 pub type Result<T> = std::result::Result<T, ParseError>;
 
-/// Guess the format from the document's shape.
 /// How a document is parsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParseOptions {
-    /// Attach a bilingual follower to the line before it.
+    /// Attach a translation, and a romanisation beside it, to the line before it.
     ///
     /// LRC and Lyricify Lines mark the translation with the same start time as
     /// the original; Lyricify Syllable writes it as a text-only line after the
@@ -110,9 +110,14 @@ impl Default for ParseOptions {
     }
 }
 
+/// Guess the format from the document's shape.
 pub fn detect(text: &str) -> Format {
     let text = text.trim_start_matches('\u{feff}');
     let head = text.trim_start();
+    // A decrypted QRC document is XML, as TTML is.
+    if head.starts_with('<') && head.contains(qrc::LYRIC_CONTENT) {
+        return Format::Qrc;
+    }
     if head.starts_with("<?xml") || head.starts_with("<tt") || head.starts_with("<TT") {
         return Format::Ttml;
     }
@@ -133,33 +138,25 @@ pub fn detect(text: &str) -> Format {
             return Format::LyricifyLines;
         }
         if let Some(inner) = bracket_at_start(line) {
-            // QRC prefixes each line with `[start,duration]`, which no other
-            // format here uses.
-            // YRC prefixes each line with `[start,duration]` and writes
-            // `(start,duration,0)` word groups.
-            if line.contains("](") && inner.contains(',') {
+            // YRC, KRC, QRC and Lyricify Lines all start a line with two numbers.
+            // YRC then writes `(start,duration,0)` before each word.
+            if yrc::is_timed_line(line) {
                 yrc_lines += 1;
                 continue;
             }
-            // KRC prefixes each line with `[start,duration]` and then writes
-            // `<offset,duration,0>` groups.
-            if line.contains('<') && inner.contains(',') {
+            // KRC writes `<offset,duration,0>` before each word.
+            if krc::is_timed_line(line) {
                 krc_lines += 1;
                 continue;
             }
-            if inner.contains(',')
-                && inner.split_once(',').map(|(a, b)| {
-                    !a.trim().is_empty()
-                        && !b.trim().is_empty()
-                        && a.trim().bytes().all(|c| c.is_ascii_digit())
-                        && b.trim().bytes().all(|c| c.is_ascii_digit())
-                }) == Some(true)
-            {
-                qrc_lines += 1;
-                continue;
-            }
-            if lyricify::parse_pair(inner).is_some() {
-                range_lines += 1;
+            // QRC writes `(start,duration)` after each word, Lyricify Lines
+            // nothing but the words.
+            if timing::parse_pair(inner).is_some() {
+                if has_pair(line) {
+                    qrc_lines += 1;
+                } else {
+                    range_lines += 1;
+                }
                 continue;
             }
             let preset_like = !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit());
@@ -179,7 +176,7 @@ pub fn detect(text: &str) -> Format {
         }
     }
 
-    if yrc_lines > 0 && yrc_lines >= krc_lines && yrc_lines >= lrc_lines {
+    if yrc_lines > 0 && yrc_lines >= krc_lines && yrc_lines >= qrc_lines && yrc_lines >= lrc_lines {
         Format::Yrc
     } else if krc_lines > 0 && krc_lines >= qrc_lines && krc_lines >= lrc_lines {
         Format::Krc
@@ -205,19 +202,7 @@ fn bracket_at_start(s: &str) -> Option<&str> {
 }
 
 fn has_pair(s: &str) -> bool {
-    let mut from = 0usize;
-    while let Some(open_rel) = s[from..].find('(') {
-        let open = from + open_rel;
-        let Some(close_rel) = s[open..].find(')') else {
-            return false;
-        };
-        let close = open + close_rel;
-        if lyricify::parse_pair(&s[open + 1..close]).is_some() {
-            return true;
-        }
-        from = open + 1;
-    }
-    false
+    !timing::groups(s, ('(', ')'), timing::parse_word_pair).is_empty()
 }
 
 /// Detect the format and parse it.
@@ -232,18 +217,104 @@ pub fn parse_with(text: &str, format: Format) -> Result<Lyrics> {
 
 /// Parse using a known format and explicit options.
 pub fn parse_with_options(text: &str, format: Format, options: ParseOptions) -> Result<Lyrics> {
+    parse_shifted(text, format, None, options)
+}
+
+fn parse_shifted(
+    text: &str,
+    format: Format,
+    manual_ms: Option<i64>,
+    options: ParseOptions,
+) -> Result<Lyrics> {
     let mut lyrics = match format {
-        Format::Lrc => lrc::parse_with_options(text, None, options),
-        Format::Krc => krc::parse_with(text, options),
-        Format::Yrc => yrc::parse_with(text, options),
-        Format::Qrc => qrc::parse_with(text, options),
-        Format::LyricifySyllable => lyricify::parse_syllable_with(text, options),
-        Format::LyricifyLines => lyricify::parse_lines_with(text, options),
-        Format::Ttml => ttml::parse_with(text, options),
-        Format::Unknown => Err(ParseError::new(0, "unrecognised lyric format")),
-    }?;
+        // LRC works its offset into the lines as it builds them.
+        Format::Lrc => lrc::parse_with_options(text, manual_ms, options)?,
+        Format::Krc => apply_offset(krc::read(text)?, manual_ms),
+        Format::Yrc => apply_offset(yrc::parse_with(text, options)?, manual_ms),
+        Format::Qrc => apply_offset(qrc::read(text)?, manual_ms),
+        Format::LyricifySyllable => {
+            apply_offset(lyricify::read_syllable(text, options)?, manual_ms)
+        }
+        Format::LyricifyLines => apply_offset(lyricify::read_lines(text, options)?, manual_ms),
+        Format::Ttml => apply_offset(ttml::parse_with(text, options)?, manual_ms),
+        Format::Unknown => return Err(ParseError::new(0, "unrecognised lyric format")),
+    };
     apply_ruby(&mut lyrics);
     Ok(lyrics)
+}
+
+/// No lyric is larger than this, while a small payload can unpack to gigabytes.
+const MAX_INFLATED: usize = 8 * 1024 * 1024;
+
+/// Unpack the zlib data in KRC and QRC.
+pub(crate) fn inflate(data: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    let reader = flate2::read::ZlibDecoder::new(data);
+    let mut reader = std::io::Read::take(reader, MAX_INFLATED as u64 + 1);
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut out)
+        .map_err(|e| format!("the payload is not zlib data: {e}"))?;
+    if out.len() > MAX_INFLATED {
+        return Err("the payload is too large to be a lyric".to_string());
+    }
+    Ok(out)
+}
+
+/// Move every time by the manual offset, or else by the `[offset:]` tag.
+///
+/// A positive offset makes the lyrics come sooner, in every format. Times are cut
+/// at zero, because nothing before the start of the track can be reached.
+pub(crate) fn apply_offset(mut lyrics: Lyrics, manual_ms: Option<i64>) -> Lyrics {
+    let offset = manual_ms
+        .unwrap_or(lyrics.meta.offset_ms)
+        .clamp(-timing::MAX_MS, timing::MAX_MS);
+    lyrics.meta.offset_ms = offset;
+    if offset == 0 {
+        return lyrics;
+    }
+    let shift = |ms: i64| (ms - offset).max(0);
+    for line in &mut lyrics.lines {
+        line.start_ms = shift(line.start_ms);
+        line.end_ms = shift(line.end_ms);
+        for syllable in &mut line.syllables {
+            let end = shift(syllable.end_ms());
+            syllable.start_ms = shift(syllable.start_ms);
+            syllable.dur_ms = (end - syllable.start_ms) as u32;
+        }
+    }
+    lyrics
+}
+
+/// How many lines at one time are joined. A file without real times has all of
+/// its lines there, and the translation is a single row.
+const MAX_JOINED: usize = 3;
+
+/// What a file writes under a line, as `(translation, romanisation)`.
+///
+/// One line is the translation. Of several, the last one in Latin letters is the
+/// romanisation and the others together are the translation.
+pub(crate) fn split_followers(followers: &[String]) -> (Option<String>, Option<String>) {
+    let mut followers: Vec<&str> = followers
+        .iter()
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+        .take(MAX_JOINED + 1)
+        .collect();
+    let mut romanization = None;
+    if followers.len() > 1 {
+        if let Some(index) = followers.iter().rposition(|text| is_latin(text)) {
+            romanization = Some(followers.remove(index).to_string());
+        }
+    }
+    followers.truncate(MAX_JOINED);
+    let translation = (!followers.is_empty()).then(|| followers.join(" / "));
+    (translation, romanization)
+}
+
+/// Whether the letters in `text`, if it has any, are all Latin ones.
+fn is_latin(text: &str) -> bool {
+    let mut letters = text.chars().filter(|c| c.is_alphabetic()).peekable();
+    letters.peek().is_some()
+        && letters.all(|c| c < '\u{250}' || matches!(c, '\u{1e00}'..='\u{1eff}'))
 }
 
 /// Fill `Line::ruby` from the three furigana spellings and drop the markers
@@ -286,15 +357,26 @@ pub fn parse_with_offset_options(
     offset_ms: i64,
     options: ParseOptions,
 ) -> Result<Lyrics> {
-    match detect(text) {
-        Format::Lrc => lrc::parse_with_options(text, Some(offset_ms), options),
-        other => parse_with_options(text, other, options),
-    }
+    parse_shifted(text, detect(text), Some(offset_ms), options)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_payload_that_unpacks_to_more_than_a_lyric_is_refused() {
+        let pack = |size: usize| {
+            let level = flate2::Compression::fast();
+            let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), level);
+            std::io::Write::write_all(&mut encoder, &vec![b'x'; size]).expect("compresses");
+            encoder.finish().expect("finishes")
+        };
+        let unpacked = inflate(&pack(MAX_INFLATED)).expect("just fits");
+        assert_eq!(unpacked.len(), MAX_INFLATED);
+        assert!(inflate(&pack(MAX_INFLATED + 1)).is_err());
+        assert!(inflate(b"not zlib").is_err());
+    }
 
     const LRC: &str = "[ti:Cruel Summer]\n[ar:Taylor Swift]\n[00:05.84]Fever dream high\n[00:08.30]You know that I caught it\n";
 
@@ -355,6 +437,145 @@ mod tests {
     }
 
     #[test]
+    fn a_word_sung_in_brackets_does_not_turn_qrc_into_yrc() {
+        // Read as YRC, each word would lose the text before its first bracket.
+        let text = "[0,1000]Hel(0,500)lo(500,500)\n\
+                    [1000,1000]wor(1000,500)ld(1500,500)\n\
+                    [2000,1000](Ooh)(2000,1000)\n\
+                    [3000,1000](1,2,3)(3000,1000)\n";
+        assert_eq!(detect(text), Format::Qrc);
+        let lyrics = parse(text).expect("parses");
+        let lines: Vec<&str> = lyrics.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["Hello", "world", "(Ooh)", "(1,2,3)"]);
+
+        // The real thing is still recognised, credits and all.
+        let text = "{\"t\":0,\"c\":[]}\n\
+                    [0,1000](0,500,0)Hel(500,500,0)lo\n\
+                    [1000,1000](1000,1000,0)world\n";
+        assert_eq!(detect(text), Format::Yrc);
+        assert_eq!(parse(text).expect("parses").lines[0].text, "Hello");
+    }
+
+    #[test]
+    fn a_title_in_chinese_quotes_stays_in_the_lyric() {
+        let text = "[00:01.00]电影《不能说的秘密》主题曲\n[00:03.00]君《きみ》の名は\n";
+        let lyrics = parse(text).expect("parses");
+        assert_eq!(lyrics.lines[0].text, "电影《不能说的秘密》主题曲");
+        assert!(lyrics.lines[0].ruby.is_empty());
+        assert_eq!(lyrics.lines[1].text, "君の名は");
+        assert_eq!(lyrics.lines[1].ruby[0].reading, "きみ");
+    }
+
+    #[test]
+    fn detection_looks_past_the_line_header() {
+        // Lyricify Lines without its `[type:]` header starts like QRC and KRC.
+        let text = "[0,1000]first line\n[1000,2000]I <3 you\n";
+        assert_eq!(detect(text), Format::LyricifyLines);
+        let lyrics = parse(text).expect("parses");
+        assert_eq!(lyrics.lines[0].text, "first line");
+        assert_eq!(lyrics.lines[1].text, "I <3 you");
+
+        // A decrypted QRC document is XML, as TTML is.
+        let text = "<?xml version=\"1.0\"?><QrcInfos><LyricInfo><Lyric_1 \
+                    LyricContent=\"[0,1000]a(0,400)b(400,600)\"/></LyricInfo></QrcInfos>";
+        assert_eq!(detect(text), Format::Qrc);
+        assert_eq!(parse(text).expect("parses").lines[0].text, "ab");
+        let bare = text.trim_start_matches("<?xml version=\"1.0\"?>");
+        assert_eq!(detect(bare), Format::Qrc);
+    }
+
+    #[test]
+    fn the_offset_tag_moves_every_format() {
+        for text in [
+            "[offset:500]\n[00:01.00]<00:01.00>one<00:01.40>two<00:01.90>\n",
+            "[offset:500]\n[1000,900]<0,400,0>one<400,500,0>two\n",
+            "[offset:500]\n[1000,900]one(1000,400)two(1400,500)\n",
+            "[offset:500]\n[4]one(1000,400)two(1400,500)\n",
+        ] {
+            let lyrics = parse(text).expect("parses");
+            let line = &lyrics.lines[0];
+            assert_eq!((line.start_ms, line.end_ms), (500, 1400), "{text}");
+            let words: Vec<_> = line
+                .syllables
+                .iter()
+                .map(|s| (s.start_ms, s.dur_ms))
+                .collect();
+            assert_eq!(words, [(500, 400), (900, 500)], "{text}");
+            assert_eq!(lyrics.meta.offset_ms, 500);
+
+            // A line pushed past the start of the track is cut there.
+            let lyrics = parse(&text.replace("500]\n", "1200]\n")).expect("parses");
+            let line = &lyrics.lines[0];
+            assert_eq!((line.start_ms, line.end_ms), (0, 700), "{text}");
+            assert_eq!(line.syllables[0].end_ms(), 200, "{text}");
+            assert_eq!(line.syllables[1].start_ms, 200, "{text}");
+        }
+
+        let lines = "[type:LyricifyLines]\n[offset:500]\n[1000,1900]one two\n";
+        let line = &parse(lines).expect("parses").lines[0];
+        assert_eq!((line.start_ms, line.end_ms), (500, 1400));
+
+        // The functions of the formats themselves do the same.
+        let options = ParseOptions::default();
+        for lyrics in [
+            krc::parse_with("[offset:500]\n[1000,900]<0,900,0>one\n", options),
+            qrc::parse_with("[offset:500]\n[1000,900]one(1000,900)\n", options),
+            lyricify::parse_syllable_with("[offset:500]\n[4]one(1000,900)\n", options),
+            lyricify::parse_lines_with(lines, options),
+        ] {
+            assert_eq!(lyrics.expect("parses").lines[0].start_ms, 500);
+        }
+    }
+
+    #[test]
+    fn a_manual_offset_works_for_every_format() {
+        for text in [
+            // It replaces the tag where there is one.
+            "[offset:500]\n[00:01.00]one\n",
+            "[offset:500]\n[1000,900]<0,400,0>one\n",
+            "[offset:5000]\n[1000,900]one(1000,400)\n",
+            "[4]one(1000,400)\n",
+            "[type:LyricifyLines]\n[1000,1900]one\n",
+            "[1000,900](1000,400,0)one\n",
+            "<tt><body><div><p begin=\"1.0\" end=\"1.9\">one</p></div></body></tt>",
+        ] {
+            let lyrics = parse_with_offset(text, -200).expect("parses");
+            assert_eq!(lyrics.lines[0].start_ms, 1200, "{text}");
+            assert_eq!(lyrics.meta.offset_ms, -200, "{text}");
+        }
+    }
+
+    #[test]
+    fn absurd_times_never_overflow() {
+        let (max, min) = (i64::MAX, i64::MIN);
+        for text in [
+            format!("[{max},{max}]<{max},1,0>x\n[0,900]<0,900,0>y\n"),
+            format!("[{max},{max}]x({max},{max})\n[0,900]y(0,900)\n"),
+            format!("[{max},{max}]({max},{max},0)x\n[0,900](0,900,0)y\n"),
+            format!("[0,900](0,{max},0)x(0,900,0)y\n"),
+            format!("[4]x({max},{max})y(0,900)\n"),
+            format!("[type:LyricifyLines]\n[{max},{max}]x\n[0,900]y\n"),
+            format!("[offset:{max}]\n[00:00.00]y\n"),
+            format!("[offset:{min}]\n[00:00.00]y\n"),
+            format!("[offset:{min}]\n[0,900]<0,900,0>y\n"),
+            "<tt><p begin=\"-9e99\" end=\"9e99\">x</p><p begin=\"0\" end=\"0.9\">y</p></tt>"
+                .to_string(),
+        ] {
+            let lyrics = parse(&text).expect("the sane line is read");
+            for line in &lyrics.lines {
+                let sane = 0..=DAY_MS;
+                assert!(sane.contains(&line.start_ms), "{text}: {line:?}");
+                assert!(sane.contains(&line.end_ms), "{text}: {line:?}");
+            }
+            for offset in [max, min] {
+                let _ = parse_with_offset(&text, offset);
+            }
+        }
+    }
+
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+    #[test]
     fn arbitrary_input_never_panics() {
         let mut state: u64 = 0x1234_5678_9abc_def0;
         let alphabet: Vec<char> = "[](),<>.:-0123456789 \tabc\u{4e2d}\n".chars().collect();
@@ -401,6 +622,29 @@ mod tests {
         assert_eq!(lyrics.lines.len(), 2);
         assert_eq!(lyrics.lines[0].translation.as_deref(), Some("守住这条线"));
         assert!(lyrics.lines[1].translation.is_none());
+    }
+
+    #[test]
+    fn the_last_latin_line_of_several_is_the_romanisation() {
+        let split = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+            let (translation, romanization) = split_followers(&lines);
+            (
+                translation.unwrap_or_default(),
+                romanization.unwrap_or_default(),
+            )
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(split(&["Under the stars"]), pair("Under the stars", ""));
+        assert_eq!(
+            split(&["Bajo las estrellas", "hoshi no shita"]),
+            pair("Bajo las estrellas", "hoshi no shita")
+        );
+        // Tone marks are Latin, a line without letters is nothing.
+        assert_eq!(
+            split(&["星夜里", "xīng yè lǐ", "♪"]),
+            pair("星夜里 / ♪", "xīng yè lǐ")
+        );
     }
 
     #[test]

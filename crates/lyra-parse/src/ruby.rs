@@ -8,9 +8,9 @@
 //! {東京|とうきょう}       an explicit base and reading
 //! ```
 //!
-//! The parenthesised form is only taken as a reading when the contents are all
-//! kana and the characters before it are kanji, so `(yeah)` and `(Uh)` survive
-//! untouched.
+//! The first two are only taken as a reading when the contents are all kana and
+//! the characters before them are kanji. `(yeah)` and `(Uh)` survive untouched,
+//! and so does a Chinese title such as 电影《不能说的秘密》.
 
 use lyra_model::Ruby;
 
@@ -49,7 +49,7 @@ pub fn extract(text: &str) -> (String, Vec<Ruby>) {
             if let Some(close) = find_close(&chars, index, '》') {
                 let reading: String = chars[index + 1..close].iter().collect();
                 let reading = reading.trim();
-                if !reading.is_empty() {
+                if !reading.is_empty() && reading.chars().all(is_kana) {
                     if let Some((start, len)) = kanji_run(&out) {
                         ruby.push(Ruby {
                             start,
@@ -88,11 +88,16 @@ pub fn extract(text: &str) -> (String, Vec<Ruby>) {
     (out.into_iter().collect(), ruby)
 }
 
+/// How far a bracket reaches. Readings are short, and looking to the end of the
+/// line for each bracket makes a line full of them take seconds.
+const MAX_READING: usize = 64;
+
 fn find_close(chars: &[char], from: usize, close: char) -> Option<usize> {
     chars
         .iter()
         .enumerate()
         .skip(from + 1)
+        .take(MAX_READING)
         .find(|(_, c)| **c == close)
         .map(|(index, _)| index)
 }
@@ -163,6 +168,21 @@ mod tests {
     }
 
     #[test]
+    fn bracket_form_needs_kana_too() {
+        for text in [
+            "电影《不能说的秘密》主题曲",
+            "我爱《红楼梦》",
+            "映画《Your Name》",
+        ] {
+            let (stripped, ruby) = extract(text);
+            assert_eq!(stripped, text);
+            assert!(ruby.is_empty(), "{text:?} produced {ruby:?}");
+        }
+        let (_, reading) = reading_of("珈琲《コーヒー》");
+        assert_eq!(reading, "コーヒー");
+    }
+
+    #[test]
     fn explicit_brace_form_names_its_own_base() {
         let (stripped, reading) = reading_of("ここに{東京|とうきょう}がある");
         assert_eq!(stripped, "ここに東京がある");
@@ -183,6 +203,13 @@ mod tests {
         assert_eq!(stripped, "東京と大阪");
         assert_eq!(ruby.len(), 2);
         assert_eq!(ruby[1].start, 3);
+    }
+
+    #[test]
+    fn a_line_full_of_brackets_is_cheap() {
+        // Following each one to the end of the line would take minutes.
+        let line = "(".repeat(400_000);
+        assert_eq!(extract(&line), (line, Vec::new()));
     }
 
     #[test]
