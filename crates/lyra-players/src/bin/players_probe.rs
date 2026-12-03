@@ -1,9 +1,9 @@
 //! Prints what the memory readers see, for verifying against a running player.
 //!
 //! ```text
-//! players-probe            read each player once
-//! players-probe kugou      read one player
-//! players-probe --watch 5  read every second for five seconds
+//! players_probe            read each player once
+//! players_probe kugou      read one player
+//! players_probe --watch 5  read every second for five seconds
 //! ```
 
 use std::time::{Duration, Instant};

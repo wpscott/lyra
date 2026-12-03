@@ -6,7 +6,7 @@ license.workspace = true
 description = "Command line preview for the lyric renderer core"
 
 [[bin]]
-name = "lyr"
+name = "lyra-cli"
 path = "src/main.rs"
 
 [dependencies]

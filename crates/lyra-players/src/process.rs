@@ -130,7 +130,6 @@ pub(crate) fn enum_pids() -> Vec<u32> {
     pids
 }
 
-/// The executable name of one process, if it can be opened.
 /// The executable name of a path, without its directory or extension.
 pub(crate) fn file_stem(path: &str) -> String {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
@@ -139,6 +138,7 @@ pub(crate) fn file_stem(path: &str) -> String {
         .to_lowercase()
 }
 
+/// The path of a process's executable, if the process can be opened.
 pub(crate) fn exe_name(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;

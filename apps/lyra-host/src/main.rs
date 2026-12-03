@@ -265,9 +265,9 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
 
-        println!("engine running for {seconds}s, press Esc over the overlay to stop early");
+        println!("engine running for {seconds}s, press Esc in this console to stop early");
         let deadline = Instant::now() + Duration::from_secs(seconds);
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !escape_pressed() {
             std::thread::sleep(Duration::from_millis(100));
         }
 
@@ -277,4 +277,28 @@ fn main() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+/// Whether Esc was pressed in the console this program runs in.
+///
+/// The overlay never has the focus. Asking for the key whatever window has it would
+/// take an Esc that is meant for a game or a browser.
+fn escape_pressed() -> bool {
+    extern "C" {
+        fn _kbhit() -> i32;
+        fn _getch() -> i32;
+    }
+    const ESC: i32 = 0x1B;
+
+    while unsafe { _kbhit() } != 0 {
+        match unsafe { _getch() } {
+            ESC => return true,
+            // The first of the two codes of an arrow or function key.
+            0x00 | 0xE0 => {
+                unsafe { _getch() };
+            }
+            _ => {}
+        }
+    }
+    false
 }
