@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The README in simplified Chinese, as `README.zh-CN.md`. Both archives carry it.
+
 ## 1.2.0
 
 Fixes for what a review of 1.1.0 found.
@@ -151,8 +155,8 @@ Fixes for what a review of 1.1.0 found.
   two sprites and 28 particles went from 158 ms to 18.8 ms; 1080p with the same
   style is 5.4 ms.
 - Measured the S4 budget: 4K with the effects and no panel is 3.5 ms, and 200
-  particles cost 0.3 ms more, so the particles were never the expense — a
-  full-frame translucent panel is.
+  particles cost 0.3 ms more, so the particles were never the expense.
+  A full-frame translucent panel is.
 - 383 tests.
 
 ## 1.0.0
@@ -181,10 +185,10 @@ Two consequences worth knowing before upgrading:
 ## 0.20.0
 
 - `line_out`: a line fades out over `ms` after it ends. `Cursor::active` keeps the
-  finished line on screen by design, so before this a long instrumental gap showed
+  finished line on screen by design, so a long instrumental gap showed
   the last line at full strength until the next one replaced it.
 - `lyra-demo --watch` re-renders a frame whenever the style package changes, images
-  included, so tuning a colour no longer means retyping a command.
+  included, so tuning a colour takes one save instead of a retyped command.
 - 379 tests.
 
 ## 0.19.0
@@ -262,10 +266,10 @@ Two consequences worth knowing before upgrading:
 - The OBS source has a **Style** combo. Packages are discovered under
   `plugins/lyra_obs/data/styles/<name>/style.json` (and the legacy
   `data/obs-plugins/lyra_obs/styles`), listed by folder name with `None` first,
-  and a saved index that no longer exists falls back to `None` rather than to
+  and a saved index that is gone falls back to `None` rather than to
   whichever package moved into its place.
-- Selecting a package applies it under the property values — colours, font size
-  and the panel switches still win — and loads its decoration images into the
+- Selecting a package applies it under the property values (colours, font size
+  and the panel switches still win) and loads its decoration images into the
   renderer, with a log line per image that fails.
 - The plugin logs how many packages it found and their names at load, so an empty
   list is diagnosable without opening the dialog.
@@ -295,7 +299,7 @@ Two consequences worth knowing before upgrading:
   decoration. Bytes are decoded on the runtime thread; loading a style clears the
   table so a reload starts clean.
 - `styles/rose-garden` ships a vine and a rose badge anchored to the panel's
-  corners, and the preview tool resolves package-relative image paths — the
+  corners, and the preview tool resolves package-relative image paths, so the
   decoration path works end to end from JSON to pixels.
 - 362 tests.
 
@@ -318,7 +322,7 @@ Two consequences worth knowing before upgrading:
   on its own tick, so the caller copies the newest frame; a 1920×300 frame costs
   1.16 ms mean to copy in release (2.89 ms at 1920×1080), measured by
   `lyra-host --offscreen`.
-- The renderer is now created in every mode, not only when a window exists —
+- The renderer is created in every mode, whether or not a window exists:
   the window is one consumer of the canvas and the frame export is the other.
 - `lyra-host` grew an `--offscreen` mode that pulls frames, reports the copy cost
   and can dump the last frame, so the export is exercised by a foreign caller
@@ -477,7 +481,7 @@ OBS plugin that fits OBS 33.
 
 - The vendored QQ DES came from a GPL-3.0 project while the tree is MIT OR
   Apache-2.0; it is now a port of the MIT reference, checked against it.
-- Three diagnostic exports no longer reach the shipped DLLs.
+- Three diagnostic exports stay out of the shipped DLLs.
 - The OBS plugin folder name must match the module, which is why OBS 33 had been
   loading the legacy copy.
 - README credits the projects the algorithms come from, and every document is

@@ -18,7 +18,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
-$documents = "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.md"
+$documents = "README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE",
+    "THIRD-PARTY-NOTICES.md"
 
 # Copy the licence files of every crate that $Package links, and of the standard
 # library, to a `licenses` folder inside $Folder. A crate without any is an error:

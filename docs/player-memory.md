@@ -6,7 +6,7 @@ reads the playhead from the player's own process instead, and the watcher falls
 back to it before the wall clock.
 
 The approach and every address come from [AF Media Bar](https://github.com/af-desktop/AF-Media-Bar)
-(MIT) — `Sources/KuGou/KuGou.cs`, `KuGouBuildProfile.cs` and
+(MIT): `Sources/KuGou/KuGou.cs`, `KuGouBuildProfile.cs` and
 `Sources/NetEase/NetEase.cs`, the last of which is itself derived from Kxnrl's
 NetEase DiscordRPC. Nothing is injected, hooked or written: the process is opened
 with `PROCESS_VM_READ` and only read.
@@ -34,7 +34,7 @@ f2 0f 5c 0d ?? ?? ?? ??   subsd  [position], %xmm1
 66 0f 2f 0d ?? ?? ?? ??.  comisd [threshold], %xmm1
 ```
 
-The pattern matches twice in the module — once per update path — and both
+The pattern matches twice in the module (once per update path), and both
 matches resolve to the same address, which is the rule the reader enforces: a
 pattern that starts pointing at two different globals has matched code that
 changed, and is refused rather than guessed between.
@@ -42,11 +42,11 @@ changed, and is refused rather than guessed between.
 The signature is preferred and the recorded offset survives only as a fallback
 for a build whose code has moved but whose data has not. The duration is still an
 offset and pointer chain, so a new build loses the length before it loses the
-position — and a missing duration is fine, since the lyric only needs the
+position, and a missing duration is fine, since the lyric only needs the
 playhead.
 
-The build is still identified first, by the PE fingerprint — linker timestamp and
-image size — of `kgplayer.dll` and `kugou.dll`. This port carries the profile AF
+The build is still identified first, by the PE fingerprint of `kgplayer.dll` and
+`kugou.dll`: linker timestamp and image size. This port carries the profile AF
 Media Bar calls `Latest28014`, which matches the build installed here:
 `kgplayer.dll 1.2.0.523` and `kugou.dll 20.1.61.28014`. An unrecognised build
 gets an error, never a guess.
@@ -76,7 +76,7 @@ being scanned would not be the code the patterns describe.
 - A position below zero, past the end of the track, or beyond a day.
 - A duration of zero, or over a day.
 - Two readings 30 ms apart that disagree on state, duration or direction of
-  travel — which is what a read straddling a seek or a track change looks like.
+  travel, which is what a read straddling a seek or a track change looks like.
 - Anything at all from a build, pattern or module it does not recognise.
 
 ## Where it sits in the watcher
@@ -115,13 +115,13 @@ The agent that wrote this runs inside a sandbox that restricts process
 enumeration for programs it spawns: such a program sees ~114 processes and none
 of the players, so `players_probe` reports "not running" there. The same crate,
 built as a DLL and called from the unsandboxed host process, reads both players
-correctly — which is how the numbers above were taken. A normal run of the demo
+correctly, which is how the numbers above were taken. A normal run of the demo
 or the OBS plugin is not sandboxed and needs no such workaround.
 
 ## How permanent can an address be?
 
-Measured on the installed modules — `kgplayer.dll` and `kugou.dll` from
-`20.1.61.28014`, `cloudmusic.dll` from the NetEase install — with `llvm-objdump`:
+Measured with `llvm-objdump` on the installed modules: `kgplayer.dll` and
+`kugou.dll` from `20.1.61.28014`, and `cloudmusic.dll` from the NetEase install:
 
 - **No exports.** Neither module has an export table, so there is no symbol to
   call; both are internal modules that only import.
@@ -134,10 +134,10 @@ Measured on the installed modules — `kgplayer.dll` and `kugou.dll` from
   machines, and the GUID in the directory is only useful if a symbol server
   ever publishes the matching file.
 - **The same variable moved between builds.** AF Media Bar carries
-  `0x3949F8` for the current build and `0x3929D8` for an older one — same
+  `0x3949F8` for the current build and `0x3929D8` for an older one: same
   `double`, different address, because the linker re-laid the data section.
 
-So the four candidate anchors rank like this:
+So the candidate anchors rank like this:
 
 | Anchor | Survives a launch | Survives a rebuild | In use here |
 | --- | --- | --- | --- |
@@ -145,7 +145,7 @@ So the four candidate anchors rank like this:
 | Module-relative data slot | yes | no | KuGou |
 | Pointer chain from a data slot | yes | no | KuGou's duration |
 | Signature on code that references it | yes | usually | NetEase |
-| Exported function | — | — | none exists |
+| Exported function | no | no | none exists |
 | COM object in the Running Object Table | yes | yes | not tried |
 | SMTC | yes | yes | yes, but no position |
 
@@ -164,9 +164,9 @@ The shape of the work, for a module like `kgplayer.dll`:
    sits next to a call into the timer the player uses, which is imported from
    `WINMM.dll` here, so the surrounding instructions change far less than the
    data address does.
-3. Build a masked pattern from that instruction sequence — fixed opcodes, `?` on
-   every displacement and register field — and resolve the RIP-relative operand
-   at runtime the way the NetEase reader already does.
+3. Build a masked pattern from that instruction sequence (fixed opcodes, `?` on
+   every displacement and register field) and resolve the RIP-relative operand at
+   runtime the way the NetEase reader already does.
 4. Require the pattern to match exactly once, then validate the value against the
    duration, the bounds and a second read, as the readers already do.
 
@@ -176,14 +176,14 @@ not.
 
 ## The interface route, tested and closed
 
-KuGou's transport state comes from a DirectShow filter — the reader hopscotches
+KuGou's transport state comes from a DirectShow filter. The reader hopscotches
 to a filter object and checks its vtable against `quartz.dll`. If the player also
 registered that graph in the Running Object Table, any process could bind to it
 and call `IMediaSeeking::GetCurrentPosition`, with no memory access and no
 per-build work.
 
 Measured with a track playing, `quartz.dll` mapped and the graph live: the ROT
-held 54 entries — Visual Studio, JetBrains, shell and sync monikers — and **none
+held 54 entries (Visual Studio, JetBrains, shell and sync monikers), and **none
 from KuGou**. With no track playing there is no graph at all. The route is
 closed; the memory reader is what remains.
 
@@ -196,8 +196,8 @@ project does not do.
 The reader needs a track to be **loaded**, not playing. Measured with KuGou
 paused, mid-track: SMTC reported `play=false pos=0ms len=None`, and the reader
 returned `220.155s / 222.000s playing=false`. With no track loaded at all there
-is nothing to read — position zero, no duration, no graph — and the reader says
-so instead of publishing a number.
+is nothing to read: position zero, no duration, no graph. The reader says so
+instead of publishing a number.
 
 This also retires the old limitation: the position is now read absolutely rather
 than estimated, so opening the overlay mid-track is exact and a pause no longer

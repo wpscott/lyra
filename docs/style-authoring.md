@@ -106,7 +106,7 @@ different; a line with no override keeps the theme.
 ]
 ```
 
-`anchor` is a box — `frame`, `panel`, `line`, `block` — and a compass point:
+`anchor` is a box (`frame`, `panel`, `line`, `block`) and a compass point:
 `top-left`, `top`, `top-right`, `left`, `center`, `right`, `bottom-left`,
 `bottom`, `bottom-right`. The same point of the picture hangs there, so a rose pinned
 to `panel.top-right` fills that corner at 720p and at 4K. What an offset moves past
@@ -184,7 +184,7 @@ The preview applies the same fields the overlay does, and it prints the same
 "not drawn yet" warnings the engine would, so a preview cannot promise more than
 the renderer delivers. Two things previews will not show: a gradient inside a
 stroke looks the same at 1200 px as at 4K, and a focus that doubles a glyph needs
-vertical room — render at the height you intend to use.
+vertical room. Render at the height you intend to use.
 
 ## What is not there yet
 

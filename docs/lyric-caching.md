@@ -38,11 +38,11 @@ refusal of it still matches.
 
 ## What is cached
 
-Only the **winner** of a lookup. The five sources each finish a result, and the
-early implementation wrote each one through as it arrived — which left whichever
-happened to finish last. The cache now stores the result that won, so a track
-that resolved with word-level timing stays word-level when it is read back, and a
-refused document is not written again.
+Only the **winner** of a lookup. The five sources each finish a result, and
+writing each one through as it arrived would leave whichever happened to finish
+last. The cache stores the result that won, so a track that resolved with
+word-level timing stays word-level when it is read back, and a refused document
+is not written again.
 
 The right song wins first: an answer whose title and artist both agree with the
 track beats one that only shares the title, whatever its timing. Among equals the
@@ -91,7 +91,7 @@ second run: source=cache lines=47 disk_len=1 detail=kugou: 周杰伦 - 稻香
 ```
 
 The second run is a separate resolver with no network client at all, so the 47
-lines came from disk — and they are the word-level document, not the line-synced
+lines came from disk. They are the word-level document, not the line-synced
 one NetEase also offered.
 
 How long the local steps take at their limits, in a release build:
@@ -108,8 +108,8 @@ How long the local steps take at their limits, in a release build:
 
 A cache makes a wrong match permanent, so there has to be a way out of it.
 Deleting the entry alone is not enough: the next lookup runs the same search and
-picks the same wrong document again. Forgetting therefore does two things —
-remove the lyric, and record the document that was served as refused.
+picks the same wrong document again. Forgetting therefore does two things: it
+removes the lyric and records the document that was served as refused.
 
 ```text
 lyra-cache                    what the cache holds
@@ -147,7 +147,7 @@ The refused KuGou document was skipped and QQ's word-level track took its place.
 ## When the source fixes the lyric later
 
 A refusal that lasted forever would be its own bug: the text a source served
-today is not the text it will serve next month. So a refusal is stored against
+now is not the text it serves next month. So a refusal is stored against
 the **document**, not the source:
 
 ```text
@@ -156,8 +156,8 @@ block = (track, source, detail, digest of the refused text)
 
 A lookup is refused only when the source, the detail *and* the digest all match.
 KuGou can keep answering `周杰伦 - 稻香`, but the moment those bytes change the
-digest changes with them and the track is eligible again — no user action, no
-expiry timer, no wall clock.
+digest changes with them and the track is eligible again, and nobody has to clear
+anything.
 
 Two escapes remain for the case where the document is unchanged and still wrong:
 
@@ -181,9 +181,9 @@ cache disagrees, or when a refusal was a mistake in the first place.
 The OBS source has the same two buttons in its properties dialog, under the
 styling options:
 
-- **Forget the current lyric** — drops it from the cache and refuses that exact
+- **Forget the current lyric**: drops it from the cache and refuses that exact
   document, then resolves again immediately so the next-best source can answer.
-- **Trust this track again** — clears every refusal recorded for it.
+- **Trust this track again**: clears every refusal recorded for it.
 
 They act on the track that is playing, so the dialog has to be open while the
 wrong lyric is on screen. `lyra-cache --obs` opens the same cache, so a lyric
