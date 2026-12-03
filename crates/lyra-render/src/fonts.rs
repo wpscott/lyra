@@ -120,6 +120,28 @@ fn all_entries() -> Vec<(String, String)> {
 
 /// Resolve a family and style to an existing font file.
 pub fn resolve_style(family: &str, bold: bool, italic: bool) -> Option<PathBuf> {
+    resolve_face(family, bold, italic).map(|(path, _)| path)
+}
+
+/// The face a family name means inside its file.
+///
+/// A collection holds several families, and the registry names them in the order
+/// of their faces: "MS Gothic & MS UI Gothic & MS PGothic". The first face alone
+/// would give all three names the same letters.
+fn face_index(path: &std::path::Path, position: usize) -> u32 {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    let collection = extension.map_or(false, |extension| {
+        extension.eq_ignore_ascii_case("ttc") || extension.eq_ignore_ascii_case("otc")
+    });
+    if collection {
+        position as u32
+    } else {
+        0
+    }
+}
+
+/// Resolve a family and style to a font file and the face inside it.
+pub fn resolve_face(family: &str, bold: bool, italic: bool) -> Option<(PathBuf, u32)> {
     let names = candidates(family, bold, italic);
     if names.is_empty() {
         return None;
@@ -136,19 +158,20 @@ pub fn resolve_style(family: &str, bold: bool, italic: bool) -> Option<PathBuf> 
             for (display, file) in &entries {
                 // One registry value can name several families, as in
                 // "Microsoft YaHei & Microsoft YaHei UI".
-                let named = family_of_value_name(display)
+                let position = family_of_value_name(display)
                     .split('&')
-                    .any(|part| part.trim().eq_ignore_ascii_case(wanted));
-                if !named {
+                    .position(|part| part.trim().eq_ignore_ascii_case(wanted));
+                let Some(position) = position else {
                     continue;
-                }
+                };
                 let path = if file.contains('\\') || file.contains(':') {
                     PathBuf::from(file)
                 } else {
                     fonts_dir.join(file)
                 };
                 if path.exists() {
-                    return Some(path);
+                    let index = face_index(&path, position);
+                    return Some((path, index));
                 }
             }
         }
@@ -241,5 +264,41 @@ mod tests {
         assert!(path.exists());
         let ui = resolve("Microsoft YaHei UI").expect("second name in the pair");
         assert_eq!(path, ui, "both names reach the same file");
+        // The same file, but not the same letters.
+        let face = |family: &str| resolve_face(family, false, false).map(|(_, index)| index);
+        assert_eq!(face("Microsoft YaHei"), Some(0));
+        assert_eq!(face("Microsoft YaHei UI"), Some(1));
+    }
+
+    #[test]
+    fn only_a_collection_has_more_than_one_face() {
+        let index = |name: &str| face_index(std::path::Path::new(name), 2);
+        assert_eq!(index("C:/Windows/Fonts/msgothic.ttc"), 2);
+        assert_eq!(index("msgothic.TTC"), 2);
+        assert_eq!(index("source.otc"), 2);
+        assert_eq!(index("arial.ttf"), 0);
+        assert_eq!(index("no extension"), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_name_in_a_collection_loads_its_own_face() {
+        use ab_glyph::{Font, FontVec};
+
+        // The first face is monospaced and the last one is not.
+        let Some((path, index)) = resolve_face("MS PGothic", false, false) else {
+            eprintln!("MS PGothic is not installed, skipping");
+            return;
+        };
+        let load = |index: u32| {
+            let data = std::fs::read(&path).expect("the font is readable");
+            FontVec::try_from_vec_and_index(data, index).expect("the face exists")
+        };
+        let same_width = |font: &FontVec| {
+            let width = |ch: char| font.h_advance_unscaled(font.glyph_id(ch));
+            width('i') == width('M')
+        };
+        assert!(same_width(&load(0)), "MS Gothic is monospaced");
+        assert!(!same_width(&load(index)), "MS PGothic is not");
     }
 }

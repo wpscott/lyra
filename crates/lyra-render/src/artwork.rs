@@ -1,7 +1,7 @@
 //! Album artwork backdrop: decode, blur, cover-fit into the canvas.
 //!
 //! The expensive work happens once per track, not per frame. The composition is
-//! downscaled by [`DOWNSCALE`] while blurring, which makes a wide radius cheap,
+//! downscaled by `DOWNSCALE` while blurring, which makes a wide radius cheap,
 //! then upscaled once into the canvas-sized cache. Blurring at full resolution
 //! would cost more than the rest of the frame put together.
 

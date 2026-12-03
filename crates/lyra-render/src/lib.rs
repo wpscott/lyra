@@ -5,34 +5,45 @@
 //! so a frame can be inspected without a window. The same buffer is what a
 //! layered window uploads, so what the tests check is what ships.
 //!
-//! Text is shaped per character with `ab_glyph` against a system font. Glyph
-//! coverage is cached by character and quantised size, which is enough for an
-//! overlay that draws tens of glyphs per frame; a GPU backend would replace this
-//! with an atlas texture but keep the same metrics.
+//! Text is placed per character with `ab_glyph`, from a system font and the
+//! families that stand in for what it lacks. Glyph coverage is cached by character
+//! and quantised size, which is enough for an overlay that draws tens of glyphs
+//! per frame; a GPU backend would replace this with an atlas texture but keep the
+//! same metrics.
 
 #![deny(unsafe_code)]
 
 pub mod artwork;
+mod faces;
 pub mod fonts;
 
 #[cfg(windows)]
 pub mod window;
 
 pub mod png;
+pub mod spectrum;
+pub mod sprite;
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
-use lyra_scene::{Cmd, Color, Gradient, Layer, Rect, Scene, TextMetrics, Wipe};
+use faces::Faces;
+use lyra_scene::{Cmd, Color, Gradient, Rect, Scene, TextMetrics, Wipe};
+use sprite::Sprite;
 
-pub mod spectrum;
-
-/// A loaded font plus the face index inside a collection.
+/// Where a font is: a file, the face inside a collection, and what to look for
+/// when it lacks a character.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontSource {
     pub path: String,
     pub index: u32,
+    /// The style the stand-ins should have as well.
+    pub bold: bool,
+    pub italic: bool,
+    /// A family to ask before the built-in stand-ins.
+    pub fallback: Option<String>,
 }
 
 impl FontSource {
@@ -40,7 +51,32 @@ impl FontSource {
         Self {
             path: path.into(),
             index: 0,
+            bold: false,
+            italic: false,
+            fallback: None,
         }
+    }
+
+    /// Ask this family first for a character the font lacks.
+    ///
+    /// The families Windows ships for each script follow after it, and they are
+    /// also what is left when it is not installed.
+    pub fn with_fallback(mut self, family: Option<&str>) -> Self {
+        self.fallback = family.map(str::to_string);
+        self
+    }
+
+    /// Read and parse the font.
+    fn load(&self) -> Result<FontVec, String> {
+        let data = std::fs::read(&self.path)
+            .map_err(|e| format!("cannot read font {}: {e}", self.path))?;
+        FontVec::try_from_vec_and_index(data, self.index)
+            .map_err(|e| format!("cannot parse font {}: {e}", self.path))
+    }
+
+    /// Windows spells its own folder in more than one way.
+    fn is_same_face(&self, other: &Self) -> bool {
+        self.index == other.index && self.path.eq_ignore_ascii_case(&other.path)
     }
 
     /// Load a family by name, e.g. `Segoe UI` or `Microsoft YaHei`.
@@ -51,10 +87,26 @@ impl FontSource {
     /// Load a family in a given style, falling back to the closest face the
     /// family ships.
     pub fn styled(family: &str, bold: bool, italic: bool) -> Option<Self> {
-        fonts::resolve_style(family, bold, italic).map(|path| Self {
-            path: path.to_string_lossy().into_owned(),
-            index: 0,
+        fonts::resolve_face(family, bold, italic).map(|(path, index)| Self {
+            index,
+            bold,
+            italic,
+            ..Self::new(path.to_string_lossy())
         })
+    }
+
+    /// The system font in another weight, as far as it has one.
+    pub fn system_styled(bold: bool, italic: bool) -> Option<Self> {
+        // The families of [`FontSource::system`], which looks for their regular
+        // faces by file name.
+        const FAMILIES: [&str; 5] = ["Microsoft YaHei", "SimHei", "DengXian", "Segoe UI", "Arial"];
+        let styled = || {
+            FAMILIES
+                .iter()
+                .find_map(|family| Self::styled(family, bold, italic))
+        };
+        let source = if bold || italic { styled() } else { None };
+        source.or_else(Self::system)
     }
 
     /// First font from a candidate list that exists on this machine.
@@ -69,8 +121,8 @@ impl FontSource {
         for (path, index) in CANDIDATES {
             if Path::new(path).exists() {
                 return Some(Self {
-                    path: (*path).to_string(),
                     index: *index,
+                    ..Self::new(*path)
                 });
             }
         }
@@ -149,54 +201,6 @@ impl Canvas {
         p[3] = ((alpha * 255.0 + p[3] as f32 * inv).clamp(0.0, 255.0)) as u8;
     }
 
-    /// Draw a sprite, scaled to `rect`, with its alpha multiplied by `opacity`.
-    ///
-    /// Bilinear sampling costs little for the handful of sprites a style uses
-    /// and avoids the jaggies a nearest-neighbour scale gives a 96 px rose at
-    /// 4K. A zero width or height means "the image's own size".
-    pub fn blit_sprite(&mut self, sprite: &artwork::Artwork, rect: Rect, opacity: f32) {
-        if opacity <= 0.0 || sprite.is_empty() {
-            return;
-        }
-        let width = if rect.w > 0.0 {
-            rect.w.round() as i32
-        } else {
-            sprite.width as i32
-        };
-        let height = if rect.h > 0.0 {
-            rect.h.round() as i32
-        } else {
-            sprite.height as i32
-        };
-        if width <= 0 || height <= 0 {
-            return;
-        }
-        let x0 = rect.x.round() as i32;
-        let y0 = rect.y.round() as i32;
-        for dy in 0..height {
-            let py = y0 + dy;
-            if py < 0 || py >= self.height as i32 {
-                continue;
-            }
-            let v = (dy as f32 + 0.5) / height as f32;
-            let sy = (v * sprite.height as f32).clamp(0.0, sprite.height as f32 - 1.0);
-            for dx in 0..width {
-                let px = x0 + dx;
-                if px < 0 || px >= self.width as i32 {
-                    continue;
-                }
-                let u = (dx as f32 + 0.5) / width as f32;
-                let sx = (u * sprite.width as f32).clamp(0.0, sprite.width as f32 - 1.0);
-                let texel = sample_bilinear(sprite, sx, sy);
-                let alpha = texel[3] * opacity;
-                if alpha <= 0.002 {
-                    continue;
-                }
-                let color = Color::rgba(texel[0], texel[1], texel[2], alpha);
-                self.blend(px, py, color, 1.0);
-            }
-        }
-    }
     /// Fill the band between two rounded rectangles: the border of a panel.
     fn fill_ring(
         &mut self,
@@ -493,6 +497,7 @@ impl Canvas {
             }
         }
     }
+
     /// Draw a mask, blending from `color` to the wipe colour across the
     /// boundary. `None` draws a flat glyph.
     pub fn blit_wipe(
@@ -505,6 +510,11 @@ impl Canvas {
     ) {
         let origin_x = pen_x.round() as i32 + mask.left;
         let origin_y = baseline_y.round() as i32 + mask.top;
+        // A halo that the voice has not reached: nobody sees it.
+        let ahead = |wipe: &Wipe| origin_x as f32 > wipe.x + wipe.feather * 0.5;
+        if color.a <= 0.0 && wipe.map_or(true, ahead) {
+            return;
+        }
         for gy in 0..mask.height {
             for gx in 0..mask.width {
                 let coverage = mask.sample(gx, gy) as f32 / 255.0;
@@ -542,13 +552,40 @@ impl Canvas {
         }
     }
 
-    /// Copy the surface into an RGBA buffer, the byte order PNG wants.
+    /// Copy the surface into an RGBA buffer with straight colours, which is what a
+    /// PNG stores: here they are multiplied by the alpha, there they are not.
     pub fn to_rgba(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.pixels.len());
         for px in self.pixels.chunks_exact(4) {
-            out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            let alpha = u32::from(px[3]);
+            let straight = |value: u8| {
+                let whole = (u32::from(value) * 255 + alpha / 2).checked_div(alpha);
+                whole.unwrap_or(0).min(255) as u8
+            };
+            out.extend_from_slice(&[straight(px[2]), straight(px[1]), straight(px[0]), px[3]]);
         }
         out
+    }
+
+    /// Write the surface into a BGRA buffer with straight colours, which is what
+    /// libobs blends. It does so for every frame, so most pixels take a short way.
+    pub fn write_straight_bgra(&self, out: &mut Vec<u8>) {
+        out.resize(self.pixels.len(), 0);
+        for (dst, src) in out.chunks_exact_mut(4).zip(self.pixels.chunks_exact(4)) {
+            match src[3] {
+                0 => dst.fill(0),
+                255 => dst.copy_from_slice(src),
+                alpha => {
+                    // One division for the three. It is not exact, so a bit more than
+                    // a half is added, or it would decide which way a half goes.
+                    let scale = 255.0 / f32::from(alpha);
+                    for (dst, src) in dst.iter_mut().zip(&src[..3]) {
+                        *dst = (f32::from(*src) * scale + 0.5001).min(255.0) as u8;
+                    }
+                    dst[3] = alpha;
+                }
+            }
+        }
     }
 
     /// Number of pixels with any coverage, used by tests.
@@ -559,36 +596,38 @@ impl Canvas {
 
 /// Font metrics that match what the rasteriser will draw.
 pub struct FontMetrics {
-    font: Arc<FontVec>,
-}
-
-impl FontMetrics {
-    pub fn new(font: Arc<FontVec>) -> Self {
-        Self { font }
-    }
-
-    pub fn font(&self) -> &FontVec {
-        &self.font
-    }
+    faces: Arc<Faces>,
 }
 
 impl TextMetrics for FontMetrics {
     fn advance_px(&self, ch: char, size_px: f32) -> f32 {
-        let scaled = self.font.as_scaled(PxScale::from(size_px));
-        let advance = scaled.h_advance(self.font.glyph_id(ch));
-        if advance.is_finite() && advance > 0.0 {
-            advance
+        let Some(face) = self.faces.face_for(ch) else {
+            return 0.0;
+        };
+        let scaled = face.font.as_scaled(PxScale::from(size_px * face.scale));
+        let advance = scaled.h_advance(face.id);
+        // A combining mark has no width of its own. The box for a character no
+        // font has needs some, whatever the font says.
+        let known = face.id.0 != 0;
+        if advance.is_finite() && (advance > 0.0 || known) {
+            advance.max(0.0)
         } else {
             size_px * 0.5
         }
     }
 
     fn line_height_px(&self, size_px: f32) -> f32 {
-        let scaled = self.font.as_scaled(PxScale::from(size_px));
+        let scaled = self.faces.main().as_scaled(PxScale::from(size_px));
         let height = scaled.ascent() - scaled.descent() + scaled.line_gap();
         height.max(size_px * 1.1)
     }
 }
+
+/// Once the glyph masks weigh more than this, they are made anew as they are needed.
+///
+/// A song has a few hundred characters, but an overlay runs for days and a font of
+/// thousands of characters in large sizes adds up.
+const MASK_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct MaskKey {
@@ -601,9 +640,11 @@ struct MaskKey {
 
 /// Rasterises scenes into a reusable canvas.
 pub struct Renderer {
-    font: Arc<FontVec>,
+    faces: Arc<Faces>,
     masks: HashMap<MaskKey, Option<GlyphMask>>,
-    sprites: Vec<Option<artwork::Artwork>>,
+    /// What the masks weigh together.
+    mask_bytes: usize,
+    sprites: HashMap<usize, Sprite>,
     canvas: Canvas,
     artwork: Option<artwork::Artwork>,
     /// Composed backdrop, valid for `backdrop_key`.
@@ -625,14 +666,11 @@ struct BackdropKey {
 
 impl Renderer {
     pub fn new(width: u32, height: u32, source: &FontSource) -> Result<Self, String> {
-        let data = std::fs::read(&source.path)
-            .map_err(|e| format!("cannot read font {}: {e}", source.path))?;
-        let font = FontVec::try_from_vec_and_index(data, source.index)
-            .map_err(|e| format!("cannot parse font {}: {e}", source.path))?;
         Ok(Self {
-            font: Arc::new(font),
+            faces: Arc::new(Faces::load(source)?),
             masks: HashMap::new(),
-            sprites: Vec::new(),
+            mask_bytes: 0,
+            sprites: HashMap::new(),
             canvas: Canvas::new(width, height),
             artwork: None,
             backdrop: None,
@@ -643,12 +681,27 @@ impl Renderer {
         })
     }
 
+    /// Draw with another font from now on. The artwork and the sprites stay, and
+    /// so does the old font when the new one cannot be read.
+    pub fn set_font(&mut self, source: &FontSource) -> Result<(), String> {
+        self.faces = Arc::new(Faces::load(source)?);
+        self.forget_masks();
+        Ok(())
+    }
+
+    fn forget_masks(&mut self) {
+        self.masks.clear();
+        self.mask_bytes = 0;
+    }
+
     pub fn canvas(&self) -> &Canvas {
         &self.canvas
     }
 
     pub fn metrics(&self) -> FontMetrics {
-        FontMetrics::new(Arc::clone(&self.font))
+        FontMetrics {
+            faces: Arc::clone(&self.faces),
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -713,7 +766,7 @@ impl Renderer {
         let key = mask_key(ch, size_px, 0.0);
         self.masks
             .entry(key)
-            .or_insert_with(|| rasterise(&self.font, ch, size_px))
+            .or_insert_with(|| rasterise(&self.faces, ch, size_px))
             .as_ref()
     }
 
@@ -723,13 +776,10 @@ impl Renderer {
     /// only knows pixels. Returns false when the bytes do not decode, so a bad
     /// image costs a warning rather than a frame.
     pub fn set_sprite(&mut self, slot: usize, bytes: &[u8]) -> bool {
-        let Some(decoded) = artwork::decode(bytes) else {
+        let Some(sprite) = Sprite::decode(bytes) else {
             return false;
         };
-        if self.sprites.len() <= slot {
-            self.sprites.resize_with(slot + 1, || None);
-        }
-        self.sprites[slot] = Some(decoded);
+        self.sprites.insert(slot, sprite);
         true
     }
 
@@ -737,11 +787,17 @@ impl Renderer {
     pub fn clear_sprites(&mut self) {
         self.sprites.clear();
     }
+
     /// Draw a scene into the canvas and return the premultiplied BGRA buffer.
     pub fn render(&mut self, scene: &Scene) -> &[u8] {
         if self.canvas.width != scene.width || self.canvas.height != scene.height {
             self.canvas.resize(scene.width, scene.height);
             self.backdrop_key = None;
+        }
+        // Never in the middle of a frame, so the frame that goes over still has all
+        // of its own. The next one needs tens of glyphs again, not thousands.
+        if self.mask_bytes > MASK_CACHE_BYTES {
+            self.forget_masks();
         }
 
         // Compose before the canvas is borrowed.
@@ -757,8 +813,9 @@ impl Renderer {
         let (drift_x, drift_y) = self.backdrop_offset(scene.time_ms);
         let backdrop_width = self.backdrop_width;
         let Renderer {
-            font,
+            faces,
             masks,
+            mask_bytes,
             canvas,
             backdrop,
             ..
@@ -794,11 +851,12 @@ impl Renderer {
                 }
                 Cmd::Sprite {
                     rect,
+                    at,
                     image,
                     opacity,
                 } => {
-                    if let Some(sprite) = sprites.get(*image).and_then(|s| s.as_ref()) {
-                        canvas.blit_sprite(sprite, *rect, *opacity);
+                    if let Some(sprite) = sprites.get(image) {
+                        canvas.blit_sprite(sprite, *rect, *at, *opacity);
                         touched = true;
                     }
                 }
@@ -819,25 +877,25 @@ impl Renderer {
                     rect,
                     ch,
                     color,
-                    layer,
                     size_px,
                     wipe,
                     stroke_px,
                     gradient,
+                    ..
                 } => {
-                    if *layer == Layer::Shadow && color.a <= 0.0 {
-                        continue;
-                    }
-                    let baseline = rect.y + font.as_scaled(PxScale::from(*size_px)).ascent();
+                    let scaled = faces.main().as_scaled(PxScale::from(*size_px));
+                    let baseline = rect.y + scaled.ascent();
                     let stroke = stroke_px.max(0.0);
                     let key = mask_key(*ch, *size_px, stroke);
                     let mask = masks.entry(key).or_insert_with(|| {
-                        let base = rasterise(font, *ch, *size_px);
-                        if stroke > 0.0 {
-                            base.and_then(|mask| dilate(&mask, stroke))
+                        let base = rasterise(faces, *ch, *size_px);
+                        let mask = if stroke > 0.0 {
+                            base.map(|mask| dilate(&mask, stroke))
                         } else {
                             base
-                        }
+                        };
+                        *mask_bytes += mask.as_ref().map_or(0, |mask| mask.coverage.len());
+                        mask
                     });
                     if let Some(mask) = mask.as_ref() {
                         match gradient {
@@ -882,35 +940,6 @@ fn rounded_span(rect: Rect, radius: f32, py: f32) -> (f32, f32) {
     };
     (rect.x + inset, rect.right() - inset)
 }
-/// Bilinear sample of an RGBA image at fractional `(x, y)`, in `0.0..=1.0` channels.
-fn sample_bilinear(sprite: &artwork::Artwork, x: f32, y: f32) -> [f32; 4] {
-    let x0 = x.floor().max(0.0) as u32;
-    let y0 = y.floor().max(0.0) as u32;
-    let x1 = (x0 + 1).min(sprite.width.saturating_sub(1));
-    let y1 = (y0 + 1).min(sprite.height.saturating_sub(1));
-    let fx = x - x0 as f32;
-    let fy = y - y0 as f32;
-    let texel = |tx: u32, ty: u32| -> [f32; 4] {
-        let index = ((ty * sprite.width + tx) * 4) as usize;
-        [
-            sprite.rgba[index] as f32 / 255.0,
-            sprite.rgba[index + 1] as f32 / 255.0,
-            sprite.rgba[index + 2] as f32 / 255.0,
-            sprite.rgba[index + 3] as f32 / 255.0,
-        ]
-    };
-    let a = texel(x0, y0);
-    let b = texel(x1, y0);
-    let c = texel(x0, y1);
-    let d = texel(x1, y1);
-    let mix = |p: f32, q: f32| p + (q - p) * fx;
-    [
-        mix(a[0], b[0]) * (1.0 - fy) + mix(c[0], d[0]) * fy,
-        mix(a[1], b[1]) * (1.0 - fy) + mix(c[1], d[1]) * fy,
-        mix(a[2], b[2]) * (1.0 - fy) + mix(c[2], d[2]) * fy,
-        mix(a[3], b[3]) * (1.0 - fy) + mix(c[3], d[3]) * fy,
-    ]
-}
 fn mask_key(ch: char, size_px: f32, stroke_px: f32) -> MaskKey {
     MaskKey {
         ch,
@@ -919,68 +948,61 @@ fn mask_key(ch: char, size_px: f32, stroke_px: f32) -> MaskKey {
     }
 }
 
+/// A stroke wider than this is a blob, and growing a mask by it takes too long.
+const MAX_STROKE_PX: f32 = 64.0;
+
 /// Grow a glyph mask by `radius` pixels, so one blit draws a stroke.
 ///
-/// A separable max filter: horizontal then vertical, each a sliding window, so
-/// the cost is linear in the mask and paid once per cached glyph rather than
-/// once per frame.
-fn dilate(mask: &GlyphMask, radius: f32) -> Option<GlyphMask> {
-    let radius = radius.round().max(1.0) as i32;
-    let width = mask.width as i32;
-    let height = mask.height as i32;
-    let mut horizontal = vec![0u8; mask.coverage.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let mut best = 0u8;
-            let from = (x - radius).max(0);
-            let to = (x + radius).min(width - 1);
-            for sx in from..=to {
-                best = best.max(mask.coverage[(y * width + sx) as usize]);
-            }
-            horizontal[(y * width + x) as usize] = best;
+/// A separable max filter, horizontal then vertical, paid once per cached glyph
+/// rather than once per frame. The result is larger than the glyph's own box by
+/// `radius` on every side, because that is where the stroke is: pixel `n` of the
+/// grown mask sits over pixel `n - radius` of the glyph and sees `radius` pixels
+/// to both sides, which is `n - 2 * radius ..= n`.
+fn dilate(mask: &GlyphMask, radius: f32) -> GlyphMask {
+    let radius = radius.round().clamp(1.0, MAX_STROKE_PX) as usize;
+    let (width, height) = (mask.width as usize, mask.height as usize);
+    let (grown_width, grown_height) = (width + radius * 2, height + radius * 2);
+    let window = |n: usize, len: usize| n.saturating_sub(radius * 2)..(n + 1).min(len);
+
+    let mut horizontal = vec![0u8; grown_width * height];
+    for (row, out) in mask
+        .coverage
+        .chunks_exact(width)
+        .zip(horizontal.chunks_exact_mut(grown_width))
+    {
+        for (x, best) in out.iter_mut().enumerate() {
+            *best = row[window(x, width)].iter().copied().max().unwrap_or(0);
         }
     }
-    let mut coverage = vec![0u8; mask.coverage.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let mut best = 0u8;
-            let from = (y - radius).max(0);
-            let to = (y + radius).min(height - 1);
-            for sy in from..=to {
-                best = best.max(horizontal[(sy * width + x) as usize]);
+    let mut coverage = vec![0u8; grown_width * grown_height];
+    for (y, out) in coverage.chunks_exact_mut(grown_width).enumerate() {
+        for from in window(y, height) {
+            let row = &horizontal[from * grown_width..(from + 1) * grown_width];
+            for (best, value) in out.iter_mut().zip(row) {
+                *best = (*best).max(*value);
             }
-            coverage[(y * width + x) as usize] = best;
         }
     }
-    Some(GlyphMask {
-        width: width as u32 + radius as u32 * 2,
-        height: height as u32 + radius as u32 * 2,
-        left: mask.left - radius,
-        top: mask.top - radius,
-        coverage: {
-            // The dilated mask needs a border of `radius` pixels around the
-            // original so the stroke is not clipped at the edges.
-            let mut padded = vec![0u8; ((width + radius * 2) * (height + radius * 2)) as usize];
-            let stride = (width + radius * 2) as usize;
-            for y in 0..height as usize {
-                let src = &coverage[y * width as usize..(y + 1) * width as usize];
-                let dst = &mut padded[(y + radius as usize) * stride + radius as usize
-                    ..(y + radius as usize) * stride + radius as usize + src.len()];
-                dst.copy_from_slice(src);
-            }
-            padded
-        },
-    })
+    GlyphMask {
+        width: grown_width as u32,
+        height: grown_height as u32,
+        left: mask.left - radius as i32,
+        top: mask.top - radius as i32,
+        coverage,
+    }
 }
 
-fn rasterise(font: &FontVec, ch: char, size_px: f32) -> Option<GlyphMask> {
-    let scale = PxScale::from(size_px);
+fn rasterise(faces: &Faces, ch: char, size_px: f32) -> Option<GlyphMask> {
+    if ch.is_whitespace() {
+        return None;
+    }
+    let face = faces.face_for(ch)?;
     let glyph = Glyph {
-        id: font.glyph_id(ch),
-        scale,
+        id: face.id,
+        scale: PxScale::from(size_px * face.scale),
         position: ab_glyph::point(0.0, 0.0),
     };
-    let outlined = font.outline_glyph(glyph)?;
+    let outlined = face.font.outline_glyph(glyph)?;
     let bounds = outlined.px_bounds();
     let width = bounds.width().ceil() as u32;
     let height = bounds.height().ceil() as u32;
@@ -1009,7 +1031,7 @@ fn rasterise(font: &FontVec, ch: char, size_px: f32) -> Option<GlyphMask> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lyra_scene::{Align, Builder, Theme};
+    use lyra_scene::{Align, Builder, Layer, Theme};
 
     fn renderer() -> Option<Renderer> {
         let source = FontSource::system()?;
@@ -1062,6 +1084,139 @@ mod tests {
         let pixels = renderer.render(&scene).to_vec();
         assert_eq!(pixels[3], 255, "the artwork backdrop is opaque");
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_system_font_has_a_bold_face() {
+        let Some(regular) = FontSource::system() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        assert_eq!(
+            FontSource::system_styled(false, false),
+            Some(regular.clone())
+        );
+        let bold = FontSource::system_styled(true, false).expect("it has a regular face");
+        assert!(bold.bold && !bold.italic);
+        if FontSource::named("Microsoft YaHei").is_some() {
+            assert_ne!(bold.path.to_lowercase(), regular.path.to_lowercase());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn another_font_redraws_the_text_and_keeps_the_pictures() {
+        let (Some(first), Some(second)) =
+            (FontSource::named("Arial"), FontSource::named("Georgia"))
+        else {
+            eprintln!("Arial or Georgia is not installed, skipping");
+            return;
+        };
+        let mut renderer = Renderer::new(400, 200, &first).unwrap();
+        let png = png::encode(8, 8, &[200, 40, 40, 255].repeat(64));
+        assert!(renderer.set_artwork(Some(&png)));
+        assert!(renderer.set_sprite(0, &png));
+
+        let mut lyrics = lyra_model::Lyrics::new();
+        lyrics.lines.push(lyra_model::Line::plain("Rg", 0, 10_000));
+        let theme = Theme {
+            decorations: vec![lyra_scene::Decoration::default()],
+            ..Theme::default()
+        };
+        let frame = |renderer: &mut Renderer| {
+            let metrics = renderer.metrics();
+            let scene = Builder::new(&lyrics, &theme, &metrics, 400, 200)
+                .build(5_000, &mut lyra_model::Cursor::new());
+            renderer.render(&scene).to_vec()
+        };
+        let with_first = frame(&mut renderer);
+        renderer.set_font(&second).unwrap();
+        let with_second = frame(&mut renderer);
+        assert!(with_first != with_second, "the text changes its face");
+        assert!(renderer.has_artwork());
+        // The sprite in the corner and the artwork under it.
+        assert_eq!(with_first[..64 * 4], with_second[..64 * 4]);
+
+        let missing = FontSource::new("C:/no/such/font.ttf");
+        assert!(renderer.set_font(&missing).is_err());
+        assert!(frame(&mut renderer) == with_second, "the old font stays");
+        // Going back gives the first picture again.
+        renderer.set_font(&first).unwrap();
+        assert!(frame(&mut renderer) == with_first);
+    }
+
+    #[test]
+    fn growing_a_mask_reaches_past_its_own_box() {
+        // One dot in the corner of a 3x2 mask, grown by two pixels.
+        let mask = GlyphMask {
+            width: 3,
+            height: 2,
+            left: 10,
+            top: -20,
+            coverage: vec![200, 0, 0, 0, 0, 0],
+        };
+        let grown = dilate(&mask, 2.0);
+        assert_eq!((grown.width, grown.height), (7, 6));
+        assert_eq!((grown.left, grown.top), (8, -22));
+        for y in 0..grown.height {
+            for x in 0..grown.width {
+                // The dot is at (2, 2) of the grown mask.
+                let covered = x.abs_diff(2) <= 2 && y.abs_diff(2) <= 2;
+                let expected = if covered { 200 } else { 0 };
+                assert_eq!(grown.sample(x, y), expected, "({x}, {y})");
+            }
+        }
+        // A silly stroke is bounded rather than allocated.
+        assert_eq!(dilate(&mask, 1.0e9).width, 3 + 2 * MAX_STROKE_PX as u32);
+    }
+
+    #[test]
+    fn an_outline_grows_the_drawn_text_on_every_side() {
+        let Some(mut renderer) = renderer() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        let metrics = renderer.metrics();
+        let mut lyrics = lyra_model::Lyrics::new();
+        lyrics.lines.push(lyra_model::Line::plain("H", 0, 10_000));
+        let mut drawn = |outline: Option<lyra_scene::Outline>| {
+            let theme = Theme {
+                outline,
+                shadow: None,
+                glow: 0.0,
+                backdrop: None,
+                artwork: false,
+                ..Theme::default()
+            };
+            let scene = Builder::new(&lyrics, &theme, &metrics, 400, 200)
+                .build(5_000, &mut lyra_model::Cursor::new());
+            renderer.render(&scene);
+            let canvas = renderer.canvas();
+            let inked = |x: u32, y: u32| canvas.pixels[((y * 400 + x) * 4 + 3) as usize] > 0;
+            let columns: Vec<u32> = (0..400)
+                .filter(|x| (0..200).any(|y| inked(*x, y)))
+                .collect();
+            let rows: Vec<u32> = (0..200)
+                .filter(|y| (0..400).any(|x| inked(x, *y)))
+                .collect();
+            [
+                *columns.first().expect("text was drawn"),
+                *rows.first().expect("text was drawn"),
+                400 - columns[columns.len() - 1],
+                200 - rows[rows.len() - 1],
+            ]
+        };
+        let plain = drawn(None);
+        for px in [2u32, 6] {
+            let outlined = drawn(Some(lyra_scene::Outline {
+                px: px as f32,
+                color: lyra_scene::Color::rgb(1.0, 1.0, 1.0),
+            }));
+            // Left, top, right and bottom margins all shrink by the stroke.
+            assert_eq!(outlined, plain.map(|margin| margin - px), "{px} px");
+        }
+    }
+
     /// The OBS source relies on this: no backdrop means a canvas whose empty
     /// pixels keep zero alpha, so OBS composites the text over the scene.
     /// Not an assertion, a measurement: the stroke adds sixteen glyph blits per
@@ -1307,6 +1462,43 @@ mod tests {
     }
 
     #[test]
+    fn the_glyph_cache_starts_over_when_it_has_grown_too_large() {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let text = |renderer: &Renderer, text: &str| {
+            let mut lyrics = lyra_model::Lyrics::new();
+            lyrics.lines = vec![lyra_model::Line::plain(text, 0, 10_000)];
+            lyrics.normalize();
+            let theme = Theme {
+                outline: Some(lyra_scene::Outline::default()),
+                ..Theme::default()
+            };
+            Builder::new(&lyrics, &theme, &renderer.metrics(), 400, 100)
+                .build(1_000, &mut lyrics.cursor())
+        };
+        let weight = |renderer: &Renderer| -> usize {
+            let masks = renderer.masks.values().flatten();
+            masks.map(|mask| mask.coverage.len()).sum()
+        };
+
+        let scene = text(&renderer, "abc");
+        renderer.render(&scene);
+        let (count, bytes) = (renderer.masks.len(), renderer.mask_bytes);
+        assert!(count >= 6, "each letter and its stroke: {count}");
+        assert_eq!(bytes, weight(&renderer));
+        // The same text again: nothing new, and nothing is thrown away.
+        renderer.render(&scene);
+        assert_eq!((renderer.masks.len(), renderer.mask_bytes), (count, bytes));
+
+        let other = text(&renderer, "xyz");
+        renderer.mask_bytes = MASK_CACHE_BYTES + 1;
+        renderer.render(&other);
+        assert_eq!(renderer.masks.len(), count, "the letters before are gone");
+        assert_eq!(renderer.mask_bytes, weight(&renderer));
+    }
+
+    #[test]
     fn text_metrics_are_positive() {
         let Some(renderer) = renderer() else { return };
         let metrics = renderer.metrics();
@@ -1411,6 +1603,51 @@ mod tests {
     }
 
     #[test]
+    fn a_halo_shows_around_what_has_been_sung_only() {
+        let Some(source) = FontSource::system() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        let mut renderer = Renderer::new(400, 80, &source).unwrap();
+        // In the middle of the line: the pixels of either half that are not empty.
+        let mut covered = |glow: f32| {
+            let lyrics = lyra_model::Lyrics {
+                lines: vec![lyra_model::Line::plain("mmmmmmmm", 0, 1_000)],
+                ..lyra_model::Lyrics::new()
+            };
+            let theme = Theme {
+                glow,
+                shadow: None,
+                backdrop: None,
+                artwork: false,
+                anchor: 0.2,
+                ..Theme::sized(40.0)
+            };
+            let metrics = renderer.metrics();
+            let scene = Builder::new(&lyrics, &theme, &metrics, 400, 80)
+                .build(500, &mut lyra_model::Cursor::new());
+            let pixels = renderer.render(&scene);
+            let mut halves = [0, 0];
+            for (index, px) in pixels.chunks_exact(4).enumerate() {
+                halves[usize::from(index % 400 >= 200)] += usize::from(px[3] > 0);
+            }
+            halves
+        };
+        let (without, with) = (covered(0.0), covered(1.0));
+        assert!(with[0] > without[0] * 5 / 4, "{without:?} then {with:?}");
+        // The band of the wipe reaches over the middle.
+        assert!(with[1] < without[1] * 9 / 8, "{without:?} then {with:?}");
+
+        // It begins where the band does, not only where its middle is.
+        let halo = |renderer: &mut Renderer, x: f32| {
+            let scene = wipe_scene(x, 40.0, Color::TRANSPARENT, Color::WHITE);
+            red_of(renderer.render(&scene)).len()
+        };
+        assert!(halo(&mut renderer, 25.0) > 0);
+        assert_eq!(halo(&mut renderer, 5.0), 0);
+    }
+
+    #[test]
     fn a_feathered_wipe_produces_intermediate_colours() {
         let Some(mut renderer) = renderer() else {
             return;
@@ -1427,5 +1664,235 @@ mod tests {
         let hard = distinct(70.0, 0.0);
         let soft = distinct(70.0, 40.0);
         assert!(soft > hard + 4, "feather {soft} against hard {hard}");
+    }
+
+    /// The scene that shows picture 0 at this place, and nothing else.
+    fn picture_scene(width: u32, height: u32, rect: Rect, opacity: f32) -> Scene {
+        Scene {
+            width,
+            height,
+            time_ms: 0,
+            line_index: None,
+            cmds: vec![Cmd::Sprite {
+                rect,
+                at: (0.0, 0.0),
+                image: 0,
+                opacity,
+            }],
+        }
+    }
+
+    /// The canvas after drawing this picture, as premultiplied BGRA pixels.
+    fn drawn(
+        picture: (u32, u32, &[[u8; 4]]),
+        canvas: (u32, u32),
+        rect: Rect,
+        opacity: f32,
+    ) -> Option<Vec<[u8; 4]>> {
+        let mut renderer = renderer()?;
+        let (width, height, rgba) = picture;
+        assert!(renderer.set_sprite(0, &png::encode(width, height, &rgba.concat())));
+        renderer.render(&picture_scene(canvas.0, canvas.1, rect, opacity));
+        let pixels = renderer.canvas().pixels.chunks_exact(4);
+        Some(pixels.map(|px| [px[0], px[1], px[2], px[3]]).collect())
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+    const CLEAR: [u8; 4] = [0, 0, 0, 0];
+
+    #[test]
+    fn a_picture_at_its_own_size_is_copied() {
+        let half_red = [200, 100, 0, 128];
+        let picture = [RED, GREEN, BLUE, WHITE, CLEAR, half_red];
+        // Both ways to ask for it: no size, and the one it has.
+        for size in [0.0, 1.0] {
+            let rect = Rect::new(1.0, 1.0, 3.0 * size, 2.0 * size);
+            let Some(pixels) = drawn((3, 2, &picture), (5, 4), rect, 1.0) else {
+                return;
+            };
+            let row = |y: usize| &pixels[y * 5 + 1..y * 5 + 4];
+            assert_eq!(
+                row(1),
+                [[0, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255]]
+            );
+            assert_eq!(row(2), [[255; 4], [0; 4], [0, 50, 100, 128]]);
+            assert_eq!(pixels.iter().filter(|px| **px != [0; 4]).count(), 5);
+        }
+    }
+
+    #[test]
+    fn what_is_invisible_in_a_picture_does_not_colour_its_edge() {
+        // Drawing programs leave black behind where nothing is.
+        let Some(pixels) = drawn(
+            (2, 1, &[WHITE, CLEAR]),
+            (8, 2),
+            Rect::new(0.0, 0.0, 8.0, 2.0),
+            1.0,
+        ) else {
+            return;
+        };
+        assert_eq!(pixels[0], [255; 4]);
+        assert_eq!(pixels[7], [0; 4]);
+        for [b, g, r, a] in &pixels {
+            assert!(b == a && g == a && r == a, "white only: {pixels:?}");
+        }
+        assert!(pixels[3][3] > 100 && pixels[4][3] < 155, "{pixels:?}");
+    }
+
+    #[test]
+    fn a_picture_that_is_drawn_small_is_averaged() {
+        // Stripes one pixel wide: skipping pixels would show some of them only.
+        let stripe = |number: usize| [WHITE, [0, 0, 0, 255]][number % 2];
+        let upright: Vec<[u8; 4]> = (0..64 * 64).map(|at| stripe(at % 64)).collect();
+        let lying: Vec<[u8; 4]> = (0..64 * 64).map(|at| stripe(at / 64)).collect();
+        for (picture, rect) in [31.0, 16.0, 9.0, 5.0]
+            .map(|side| Rect::new(0.0, 0.0, side, side))
+            .into_iter()
+            .flat_map(|rect| [((64, 64, &upright[..]), rect), ((64, 64, &lying[..]), rect)])
+            // Nothing but a line, whose other side cannot be halved. At an eighth of
+            // the size each pixel would lie between two stripes by itself.
+            .chain([
+                ((64, 1, &upright[..64]), Rect::new(0.0, 0.0, 9.0, 1.0)),
+                ((1, 64, &upright[..64]), Rect::new(0.0, 0.0, 1.0, 9.0)),
+            ])
+        {
+            let Some(pixels) = drawn(picture, (40, 40), rect, 1.0) else {
+                return;
+            };
+            let filled = pixels.iter().filter(|px| px[3] > 0);
+            assert_eq!(filled.clone().count(), (rect.w * rect.h) as usize);
+            for [b, _, _, a] in filled {
+                assert_eq!(*a, 255);
+                assert!(b.abs_diff(127) <= 34, "{b} at {rect:?}");
+            }
+        }
+        // Drawn flat, it keeps what it has along the side that is not made smaller.
+        let flat = Rect::new(0.0, 0.0, 64.0, 8.0);
+        let pixels = drawn((64, 64, &upright), (64, 8), flat, 1.0).expect("a font");
+        assert!((0..).zip(&pixels).all(|(at, px)| *px == stripe(at % 64)));
+    }
+
+    #[test]
+    fn a_picture_lets_through_what_is_under_it() {
+        let half_red = [255, 0, 0, 128];
+        let picture = png::encode(4, 1, &[RED, half_red, CLEAR, half_red].concat());
+        let sprite = Sprite::decode(&picture).expect("a picture");
+        let mut canvas = Canvas::new(4, 1);
+        canvas.fill_rect(Rect::new(0.0, 0.0, 3.0, 1.0), Color::rgb(0.0, 0.0, 1.0));
+        let own_size = Rect::new(0.0, 0.0, 0.0, 0.0);
+        // Blue, green, red, alpha. Nobody sees a picture of no opacity at all.
+        for opacity in [f32::NAN, 0.0] {
+            canvas.blit_sprite(&sprite, own_size, (0.0, 0.0), opacity);
+            assert_eq!(canvas.pixels[..4], [255, 0, 0, 255]);
+            assert_eq!(canvas.pixels[12..], [0; 4]);
+        }
+        canvas.blit_sprite(&sprite, own_size, (0.0, 0.0), 1.0);
+        assert_eq!(canvas.pixels[..4], [0, 0, 255, 255]);
+        assert_eq!(canvas.pixels[4..8], [127, 0, 128, 255]);
+        assert_eq!(canvas.pixels[8..12], [255, 0, 0, 255]);
+        assert_eq!(canvas.pixels[12..], [0, 0, 128, 128]);
+    }
+
+    #[test]
+    fn a_picture_may_reach_over_the_edge_and_be_of_any_size() {
+        let over = |x: f32, y: f32, w: f32, h: f32, opacity: f32| {
+            drawn((1, 1, &[WHITE]), (4, 3), Rect::new(x, y, w, h), opacity)
+                .map(|pixels| pixels.iter().map(|px| px[3]).collect::<Vec<_>>())
+        };
+        let Some(corner) = over(-1.0, -1.0, 3.0, 2.0, 1.0) else {
+            return;
+        };
+        assert_eq!(corner, [255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let everything = Some(vec![255; 12]);
+        assert_eq!(over(-9e9, -9e9, 1e12, 1e12, 1.0), everything);
+        assert_eq!(over(0.0, 0.0, 4.0, 3.0, 7.0), everything);
+        assert_eq!(over(0.0, 0.0, 4.0, 3.0, 0.5), Some(vec![128; 12]));
+        for nothing in [
+            over(0.0, 0.0, 4.0, 0.4, 1.0),
+            over(4.0, 0.0, 4.0, 3.0, 1.0),
+            over(-9e30, 0.0, 4.0, 3.0, 1.0),
+            over(9e30, 9e30, 4.0, 3.0, 1.0),
+            over(0.0, 0.0, 4.0, 3.0, 0.0),
+            over(0.0, 0.0, 4.0, 3.0, f32::NAN),
+        ] {
+            assert_eq!(nothing, Some(vec![0; 12]));
+        }
+    }
+
+    #[test]
+    fn a_picture_hangs_from_its_anchor_with_a_size_and_without() {
+        use lyra_scene::{Builder, Decoration, Theme};
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        assert!(renderer.set_sprite(0, &png::encode(3, 2, &[RED; 6].concat())));
+        let corners = [(0.0, 0), (0.5, 3), (1.0, 6)];
+        for ((x, left), (y, top)) in corners.iter().flat_map(|a| corners.map(|b| (*a, b))) {
+            for size_px in [(3.0, 2.0), (0.0, 0.0), (3.0, 0.0), (0.0, 2.0)] {
+                let theme = Theme {
+                    artwork: false,
+                    backdrop: None,
+                    decorations: vec![Decoration {
+                        at: (x, y),
+                        size_px,
+                        ..Decoration::default()
+                    }],
+                    ..Theme::default()
+                };
+                let nothing = lyra_model::Lyrics::new();
+                let scene = Builder::new(&nothing, &theme, &renderer.metrics(), 9, 8)
+                    .build(0, &mut nothing.cursor());
+                renderer.render(&scene);
+                let pixels = renderer.canvas().pixels.chunks_exact(4);
+                let filled: Vec<usize> = (0..)
+                    .zip(pixels)
+                    .filter(|(_, px)| px[3] > 0)
+                    .map(|(at, _)| at)
+                    .collect();
+                let wanted: Vec<usize> = (top..top + 2)
+                    .flat_map(|row| (left..left + 3).map(move |column| row * 9 + column))
+                    .collect();
+                assert_eq!(filled, wanted, "{size_px:?} at {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_png_has_straight_colours() {
+        let mut canvas = Canvas::new(3, 1);
+        canvas.fill_rect(
+            Rect::new(0.0, 0.0, 1.0, 1.0),
+            Color::rgba(1.0, 0.5, 0.0, 0.5),
+        );
+        canvas.fill_rect(Rect::new(1.0, 0.0, 1.0, 1.0), Color::rgb(1.0, 0.5, 0.0));
+        let rgba = canvas.to_rgba();
+        let close = |saw: &[u8], wanted: [u8; 4]| {
+            let off = saw.iter().zip(wanted).map(|(a, b)| a.abs_diff(b));
+            assert!(off.max() <= Some(2), "{saw:?} instead of {wanted:?}");
+        };
+        close(&rgba[..4], [255, 127, 0, 127]);
+        close(&rgba[4..8], [255, 127, 0, 255]);
+        assert_eq!(rgba[8..], [0; 4]);
+    }
+
+    /// Both ways to straight colours say the same, for every value there can be.
+    #[test]
+    fn obs_gets_the_colours_of_a_png() {
+        let mut canvas = Canvas::new(256, 256);
+        for (index, pixel) in canvas.pixels.chunks_exact_mut(4).enumerate() {
+            let (value, alpha) = ((index % 256) as u8, (index / 256) as u8);
+            pixel.copy_from_slice(&[value.min(alpha), value.min(alpha) / 2, 0, alpha]);
+        }
+        // What was in the buffer before, and how much, is of no account.
+        for mut bgra in [Vec::new(), vec![99; 17], vec![99; 999_999]] {
+            canvas.write_straight_bgra(&mut bgra);
+            for pixel in bgra.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            assert!(bgra == canvas.to_rgba());
+        }
     }
 }
