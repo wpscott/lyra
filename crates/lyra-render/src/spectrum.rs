@@ -169,7 +169,8 @@ impl History {
     }
 }
 
-/// Draw a frame, recording it first so the history styles can use it.
+/// Draw a frame onto an empty canvas, recording it first so the history styles can
+/// use it.
 pub fn draw(canvas: &mut Canvas, bands: &[f32], options: &Bars, history: &mut History) {
     let levels: Vec<f32> = bands
         .iter()
@@ -190,9 +191,10 @@ pub fn draw(canvas: &mut Canvas, bands: &[f32], options: &Bars, history: &mut Hi
         Style::Radial => draw_radial(canvas, &levels, options),
         Style::Waterfall => draw_waterfall(canvas, history, options),
         Style::Ridgeline => draw_ridgeline(canvas, history, options),
-        _ => paint(canvas, bands, options),
+        _ => draw_columns(canvas, &levels, options),
     }
 }
+
 /// Paint one frame with no history behind it.
 ///
 /// The history styles still work, they simply have a single row to show; a
@@ -202,37 +204,24 @@ pub fn draw_bars(canvas: &mut Canvas, bands: &[f32], options: &Bars) {
     draw(canvas, bands, options, &mut history);
 }
 
-/// Paint `bands` across the whole canvas, without touching history.
-fn paint(canvas: &mut Canvas, bands: &[f32], options: &Bars) {
+/// The styles with one column per band.
+fn draw_columns(canvas: &mut Canvas, levels: &[f32], options: &Bars) {
     let width = canvas.width as f32;
     let height = canvas.height as f32;
-    if width <= 0.0 || height <= 0.0 {
-        return;
-    }
-    if let Some(background) = options.background {
-        canvas.fill_rect(Rect::new(0.0, 0.0, width, height), background);
-    }
-
-    let count = bands.len().max(1);
+    let count = levels.len().max(1);
     let slot = width / count as f32;
     let gap = (slot * 0.18).clamp(0.5, 4.0);
     let bar_width = (slot - gap).max(0.5);
-
-    let levels: Vec<(usize, f32)> = bands
-        .iter()
-        .enumerate()
-        .map(|(index, level)| (index, (level * options.sensitivity).clamp(0.0, 1.0)))
-        .collect();
     let colour_at = |index: usize| -> Color {
         Color::lerp(options.low, options.high, index as f32 / count as f32)
     };
 
     if options.style == Style::Line {
-        draw_line(canvas, &levels, count, slot, &colour_at);
+        draw_line(canvas, levels, slot, &colour_at);
         return;
     }
 
-    for &(index, level) in &levels {
+    for (index, &level) in levels.iter().enumerate() {
         if level <= 0.001 {
             continue;
         }
@@ -249,14 +238,16 @@ fn paint(canvas: &mut Canvas, bands: &[f32], options: &Bars) {
                 canvas.fill_rect(Rect::new(x, top, bar_width, column_height), colour);
             }
             Style::Segmented => {
-                // Blocks of a fixed height with a dark line between them, the
-                // way a hardware meter reads.
-                let block = (bar_width * 0.75).max(3.0);
-                let gap_between = (block * 0.35).max(1.0);
-                let mut y = height - (height - top) % (block + gap_between);
-                while y > top {
+                // Blocks in fixed places with a dark line between them, lit from
+                // the bottom up, the way a hardware meter reads. Wide bars get flat
+                // blocks that keep the steps visible. Whole pixels, or narrow lines
+                // would be there in some places and not in others.
+                let block = (bar_width * 0.75).min(height / 12.0).max(3.0).round();
+                let pitch = block + (block * 0.35).max(1.0).round();
+                let places = ((height + pitch - block) / pitch).floor().max(1.0);
+                for place in 0..(level * places).ceil() as usize {
+                    let y = height - block - place as f32 * pitch;
                     canvas.fill_rect(Rect::new(x, y, bar_width, block), colour);
-                    y -= block + gap_between;
                 }
             }
             Style::Caps => {
@@ -266,14 +257,20 @@ fn paint(canvas: &mut Canvas, bands: &[f32], options: &Bars) {
                 let inset = (bar_width * 0.15).min(2.0);
                 let cap = Color::lerp(colour, Color::rgb(1.0, 1.0, 1.0), 0.55);
                 canvas.fill_rect(
-                    Rect::new(x - inset, top - 2.0, bar_width + inset * 2.0, 3.0),
+                    Rect::new(
+                        x - inset,
+                        (top - 2.0).max(0.0),
+                        bar_width + inset * 2.0,
+                        3.0,
+                    ),
                     cap,
                 );
             }
             Style::Dots => {
+                // All of the dot stays in the frame, from silence to full level.
                 let size = (bar_width * 0.7).clamp(3.0, 14.0);
                 let cx = x + (bar_width - size) * 0.5;
-                let cy = top + column_height * 0.5 - size * 0.5;
+                let cy = (height - size) * (1.0 - level);
                 // Two crossed rects make a diamond, which reads as a dot.
                 canvas.fill_rect(Rect::new(cx + size * 0.25, cy, size * 0.5, size), colour);
                 canvas.fill_rect(Rect::new(cx, cy + size * 0.25, size, size * 0.5), colour);
@@ -285,7 +282,7 @@ fn paint(canvas: &mut Canvas, bands: &[f32], options: &Bars) {
     }
 }
 
-/// Spokes around a circle: the first band points right, the rest follow round.
+/// Spokes around a circle: the first band points up, the rest follow clockwise.
 fn draw_radial(canvas: &mut Canvas, levels: &[f32], options: &Bars) {
     let width = canvas.width as f32;
     let height = canvas.height as f32;
@@ -357,7 +354,8 @@ fn draw_ridgeline(canvas: &mut Canvas, history: &History, options: &Bars) {
     let step = height * 0.55 / rows as f32;
 
     // Oldest first, so the newest ridge is drawn over its history.
-    for (age, levels) in history.iter().enumerate().rev() {
+    for (row, levels) in history.iter().enumerate() {
+        let age = rows - 1 - row;
         let fade = 0.15 + 0.85 * (1.0 - age as f32 / rows as f32);
         let base = height - 2.0 - age as f32 * step;
         for (index, &level) in levels.iter().enumerate() {
@@ -371,19 +369,17 @@ fn draw_ridgeline(canvas: &mut Canvas, history: &History, options: &Bars) {
         }
     }
 }
+
 /// A two-pixel line through the band tops, with a faint fill beneath it.
-fn draw_line(
-    canvas: &mut Canvas,
-    levels: &[(usize, f32)],
-    count: usize,
-    slot: f32,
-    colour_at: &dyn Fn(usize) -> Color,
-) {
+fn draw_line(canvas: &mut Canvas, levels: &[f32], slot: f32, colour_at: &dyn Fn(usize) -> Color) {
     let width = canvas.width as f32;
     let height = canvas.height as f32;
+    if levels.is_empty() {
+        return;
+    }
 
     // Shade the area under the curve first, so the line sits on top.
-    for &(index, level) in levels {
+    for (index, &level) in levels.iter().enumerate() {
         if level <= 0.001 {
             continue;
         }
@@ -400,13 +396,10 @@ fn draw_line(
     let mut x = 0.0;
     while x < width {
         let position = x / slot;
-        let index = (position as usize).min(count - 1);
+        let index = (position as usize).min(levels.len() - 1);
         let fraction = (position - index as f32).clamp(0.0, 1.0);
-        let current = levels[index].1;
-        let next = levels
-            .get(index + 1)
-            .map(|(_, level)| *level)
-            .unwrap_or(current);
+        let current = levels[index];
+        let next = levels.get(index + 1).copied().unwrap_or(current);
         let level = current + (next - current) * fraction;
         if level <= 0.001 {
             x += 1.0;
@@ -466,6 +459,76 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_is_as_strong_as_it_was_asked_to_be() {
+        for style in Style::ALL {
+            let mut canvas = Canvas::new(100, 100);
+            let options = Bars {
+                background: Some(Color::rgba(0.0, 0.0, 0.0, 0.5)),
+                style,
+                ..Bars::default()
+            };
+            draw_bars(&mut canvas, &[0.0; 10], &options);
+            let alpha = canvas.pixels[3];
+            assert!((127..=128).contains(&alpha), "{style:?}: {alpha}");
+        }
+    }
+
+    /// The rows that the first of the bands paints, from the top.
+    fn rows_of_the_first_band(canvas: &Canvas) -> Vec<usize> {
+        let width = canvas.width as usize;
+        let rows = 0..canvas.height as usize;
+        rows.filter(|y| (0..width / 2).any(|x| canvas.pixels[(y * width + x) * 4 + 3] > 0))
+            .collect()
+    }
+
+    #[test]
+    fn a_dot_sits_at_the_level_of_its_band() {
+        // Bars of 20 px, so dots of 14 px that travel 86 of the 100 px.
+        for (level, top) in [
+            (1.0, 0.0),
+            (0.75, 21.5),
+            (0.5, 43.0),
+            (0.25, 64.5),
+            (0.01, 85.1),
+        ] {
+            let canvas = painted(Style::Dots, &[level, 0.0], 48, 100);
+            let rows = rows_of_the_first_band(&canvas);
+            let first = *rows.first().expect("a dot");
+            assert!(
+                (first as f32 - top).abs() <= 1.0,
+                "level {level} at {first}"
+            );
+            assert!((14..=15).contains(&rows.len()), "{} rows", rows.len());
+        }
+    }
+
+    #[test]
+    fn blocks_stay_in_place_and_grow_in_number() {
+        for (width, height) in [(48, 100), (48, 320), (600, 100)] {
+            let mut lit: Vec<usize> = Vec::new();
+            let mut steps = 0;
+            for level in 1..=100 {
+                let bands = [level as f32 / 100.0, 0.0];
+                let canvas = painted(Style::Segmented, &bands, width, height);
+                let rows = rows_of_the_first_band(&canvas);
+                assert!(
+                    lit.iter().all(|row| rows.contains(row)),
+                    "{width}x{height}: a block moved or went out at {level} %"
+                );
+                steps += usize::from(rows.len() > lit.len());
+                lit = rows;
+            }
+            assert!(steps >= 8, "{width}x{height}: only {steps} blocks");
+            assert!(
+                lit.contains(&(height as usize - 1)),
+                "it starts at the bottom"
+            );
+            let room = lit[0] as f32 / height as f32;
+            assert!(room < 0.12, "{width}x{height}: full level leaves {room}");
+        }
+    }
+
+    #[test]
     fn mirrored_bars_grow_from_the_middle() {
         let canvas = painted(Style::Mirrored, &[0.5; 4], 100, 100);
         let row_alpha = |y: usize| canvas.pixels[(y * 100) * 4 + 3];
@@ -485,14 +548,67 @@ mod tests {
         }
     }
 
+    /// Where the rows or columns of a picture are painted: from, and up to.
+    fn runs(painted: impl Iterator<Item = bool>) -> Vec<(usize, usize)> {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for (at, _) in painted.enumerate().filter(|(_, painted)| *painted) {
+            match runs.last_mut() {
+                Some(last) if last.1 == at => last.1 += 1,
+                _ => runs.push((at, at + 1)),
+            }
+        }
+        runs
+    }
+
     #[test]
-    fn segmented_leaves_gaps_inside_a_bar() {
-        let bars = painted(Style::Bars, &[1.0; 4], 100, 100);
-        let segmented = painted(Style::Segmented, &[1.0; 4], 100, 100);
-        assert!(
-            covered_pixels(&segmented) < covered_pixels(&bars),
-            "the blocks leave dark lines between them"
-        );
+    fn segmented_leaves_dark_lines_of_one_width() {
+        // Bars of 20, 4.92 and 2.46 px: blocks of a twelfth of the height, of three
+        // quarters of the bar, and of the least there is.
+        for (width, bands, block, line, places) in
+            [(48, 2, 8, 3, 9), (600, 100, 4, 1, 20), (600, 200, 3, 1, 25)]
+        {
+            let rows = |level: f32| {
+                let canvas = painted(Style::Segmented, &vec![level; bands], width, 100);
+                let alpha = |y: usize| canvas.pixels[y * width as usize * 4 + 3];
+                runs((0..100).map(|y| alpha(y) > 0))
+            };
+            for place in 1..=places {
+                let lit = rows((place as f32 - 0.01) / places as f32);
+                let wanted: Vec<(usize, usize)> = (0..place)
+                    .rev()
+                    .map(|below| 100 - below * (block + line))
+                    .map(|bottom| (bottom - block, bottom))
+                    .collect();
+                assert_eq!(lit, wanted, "{place} of {places} blocks, {bands} bands");
+            }
+            assert_eq!(rows(1.0).len(), places, "{bands} bands");
+        }
+    }
+
+    #[test]
+    fn a_cap_is_wider_than_its_bar_and_sits_on_it() {
+        // Bars of 20 px that start at 0 and at 24.
+        let columns = |level: f32, y: usize| {
+            let canvas = painted(Style::Caps, &[0.0, level], 48, 100);
+            runs((0..48).map(|x| canvas.pixels[(y * 48 + x) * 4 + 3] > 0))
+        };
+        for (level, cap) in [(0.5, 48), (1.0, 0)] {
+            for y in 0..100 {
+                let wanted = match y {
+                    _ if y < cap => vec![],
+                    _ if y < cap + 3 => vec![(22, 46)],
+                    _ => vec![(24, 44)],
+                };
+                assert_eq!(columns(level, y), wanted, "row {y} at {level}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_bands_are_no_picture() {
+        for style in Style::ALL {
+            assert_eq!(covered_pixels(&painted(style, &[], 60, 40)), 0, "{style:?}");
+        }
     }
 
     #[test]
@@ -613,6 +729,35 @@ mod tests {
             "a filled history draws more ridges than a single frame"
         );
     }
+
+    #[test]
+    fn a_ridgeline_puts_the_newest_frame_in_front() {
+        let mut canvas = Canvas::new(80, 100);
+        let options = Bars {
+            background: None,
+            style: Style::Ridgeline,
+            ..Bars::default()
+        };
+        // Old frames are loud on the left, the newest one only on the right.
+        let mut history = History::new();
+        for _ in 0..3 {
+            history.push(&[1.0, 0.0], options.history);
+        }
+        draw(&mut canvas, &[0.0, 1.0], &options, &mut history);
+
+        let ridges = |x: usize| -> Vec<(usize, u8)> {
+            (0..100)
+                .map(|y| (y, canvas.pixels[(y * 80 + x) * 4 + 3]))
+                .filter(|(_, alpha)| *alpha > 0)
+                .collect()
+        };
+        let (old, new) = (ridges(20), ridges(60));
+        let lowest_old = old.last().expect("the trail is drawn").0;
+        assert!(new[0].0 > lowest_old, "the newest ridge is the front one");
+        assert!(new.iter().any(|(_, alpha)| *alpha == 255), "and not faded");
+        assert!(old.iter().all(|(_, alpha)| *alpha < 255), "the trail is");
+    }
+
     #[test]
     fn styles_round_trip_through_their_stored_value() {
         for style in Style::ALL {
