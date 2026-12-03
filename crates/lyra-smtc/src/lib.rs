@@ -5,7 +5,10 @@
 //! whose position is only valid at the instant the player last updated it. That
 //! last part is the whole reason this crate exists in its current shape: the
 //! watcher forwards `(position, updated_filetime, playing, rate)` and lets the
-//! clock work out how stale the report is when it is applied.
+//! clock work out how stale the report is when it is applied. Players differ in
+//! when they update, so [`model::Playhead`] first makes sure that the time since
+//! the stamp is time the track was playing. For the ones that publish no position,
+//! the playhead in the player's memory or the wall clock stands in.
 //!
 //! The session manager is a consumer API and works from an unpackaged desktop
 //! process. Only *publishing* media controls requires package identity, which is
@@ -21,10 +24,12 @@
 
 pub mod model;
 
+mod timing;
+
 #[cfg(windows)]
 mod win;
 
-pub use model::{age_us_from, filetime_now, Event, MediaInfo, SessionInfo, SmtcError};
+pub use model::{age_us_from, filetime_now, Event, MediaInfo, SessionInfo, SmtcError, COVER_WAIT};
 
 #[cfg(windows)]
 pub use win::{command, sessions, Command, Watcher};
@@ -45,6 +50,8 @@ mod unsupported {
             Err(SmtcError::Unsupported)
         }
 
-        pub fn stop(&mut self) {}
+        pub fn stop(&mut self) -> bool {
+            true
+        }
     }
 }
