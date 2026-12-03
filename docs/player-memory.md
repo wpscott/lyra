@@ -93,9 +93,9 @@ attach, so a machine without these players behaves as it did.
 ## Verifying
 
 ```text
-cargo run -p lyra-players --bin players_probe          # both, once
-cargo run -p lyra-players --bin players_probe kugou    # one
-cargo run -p lyra-players --bin players_probe --watch 5
+cargo run -p lyra-players --bin players_probe               # both, once
+cargo run -p lyra-players --bin players_probe -- kugou      # one
+cargo run -p lyra-players --bin players_probe -- --watch 5
 ```
 
 Against the players running on this machine, the readers returned:

@@ -52,15 +52,79 @@ it is not a path this project takes.
 ## What changed in `lyra-resolve`
 
 **Duration rejects a candidate outright.** `matcher::duration_rejects` treats a
-gap of more than ten seconds as a different recording, and both the API score
-and the local file score honour it. Previously a far-off duration only lowered
-the score, which a strong title match could still carry over the threshold.
+gap of more than ten seconds as a different recording, and every answer from a
+service is held to it. The name of a local file says nothing about the length, so
+there it counts neither way. A far-off duration rejects the candidate; a lowered
+score would let a strong title match carry it over the threshold.
 
 **Artists are compared one at a time.** Players join artists as `A / B`, `A & B`,
 `A、B` or `A feat. B`, while files often name only one. `matcher::components`
 splits on those separators before normalisation (which would otherwise delete
 the separators), and `artist_score` takes the best component pair, so
-"Daryl Hall & John Oates" against "Daryl Hall" now scores 1.0 instead of 0.8.
+"Daryl Hall & John Oates" against "Daryl Hall" now scores 1.0 instead of 0.8. A space
+splits only before "feat.", "ft." and "featuring". Splitting before every F would
+make "The" and "Fray" out of The Fray, and "The" also fits The Weeknd.
+
+**A namesake cannot win on timing.** Covers and unrelated songs share a title and
+often a length, so timing cannot choose between them. `matcher::agrees` asks whether
+title and artist both match. Names that
+cannot be compared by spelling ("Jay Chou" and 周杰伦, or none at all) pass on the
+same title within two seconds of the same length. Answers are ranked by that
+first and by quality second, so a namesake only wins when no source has the song.
+
+**KuGou has the threshold too.** Its singer field is unreliable, so the length
+still decides between namesakes, but a candidate that scores under 0.55 is
+rejected as everywhere else. Of equal candidates the first one wins, because KuGou
+puts the best first and what its users uploaded last.
+
+**KuGou is asked in its own words.** Its search compares the words as they are,
+down to upper and lower case, and knows best what its own programs ask for:
+"artist - title", with `、` between two artists. On 2026-12-03 that found all
+thirteen songs that were tried. "Title artist" found six of them, and the title alone
+two of ten. The title alone finds 稻香 and "title artist" does not, so the other
+spellings are still tried when the first leads to nothing. They are also tried when it leads to a recording of another length: "Simon &
+Garfunkel" is one name to KuGou, and only there is the song that is as long.
+
+**A file that names somebody else is another song.** The title alone would serve
+"Adele - Hello.lrc" for Lionel Richie's "Hello", because it is enough for the
+threshold. `matcher::score_file` reads a name both ways round, and a reading
+whose artist is somebody else counts for nothing. A track number is no artist,
+and neither is the album ("Frozen - Let It Go") or a dash inside the title.
+
+**Names are compared letter by letter.** Two names are one artist when at most a
+quarter of the letters differ. Spaces, accents and traditional characters do not
+count. "宇多田ヒカル" and "宇多田光" are one as well: they share a character after the
+first, which is the family name and says little on its own. Names that share no
+script cannot be compared, such as "Jay Chou" and 周杰伦, あいみょん and 爱缪, or 아이유
+and 李知恩. Those are left to the title, and online to the length too. This decides
+for local files and in `matcher::agrees`.
+
+**Local files are read the way they were saved.** `text::read` knows UTF-8 and
+UTF-16, the encrypted files of the KuGou player, and GBK. Most text in other East
+Asian encodings is valid GBK too, so `looks_like_gbk` checks that the characters
+are everyday Chinese. What nothing can read is skipped, and the next file or the
+network answers. Big5, Shift JIS, Korean and Western code pages are not read.
+
+**A translation belongs to the words, not to the source.** Only NetEase
+translates, and it rarely has the best timing. `translation::add` puts its
+translation under the winner's lines: by their words, or by the time when a line
+was heard a little differently. Both answers have to agree with the track, so a
+namesake lends nothing.
+
+**An error is about one route.** NetEase and QQ have one request for the
+word-level lyric and another for the plain one, and LRCLIB has an exact lookup and
+a search. One that fails leaves the next. The exception is an LRCLIB that does not
+answer at all, because the search would wait for the same timeout again.
+
+**An empty list from QQ has two meanings.** Either there is nothing to find, or
+somebody has asked too often, and only then is it worth waiting 1.5 seconds to ask
+again. QQ sends a code along: 0 everywhere means nothing to find, and anything else
+waits 1.5 seconds, such as
+2001, which the QQMusicApi project calls rate limiting. On 2026-12-03 QQ sent it for
+four searches in a row within 25 seconds. One of them had worked half a minute before,
+and the next one was answered again. QQ is therefore missing from a lookup now and
+then, because a longer wait would hold up every other source. An empty list with 0 did
+not come up: QQ finds songs for nonsense, too.
 
 **A failed title is retried with the brackets removed.** `matcher::simplify`
 turns "Cruel Summer (Live)" into "Cruel Summer" without touching the casing, and
