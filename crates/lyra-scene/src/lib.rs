@@ -269,7 +269,8 @@ impl Gradient {
 /// Stroke around the glyphs, drawn behind the fill.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Outline {
-    /// How far the stroke reaches beyond the glyph edge.
+    /// How far the stroke reaches beyond the glyph edge of the lyric line; smaller
+    /// text gets a stroke that is thinner in proportion.
     pub px: f32,
     pub color: Color,
 }
@@ -324,6 +325,7 @@ pub struct Theme {
     pub unsung: Color,
     pub idle: Color,
     pub translation: Color,
+    /// Translation line under the lyric; zero hides it.
     pub translation_px: f32,
     /// Alpha multiplier for the translation line.
     pub translation_opacity: f32,
@@ -422,6 +424,37 @@ impl Default for Theme {
     }
 }
 
+impl Theme {
+    /// The default look with its text at `font_px`, and the translation and the
+    /// romanisation in proportion to it.
+    pub fn sized(font_px: f32) -> Self {
+        let mut theme = Self::default();
+        theme.resize_text(font_px);
+        theme
+    }
+
+    /// Give the text another size and keep what was sized to go with it in
+    /// proportion: the translation, the romanisation and lines with a size of
+    /// their own.
+    ///
+    /// This is for a host that has a text size of its own. Only changing `font_px`
+    /// would put a large line over a tiny translation, or a small one over a
+    /// larger translation, and leave the line a package made larger smaller than
+    /// the rest.
+    pub fn resize_text(&mut self, font_px: f32) {
+        let ratio = font_px / self.font_px;
+        self.font_px = font_px;
+        if !ratio.is_finite() {
+            return;
+        }
+        self.translation_px *= ratio;
+        self.romanization_px *= ratio;
+        for style in &mut self.line_styles {
+            style.font_px = style.font_px.map(|px| px * ratio);
+        }
+    }
+}
+
 /// Font metrics, abstracted so layout can be tested without a font stack.
 pub trait TextMetrics {
     /// Horizontal advance of one character, in pixels.
@@ -464,7 +497,6 @@ impl TextMetrics for ApproxMetrics {
     }
 }
 
-/// East-Asian wide and fullwidth ranges, plus emoji blocks.
 /// A stable pseudo-random integer per particle index: the burst must look the
 /// same on every frame, so nothing here may depend on time or address.
 fn hash_index(index: usize) -> u32 {
@@ -490,6 +522,33 @@ fn lerp_u32(range: (u32, u32), seed: u32) -> u32 {
     min + ((max - min) as f32 * hash_unit(seed, 4)) as u32
 }
 
+/// Where the middle of the wipe's band is when `sung` of `total` pixels are sung.
+///
+/// The band is centred on the boundary, so half of it would cover the first
+/// letters before a line starts and the last ones after it has ended. Near both
+/// ends the boundary runs ahead far enough to clear the text.
+fn wipe_offset(sung: f32, total: f32, feather: f32) -> f32 {
+    let reach = feather * 0.5;
+    let zone = reach.min(total * 0.5);
+    if zone <= 0.0 {
+        return sung;
+    }
+    let left = total - sung;
+    if sung < zone {
+        sung - reach * (1.0 - sung / zone)
+    } else if left < zone {
+        sung + reach * (1.0 - left / zone)
+    } else {
+        sung
+    }
+}
+
+/// JLReq sets ruby at half the size of the text it annotates (§3.3.4).
+fn ruby_px(font_px: f32) -> f32 {
+    (font_px * 0.5).max(9.0)
+}
+
+/// East-Asian wide and fullwidth ranges, plus emoji blocks.
 pub fn is_wide(ch: char) -> bool {
     matches!(ch as u32,
         0x1100..=0x115F
@@ -532,8 +591,13 @@ pub enum Cmd {
         color: Color,
     },
     /// A sprite from the backend's table, drawn at `rect`.
+    ///
+    /// A side of zero length stands for the picture's own, which only the backend
+    /// knows. The corner of `rect` then marks the point `at` of the picture, as a
+    /// fraction of it.
     Sprite {
         rect: Rect,
+        at: (f32, f32),
         image: usize,
         opacity: f32,
     },
@@ -571,30 +635,15 @@ pub struct Scene {
     pub cmds: Vec<Cmd>,
 }
 
-/// Shift the drawn glyphs so their block is centred in the frame.
-///
-/// Only glyphs move: the panel and the artwork backdrop are full-frame by
-/// design, and the wipe's position is horizontal, so neither follows the text.
-fn centre_text(scene: &mut Scene) {
-    let mut top = f32::MAX;
-    let mut bottom = f32::MIN;
-    for cmd in &scene.cmds {
-        if let Cmd::Glyph { rect, .. } = cmd {
-            top = top.min(rect.y);
-            bottom = bottom.max(rect.y + rect.h);
-        }
-    }
-    if top > bottom {
-        return;
-    }
-
-    let offset = ((scene.height as f32 - (bottom - top)) / 2.0 - top).round();
-    if offset.abs() < 0.5 {
-        return;
-    }
-    for cmd in &mut scene.cmds {
-        if let Cmd::Glyph { rect, .. } = cmd {
-            rect.y += offset;
+/// Move drawn commands down the frame.
+fn shift_down(cmds: &mut [Cmd], offset: f32) {
+    for cmd in cmds {
+        match cmd {
+            Cmd::Rect { rect, .. }
+            | Cmd::Panel { rect, .. }
+            | Cmd::Sprite { rect, .. }
+            | Cmd::Glyph { rect, .. } => rect.y += offset,
+            Cmd::Backdrop { .. } => {}
         }
     }
 }
@@ -611,6 +660,7 @@ struct LineSlot<'a> {
     max_width: f32,
     karaoke: bool,
     ruby_top: f32,
+    presence: Presence,
 }
 
 /// One piece of plain text, placed and styled.
@@ -622,6 +672,25 @@ struct PlainText<'a> {
     layer: Layer,
     max_width: f32,
     align: Align,
+    /// Strength of everything drawn for it, shadow and outline included.
+    alpha: f32,
+}
+
+/// How much of a line is there at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Presence {
+    /// Strength of the line and of everything that belongs to it.
+    alpha: f32,
+    /// How far below its place it still is.
+    dy: f32,
+}
+
+/// How strong a backing vocal is drawn, against a line of the lead.
+const BACKING_STRENGTH: f32 = 0.6;
+
+/// Whether there is anything to sing in this line.
+fn has_words(line: &Line) -> bool {
+    !line.text.trim().is_empty()
 }
 
 impl Scene {
@@ -646,6 +715,9 @@ impl Scene {
     }
 
     /// Stable textual form used by golden tests and by `--digest` in the CLI.
+    ///
+    /// Everything a backend draws is in it, down to the sung colour, how far the
+    /// wipe is and the ramp under it.
     pub fn digest(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!(
@@ -673,12 +745,19 @@ impl Scene {
                 )),
                 Cmd::Sprite {
                     rect,
+                    at,
                     image,
                     opacity,
-                } => out.push_str(&format!(
-                    "sprite {image} {:.1} {:.1} {:.1} {:.1} {:.2}\n",
-                    rect.x, rect.y, rect.w, rect.h, opacity
-                )),
+                } => {
+                    out.push_str(&format!(
+                        "sprite {image} {:.1} {:.1} {:.1} {:.1} {:.2}",
+                        rect.x, rect.y, rect.w, rect.h, opacity
+                    ));
+                    if rect.w == 0.0 || rect.h == 0.0 {
+                        out.push_str(&format!(" at {:.2} {:.2}", at.0, at.1));
+                    }
+                    out.push('\n');
+                }
                 Cmd::Panel {
                     rect,
                     radius,
@@ -708,37 +787,41 @@ impl Scene {
                     color,
                     layer,
                     size_px,
+                    wipe,
                     stroke_px,
                     gradient,
-                    ..
                 } => {
-                    // The ramp is part of what a backend draws, so it belongs in
-                    // the digest: without it a gradient change is invisible to a
-                    // golden test.
+                    let colour = |color: &Color| {
+                        format!(
+                            "{:.2} {:.2} {:.2} {:.2}",
+                            color.r, color.g, color.b, color.a
+                        )
+                    };
+                    let wipe = match wipe {
+                        Some(wipe) => {
+                            format!("{:.1} {:.1} {}", wipe.x, wipe.feather, colour(&wipe.sung))
+                        }
+                        None => "none".to_string(),
+                    };
                     let ramp = match gradient {
                         Some(ramp) => format!(
-                            "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
-                            ramp.from.r,
-                            ramp.from.g,
-                            ramp.from.b,
-                            ramp.to.r,
-                            ramp.to.g,
-                            ramp.to.b
+                            "{:.1} {:.1} {} {}",
+                            ramp.x0,
+                            ramp.x1,
+                            colour(&ramp.from),
+                            colour(&ramp.to)
                         ),
                         None => "none".to_string(),
                     };
                     out.push_str(&format!(
-                        "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {:.2} {:.2} {:.2} {:.2} {:.1} {:.1} {ramp}\n",
+                        "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {} {:.1} {:.1} wipe {wipe} ramp {ramp}\n",
                         layer,
                         ch,
                         rect.x,
                         rect.y,
                         rect.w,
                         rect.h,
-                        color.r,
-                        color.g,
-                        color.b,
-                        color.a,
+                        colour(color),
                         size_px,
                         stroke_px
                     ));
@@ -783,17 +866,73 @@ impl<'a> Builder<'a> {
         self
     }
 
-    /// Build the scene for `time_ms`, advancing `cursor` in place.
-    pub fn build(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
-        let mut scene = self.build_anchored(time_ms, cursor);
-        if self.theme.center_vertically {
-            centre_text(&mut scene);
+    /// Centre what was drawn from `first` on, if the theme wants that, and say
+    /// how far it moved.
+    ///
+    /// The whole text block moves: words, particles and gap dots. What was drawn
+    /// before `first`, the artwork and the panel, is full-frame by design.
+    /// `top` and `bottom` are where the block was laid out rather than where its
+    /// glyphs are, so a line that is still sliding in keeps sliding.
+    fn centre(&self, scene: &mut Scene, first: usize, top: f32, bottom: f32) -> f32 {
+        if !self.theme.center_vertically {
+            return 0.0;
         }
-        scene
+        let offset = ((self.height as f32 - (bottom - top)) / 2.0 - top).round();
+        shift_down(&mut scene.cmds[first..], offset);
+        offset
     }
 
-    /// Lay the scene out from `anchor`, before any centring.
-    fn build_anchored(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
+    /// What the theme says about one line, when it says anything.
+    fn line_style(&self, index: usize) -> Option<&LineStyle> {
+        self.theme
+            .line_styles
+            .iter()
+            .find(|style| style.line == index)
+    }
+
+    /// How much of a line is there at `time_ms`.
+    ///
+    /// A line fades in over its first `fade_ms` and slides up into place; the
+    /// timeline does not move, so nothing can arrive late. It stays after it ends,
+    /// because `Cursor::active` keeps it, so a fade out is the only thing that
+    /// retires it before the next one arrives.
+    ///
+    /// Its reading, translation and romanisation follow it: they are on screen for
+    /// the line, not beside it.
+    fn presence(&self, line: &Line, time_ms: i64) -> Presence {
+        let mut presence = Presence {
+            alpha: 1.0,
+            dy: 0.0,
+        };
+        if line.role.is_background() {
+            presence.alpha = BACKING_STRENGTH;
+        }
+        let Some(transition) = self.theme.transition else {
+            return presence;
+        };
+        if transition.fade_ms > 0 {
+            let age = (time_ms - line.start_ms).clamp(0, transition.fade_ms as i64) as f32;
+            let progress = age / transition.fade_ms as f32;
+            presence.alpha *= progress;
+            presence.dy = transition.slide_px * (1.0 - progress);
+        }
+        if transition.out_ms > 0 && time_ms > line.end_ms {
+            let age = (time_ms - line.end_ms).min(transition.out_ms as i64) as f32;
+            presence.alpha *= 1.0 - age / transition.out_ms as f32;
+        }
+        presence
+    }
+
+    /// The type size of a line while it is sung: its own, or the theme's.
+    fn line_px(&self, index: usize) -> f32 {
+        self.line_style(index)
+            .and_then(|style| style.font_px)
+            .unwrap_or(self.theme.font_px)
+            .clamp(8.0, 400.0)
+    }
+
+    /// Build the scene for `time_ms`, advancing `cursor` in place.
+    pub fn build(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
         let mut scene = Scene {
             width: self.width,
             height: self.height,
@@ -838,33 +977,43 @@ impl<'a> Builder<'a> {
             under_index = scene.cmds.len();
         }
 
-        let Some(idx) = cursor.active(&self.lyrics.lines, time_ms) else {
+        scene.line_index = cursor.active(&self.lyrics.lines, time_ms);
+        let gap = self.interlude_gap(time_ms);
+        // A blank line only marks a gap: the dots take its place.
+        let line = scene.line_index.map(|idx| (idx, &self.lyrics.lines[idx]));
+        let Some((idx, line)) = line.filter(|(_, line)| !gap || has_words(line)) else {
             // Between lines: the dots say "waiting", the notice says "nothing to
             // show". A gap shorter than a breath gets neither.
             let top = self.height as f32 * self.theme.anchor;
-            if self.push_interlude(&mut scene, time_ms, top) {
-                return scene;
-            }
-            self.push_notice(&mut scene);
+            let bottom = if gap {
+                self.push_interlude(&mut scene, time_ms, top)
+            } else {
+                self.push_notice(&mut scene, top)
+            };
+            self.centre(&mut scene, under_index, top, bottom);
+            self.decorate(&mut scene, under_index, None);
             return scene;
         };
-        scene.line_index = Some(idx);
 
         let width_px = self.width as f32;
         let margin = self.theme.margin_px.max(0.0);
         let max_width = (width_px - margin * 2.0).max(1.0);
-        let line_h = self.metrics.line_height_px(self.theme.font_px);
-        let mut y = self.height as f32 * self.theme.anchor;
+        // A line with a size of its own takes the room that size needs, so what
+        // follows it neither touches it nor leaves a hole.
+        let font_px = self.line_px(idx);
+        let line_h = self.metrics.line_height_px(font_px);
+        let block_top = self.height as f32 * self.theme.anchor;
+        let mut y = block_top;
 
-        let line = &self.lyrics.lines[idx];
-        // JLReq sets ruby at half the base size (§3.3.4).
-        let ruby_px = (self.theme.font_px * 0.5).max(9.0);
+        let presence = self.presence(line, time_ms);
+        let overhang = self.overhang(line, line_h, time_ms);
+        let ruby_px = ruby_px(font_px);
         let ruby_h = if line.ruby.is_empty() {
             0.0
         } else {
-            self.metrics.line_height_px(ruby_px) + self.theme.line_gap_px * 0.1
+            self.metrics.line_height_px(ruby_px) + self.theme.line_gap_px * 0.1 + overhang
         };
-        let line_top = y + ruby_h;
+        let mut line_top = y + ruby_h;
         self.push_line(
             &mut scene,
             LineSlot {
@@ -875,13 +1024,15 @@ impl<'a> Builder<'a> {
                 max_width,
                 karaoke: true,
                 ruby_top: y,
+                presence,
             },
         );
         y += ruby_h;
 
-        y += line_h;
+        y += line_h + overhang;
 
-        if let Some(translation) = line.translation.as_deref().filter(|t| !t.is_empty()) {
+        let translation = line.translation.as_deref().filter(|t| !t.is_empty());
+        if let Some(translation) = translation.filter(|_| self.theme.translation_px > 0.0) {
             let th = self.metrics.line_height_px(self.theme.translation_px);
             y += self.theme.line_gap_px * 0.35;
             let color = self.theme.translation.with_alpha(
@@ -891,12 +1042,13 @@ impl<'a> Builder<'a> {
                 &mut scene,
                 PlainText {
                     text: translation,
-                    top: y,
+                    top: y + presence.dy,
                     size: self.theme.translation_px,
                     color,
                     layer: Layer::Translation,
                     max_width,
                     align: self.align_for(line.role),
+                    alpha: presence.alpha,
                 },
             );
             y += th;
@@ -915,12 +1067,13 @@ impl<'a> Builder<'a> {
                     &mut scene,
                     PlainText {
                         text: romanization,
-                        top: y,
+                        top: y + presence.dy,
                         size: self.theme.romanization_px,
                         color,
                         layer: Layer::Translation,
                         max_width,
                         align: self.align_for(line.role),
+                        alpha: presence.alpha,
                     },
                 );
                 y += rh;
@@ -930,7 +1083,6 @@ impl<'a> Builder<'a> {
         // In a long gap the dots replace the preview line: the next line is far
         // enough away that showing it early reads as a countdown, and two
         // "something is coming" signals in one place is one too many.
-        let gap = self.interlude_gap(time_ms);
         for offset in 1..=self.theme.lines_ahead {
             if gap {
                 break;
@@ -938,7 +1090,7 @@ impl<'a> Builder<'a> {
             let Some(next) = self.lyrics.lines.get(idx + offset) else {
                 break;
             };
-            if next.text.trim().is_empty() {
+            if !has_words(next) {
                 continue;
             }
             y += self.theme.line_gap_px;
@@ -952,19 +1104,23 @@ impl<'a> Builder<'a> {
                     layer: Layer::Text,
                     max_width,
                     align: self.theme.align,
+                    alpha: 1.0,
                 },
             );
-            y += line_h;
+            y += self.metrics.line_height_px(self.theme.font_px);
         }
 
         if gap {
             let dots_top = y + self.theme.line_gap_px * 0.5;
-            self.push_interlude(&mut scene, time_ms, dots_top);
+            y = self.push_interlude(&mut scene, time_ms, dots_top);
         }
+        // Without a reading above the line, the overhang there is part of the block
+        // as well, or the line would sit too high.
+        let above = if line.ruby.is_empty() { overhang } else { 0.0 };
+        line_top += self.centre(&mut scene, under_index, block_top - above, y);
 
         // Decorations are laid out once the text boxes exist: the active line
         // sits at `line_top`, the block runs from there to the frame's bottom.
-        let frame_rect = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
         let line_rect = Rect::new(
             margin,
             line_top,
@@ -977,21 +1133,32 @@ impl<'a> Builder<'a> {
             (self.width as f32 - margin * 2.0).max(1.0),
             (self.height as f32 - line_top).max(1.0),
         );
+        self.decorate(&mut scene, under_index, Some((line_rect, block_rect)));
+        scene
+    }
+
+    /// Place the pictures of the package. `text` is the box of the line and that of
+    /// the block: what hangs on them comes and goes with the words, while the
+    /// pictures of the frame stay as long as the frame does.
+    fn decorate(&self, scene: &mut Scene, under_index: usize, text: Option<(Rect, Rect)>) {
+        let frame = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
         let mut under = Vec::new();
         for decoration in &self.theme.decorations {
-            let place = match decoration.place {
-                PlaceBox::Frame | PlaceBox::Panel => frame_rect,
-                PlaceBox::Line => line_rect,
-                PlaceBox::Block => block_rect,
+            let place = match (decoration.place, text) {
+                (PlaceBox::Frame | PlaceBox::Panel, _) => frame,
+                (PlaceBox::Line, Some((line, _))) => line,
+                (PlaceBox::Block, Some((_, block))) => block,
+                (PlaceBox::Line | PlaceBox::Block, None) => continue,
             };
-            // A zero size means "the sprite's own size"; the backend fills it
-            // in when it resolves the image.
+            // Zero means the picture's own size. The backend, which knows it, then
+            // hangs the picture from the same point.
             let width = decoration.size_px.0.max(0.0);
             let height = decoration.size_px.1.max(0.0);
             let x = place.x + (place.w - width) * decoration.at.0 + decoration.offset_px.0;
             let y = place.y + (place.h - height) * decoration.at.1 + decoration.offset_px.1;
             let cmd = Cmd::Sprite {
                 rect: Rect::new(x, y, width, height),
+                at: decoration.at,
                 image: decoration.image,
                 opacity: decoration.opacity,
             };
@@ -1001,11 +1168,7 @@ impl<'a> Builder<'a> {
                 under.push(cmd);
             }
         }
-        if !under.is_empty() {
-            scene.cmds.splice(under_index..under_index, under);
-        }
-
-        scene
+        scene.cmds.splice(under_index..under_index, under);
     }
 
     fn push_line(&self, scene: &mut Scene, slot: LineSlot<'_>) {
@@ -1017,48 +1180,15 @@ impl<'a> Builder<'a> {
             max_width,
             karaoke,
             ruby_top,
+            presence,
         } = slot;
-        let style = self
-            .theme
-            .line_styles
-            .iter()
-            .find(|style| style.line == index)
-            .copied()
-            .unwrap_or(LineStyle {
-                line: index,
-                sung: None,
-                unsung: None,
-                font_px: None,
-            });
         if line.text.is_empty() {
             return;
         }
-        let size = style
-            .font_px
-            .unwrap_or(self.theme.font_px)
-            .clamp(8.0, 400.0);
+        let style = self.line_style(index);
+        let size = self.line_px(index);
         let h = self.metrics.line_height_px(size);
-        // A line fades in over its first `fade_ms` and slides up into place; the
-        // timeline does not move, so nothing can arrive late.
-        let (enter_alpha, enter_dy) = match self.theme.transition {
-            Some(transition) if transition.fade_ms > 0 => {
-                let age = (time_ms - line.start_ms).clamp(0, transition.fade_ms as i64) as f32;
-                let progress = age / transition.fade_ms as f32;
-                (progress, transition.slide_px * (1.0 - progress))
-            }
-            _ => (1.0, 0.0),
-        };
-        // The line stays after it ends — `Cursor::active` keeps it — so a fade out
-        // is the only thing that retires it before the next one arrives.
-        let exit_alpha = match self.theme.transition {
-            Some(transition) if transition.out_ms > 0 && time_ms > line.end_ms => {
-                let age = (time_ms - line.end_ms).min(transition.out_ms as i64) as f32;
-                1.0 - age / transition.out_ms as f32
-            }
-            _ => 1.0,
-        };
-        let enter_alpha = enter_alpha * exit_alpha.clamp(0.0, 1.0);
-        let top = top + enter_dy;
+        let top = top + presence.dy;
         // The travelling emphasis scales one character and fades its neighbours;
         // the advances follow, so the line re-centres as the focus moves.
         let scales = if karaoke {
@@ -1091,12 +1221,17 @@ impl<'a> Builder<'a> {
                 .zip(states.iter())
                 .map(|(advance, state)| advance * state)
                 .sum();
+            let feather = (size * self.theme.wipe_feather).max(0.0);
             let wipe = Wipe {
-                x: x0 + local,
-                feather: (size * self.theme.wipe_feather).max(0.0),
-                sung: style.sung.unwrap_or(self.theme.sung),
+                x: x0 + wipe_offset(local, total, feather),
+                feather,
+                sung: style
+                    .and_then(|style| style.sung)
+                    .unwrap_or(self.theme.sung),
             };
-            let unsung = style.unsung.unwrap_or(self.theme.unsung);
+            let unsung = style
+                .and_then(|style| style.unsung)
+                .unwrap_or(self.theme.unsung);
             let mut colors = vec![unsung; count];
             if let Some(emphasis) = self.theme.emphasis {
                 if let Some(focus) = self.emphasis_focus(line, time_ms) {
@@ -1126,50 +1261,61 @@ impl<'a> Builder<'a> {
             wipe,
             karaoke,
             scales.as_deref(),
-            enter_alpha,
+            presence.alpha,
         );
         self.push_emit(scene, line, Rect::new(x0, top, total, h), time_ms);
         if !line.ruby.is_empty() {
-            self.push_ruby(scene, line, &advances, x0, ruby_top);
+            let top = ruby_top + presence.dy;
+            let size = ruby_px(size);
+            self.push_ruby(scene, line, &advances, x0, top, size, presence.alpha);
         }
     }
 
-    /// The character index the emphasis is on, when there is one.
+    /// The character index the emphasis is on, or `None` for a line without
+    /// word timing.
+    ///
+    /// The focus moves when a syllable starts and then rests there: in the
+    /// breath after it, and after the last one. Before the first one it already
+    /// waits on it. A focus that ended with its syllable would throw the whole
+    /// line back to full size in every gap.
     fn emphasis_focus(&self, line: &Line, time_ms: i64) -> Option<usize> {
-        let (index, _) = line.syllable_at(time_ms)?;
-        let start: usize = line
-            .syllables
-            .iter()
-            .take(index)
-            .map(|syllable| syllable.text.chars().count())
-            .sum();
-        (start < line.text.chars().count()).then_some(start)
+        let mut focus = None;
+        let mut start = 0;
+        for syllable in &line.syllables {
+            // Some sources write the space before its word, or time it alone.
+            let letter = syllable.text.chars().position(|ch| !ch.is_whitespace());
+            if let Some(letter) = letter {
+                if focus.is_none() || syllable.start_ms <= time_ms {
+                    focus = Some(start + letter);
+                }
+            }
+            start += syllable.text.chars().count();
+        }
+        focus.filter(|index| *index < line.text.chars().count())
     }
+
+    /// How far the enlarged character reaches past the line's own box, above it
+    /// and below it: it is centred on the line.
+    fn overhang(&self, line: &Line, line_h: f32, time_ms: i64) -> f32 {
+        match self.theme.emphasis {
+            Some(emphasis) if self.emphasis_focus(line, time_ms).is_some() => {
+                (emphasis.scale.clamp(0.1, 4.0) - 1.0).max(0.0) * line_h * 0.5
+            }
+            _ => 0.0,
+        }
+    }
+
     /// Per-character scale for the travelling emphasis, or `None` when the theme
-    /// has none or the line has no syllable under the playhead.
+    /// has none or the line has no word timing to follow.
     fn emphasis_scales(&self, line: &Line, time_ms: i64) -> Option<Vec<f32>> {
         let emphasis = self.theme.emphasis?;
-        let (index, _) = line.syllable_at(time_ms)?;
-        // Syllables carry their own text, so the focused syllable's first
-        // character index is the sum of the ones before it.
-        let start: usize = line
-            .syllables
-            .iter()
-            .take(index)
-            .map(|syllable| syllable.text.chars().count())
-            .sum();
-        let count = line.text.chars().count();
-        if count == 0 {
-            return None;
-        }
+        let focus = self.emphasis_focus(line, time_ms)?;
         let neighbour = emphasis.neighbour_scale.clamp(0.1, 4.0);
-        let mut scales = vec![neighbour; count];
-        if start < count {
-            scales[start] = emphasis.scale.clamp(0.1, 4.0);
-        }
+        let mut scales = vec![neighbour; line.text.chars().count()];
+        scales[focus] = emphasis.scale.clamp(0.1, 4.0);
         Some(scales)
     }
-    /// Whether the playhead is in an instrumental gap long enough for dots.
+
     /// The particles a line has already thrown off, as of `time_ms`.
     ///
     /// Every particle is a closed form of its age: the burst is deterministic, so
@@ -1213,82 +1359,49 @@ impl<'a> Builder<'a> {
                 0.05_f32.max(emit.size_px.1),
                 hash_unit(seed, 3),
             );
-            // Fade and shrink together, which is what makes a spark read as
-            // burning out rather than being switched off.
+            // The alpha falls with progress, which reads as a spark burning out.
             let alpha = emit.opacity.clamp(0.0, 1.0) * (1.0 - progress);
             if alpha <= 0.004 {
                 continue;
             }
             scene.cmds.push(Cmd::Sprite {
                 rect: Rect::new(x - size * 0.5, y - size * 0.5, size, size),
+                at: (0.5, 0.5),
                 image: emit.image,
                 opacity: alpha,
             });
         }
     }
 
+    /// Whether the playhead is in an instrumental gap long enough for dots, and the
+    /// theme has any.
+    ///
+    /// Blank lines are part of the gap: an LRC file marks one that way.
     fn interlude_gap(&self, time_ms: i64) -> bool {
         const GAP_MIN_MS: i64 = 1_200;
         if self.theme.interlude.is_none() {
             return false;
         }
+        let lines = || self.lyrics.lines.iter().filter(|line| has_words(line));
         // A line that is still being sung is not a gap, even when the next line is
         // far away: without this the dots appear under every long line.
-        if self
-            .lyrics
-            .lines
-            .iter()
-            .any(|line| line.start_ms <= time_ms && time_ms < line.end_ms)
-        {
+        if lines().any(|line| line.start_ms <= time_ms && time_ms < line.end_ms) {
             return false;
         }
-        let Some(next) = self
-            .lyrics
-            .lines
-            .iter()
-            .find(|line| line.start_ms > time_ms)
-        else {
+        let Some(next) = lines().find(|line| line.start_ms > time_ms) else {
             return false;
         };
-        let previous_end = self
-            .lyrics
-            .lines
-            .iter()
-            .filter(|line| line.end_ms <= time_ms)
-            .map(|line| line.end_ms)
-            .max();
-        next.start_ms - previous_end.unwrap_or(time_ms) >= GAP_MIN_MS
+        let ended = lines().filter(|line| line.end_ms <= time_ms);
+        let gap_start = ended.map(|line| line.end_ms).max().unwrap_or(time_ms);
+        next.start_ms - gap_start >= GAP_MIN_MS
     }
-    /// Draw the interlude dots when the playhead sits in a real gap.
+
+    /// Draw the interlude dots, for a time that [`Self::interlude_gap`] is true for.
     ///
     /// `top` is where the dots go: under the last line when one is still on
-    /// screen, at the anchor before the first line. Returns whether anything was
-    /// drawn, so the caller can fall back to the notice.
-    fn push_interlude(&self, scene: &mut Scene, time_ms: i64, top: f32) -> bool {
-        const GAP_MIN_MS: i64 = 1_200;
-        let Some(interlude) = self.theme.interlude else {
-            return false;
-        };
-        let next = self
-            .lyrics
-            .lines
-            .iter()
-            .find(|line| line.start_ms > time_ms);
-        let Some(next) = next else {
-            return false;
-        };
-        let previous_end = self
-            .lyrics
-            .lines
-            .iter()
-            .filter(|line| line.end_ms <= time_ms)
-            .map(|line| line.end_ms)
-            .max();
-        let gap_start = previous_end.unwrap_or(time_ms);
-        if next.start_ms - gap_start < GAP_MIN_MS {
-            return false;
-        }
-
+    /// screen, else where a line would be. Returns where they end.
+    fn push_interlude(&self, scene: &mut Scene, time_ms: i64, top: f32) -> f32 {
+        let interlude = self.theme.interlude.unwrap_or_default();
         let dots = interlude.dots.clamp(1, 8);
         let size = (self.theme.font_px * 0.22).clamp(5.0, 48.0);
         let spread = size * 2.0;
@@ -1311,18 +1424,19 @@ impl<'a> Builder<'a> {
                 border_px: 0.0,
             });
         }
-        true
+        top + size
     }
-    /// A single centred line explaining why there is nothing to show.
-    fn push_notice(&self, scene: &mut Scene) {
-        let Some(text) = self.notice else { return };
+
+    /// A single line explaining why there is nothing to show. Returns where it
+    /// ends, which is `top` when there is nothing to say either.
+    fn push_notice(&self, scene: &mut Scene, top: f32) -> f32 {
+        let text = self.notice.unwrap_or_default();
         if text.is_empty() {
-            return;
+            return top;
         }
         let size = (self.theme.font_px * 0.6).max(12.0);
         let margin = self.theme.margin_px.max(0.0);
         let max_width = (self.width as f32 - margin * 2.0).max(1.0);
-        let top = self.height as f32 * self.theme.anchor;
         self.push_plain(
             scene,
             PlainText {
@@ -1333,14 +1447,25 @@ impl<'a> Builder<'a> {
                 layer: Layer::Text,
                 max_width,
                 align: self.theme.align,
+                alpha: 1.0,
             },
         );
+        top + self.metrics.line_height_px(size)
     }
 
     /// Draw the readings above the animated line, centred over the run each
     /// one annotates.
-    fn push_ruby(&self, scene: &mut Scene, line: &Line, advances: &[f32], x0: f32, top: f32) {
-        let size = (self.theme.font_px * 0.5).max(9.0);
+    #[allow(clippy::too_many_arguments)]
+    fn push_ruby(
+        &self,
+        scene: &mut Scene,
+        line: &Line,
+        advances: &[f32],
+        x0: f32,
+        top: f32,
+        size: f32,
+        alpha: f32,
+    ) {
         let h = self.metrics.line_height_px(size);
         let colour = self.theme.translation;
         for ruby in &line.ruby {
@@ -1376,7 +1501,7 @@ impl<'a> Builder<'a> {
                 None,
                 false,
                 None,
-                1.0,
+                alpha,
             );
         }
     }
@@ -1390,6 +1515,7 @@ impl<'a> Builder<'a> {
             layer,
             max_width,
             align,
+            alpha,
         } = plain;
         let h = self.metrics.line_height_px(size);
         let advances: Vec<f32> = text
@@ -1400,7 +1526,7 @@ impl<'a> Builder<'a> {
         let x0 = self.start_x(total, max_width, align);
         let colors = vec![color; text.chars().count()];
         self.emit_text(
-            scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None, false, None, 1.0,
+            scene, text, &advances, x0, top, size, h, &colors, layer, 0.5, None, false, None, alpha,
         );
     }
 
@@ -1434,9 +1560,9 @@ impl<'a> Builder<'a> {
             let height = self.metrics.line_height_px(size * scale_at(index));
             top + (h - height) * 0.5
         };
-        // A halo in the sung colour, drawn before the shadow so the shadow
-        // sits over it. Eight copies at a wider radius read as a glow at these
-        // sizes without a real blur pass.
+        // A halo in the sung colour around what has been sung, drawn before the
+        // shadow so the shadow sits over it. Eight copies at a wider radius read as a
+        // glow at these sizes without a real blur pass.
         if glow && self.theme.glow > 0.0 {
             let colour = wipe.map(|w| w.sung).unwrap_or(self.theme.sung);
             let colour = colour.with_alpha((self.theme.glow * 0.25).clamp(0.0, 1.0) * alpha);
@@ -1449,18 +1575,30 @@ impl<'a> Builder<'a> {
             ];
             for (offsets, weight) in rings {
                 let tint = colour.with_alpha(colour.a * weight);
+                // It ends where the voice is. The words to come are often dim, and a
+                // halo would be all that can be seen of them.
+                let wipe = wipe.map(|wipe| Wipe { sung: tint, ..wipe });
+                let color = match wipe {
+                    Some(_) => tint.with_alpha(0.0),
+                    None => tint,
+                };
                 for (ox, oy) in offsets {
                     let mut x = x0;
                     for (index, (ch, adv)) in text.chars().zip(advances).enumerate() {
-                        let size = size * scale_at(index);
+                        let scale = scale_at(index);
+                        let size = size * scale;
                         let height = self.metrics.line_height_px(size);
+                        // Around a character that the emphasis made smaller, copies
+                        // that far away would not melt into a halo.
+                        let near = scale.min(1.0);
+                        let top = glyph_top(index) + oy * near;
                         scene.cmds.push(Cmd::Glyph {
-                            rect: Rect::new(x + ox, glyph_top(index) + oy, *adv, height),
+                            rect: Rect::new(x + ox * near, top, *adv, height),
                             ch,
-                            color: tint,
+                            color,
                             layer: Layer::Shadow,
                             size_px: size,
-                            wipe: None,
+                            wipe,
                             stroke_px: 0.0,
                             gradient: None,
                         });
@@ -1498,7 +1636,10 @@ impl<'a> Builder<'a> {
         }
 
         if let Some(outline) = self.theme.outline {
-            let width = outline.px.max(0.0);
+            // The width goes with the size of the lyric. A translation or a reading
+            // would drown in it.
+            let share = (size / self.theme.font_px.max(1.0)).min(1.0);
+            let width = outline.px.max(0.0) * share;
             if width > 0.0 && outline.color.a > 0.0 {
                 let mut x = x0;
                 for (index, (ch, adv)) in text.chars().zip(advances).enumerate() {
@@ -1521,9 +1662,10 @@ impl<'a> Builder<'a> {
 
         // A line-wide ramp: every glyph samples the same span, so the colour
         // runs continuously through the words rather than restarting at each.
+        // It takes the place of the sung colour, so it fades with the line too.
         let gradient = self.theme.gradient.map(|(from, to)| Gradient {
-            from,
-            to,
+            from: from.with_alpha(from.a * alpha),
+            to: to.with_alpha(to.a * alpha),
             x0,
             x1: x0 + advances.iter().sum::<f32>(),
         });
@@ -1618,11 +1760,7 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// Offsets for the shadow pass.
-///
-/// With no blur this is a single drop shadow. With a blur radius it becomes a
-/// ring of eight copies, which reads as a soft outline.
-/// Eight points on a ring, used for halos that are not the shadow.
+/// Eight points on a ring, for every halo.
 fn ring_offsets(radius: f32) -> Vec<(f32, f32)> {
     const RING: [(f32, f32); 8] = [
         (1.0, 0.0),
@@ -1637,25 +1775,19 @@ fn ring_offsets(radius: f32) -> Vec<(f32, f32)> {
     RING.iter().map(|(x, y)| (x * radius, y * radius)).collect()
 }
 
+/// Offsets for the shadow pass.
+///
+/// With no blur this is a single drop shadow. With a blur radius it becomes a
+/// ring of eight copies, which reads as a soft outline.
 pub fn shadow_offsets(shadow: Shadow) -> Vec<(f32, f32)> {
     if shadow.blur_px < 0.5 {
         return vec![(shadow.dx, shadow.dy)];
     }
-    const RING: [(f32, f32); 8] = [
-        (1.0, 0.0),
-        (-1.0, 0.0),
-        (0.0, 1.0),
-        (0.0, -1.0),
-        (0.707, 0.707),
-        (-0.707, 0.707),
-        (0.707, -0.707),
-        (-0.707, -0.707),
-    ];
     // Half the radius: eight copies at the full radius fuse into a solid blob
     // that swallows the glyph.
-    let radius = shadow.blur_px * 0.5;
-    RING.iter()
-        .map(|(ux, uy)| (shadow.dx + ux * radius, shadow.dy + uy * radius))
+    ring_offsets(shadow.blur_px * 0.5)
+        .into_iter()
+        .map(|(x, y)| (shadow.dx + x, shadow.dy + y))
         .collect()
 }
 
@@ -1787,23 +1919,23 @@ mod tests {
 
     /// One golden digest per style field.
     ///
-    /// The digest is backend-neutral — geometry, colours, the ramp and the command
-    /// order, no font pixels — so it is stable across machines where a rendered
-    /// image is not, and a change to any field's output fails a test named after
-    /// it.
+    /// The digest is backend-neutral: geometry, colours, the wipe, the ramp and
+    /// the command order. It contains no font pixels, so it is stable across
+    /// machines where a rendered image is not, and a change to any field's output
+    /// fails a test named after it.
     #[test]
     fn golden_digests_per_style_field() {
         let lyrics = lyrics_with_two_lines();
         let base = Theme::default();
         let golden: [(&str, u64); 8] = [
-            ("baseline", 0x2365_b7b5_34b0_295c),
-            ("panel", 0x249b_65e3_f815_ad5d),
-            ("stroke", 0x03ae_c6b2_bb5a_c999),
-            ("gradient", 0xbf8c_b80a_7562_eb88),
-            ("emphasis", 0xec4e_3d74_ff5a_0edb),
-            ("transition", 0x2e0f_da9d_d451_723b),
-            ("interlude", 0x7abd_1856_1923_2407),
-            ("override", 0xb56a_e3a0_ab01_b1b2),
+            ("baseline", 0x2d37_8ff2_1c64_f88d),
+            ("panel", 0xe3a9_71f2_b552_d2c0),
+            ("stroke", 0x3093_4850_124e_f4c2),
+            ("gradient", 0x6ad6_a8cb_23fe_551d),
+            ("emphasis", 0xd7f6_8780_34b8_f6ea),
+            ("transition", 0xfb9b_da92_bf99_9d98),
+            ("interlude", 0x2dbe_9488_c932_a5f8),
+            ("override", 0x0763_0952_5c06_4c9b),
         ];
         let cases: [(&str, Theme); 8] = [
             ("baseline", base.clone()),
@@ -2170,6 +2302,77 @@ mod tests {
             .cmds
             .iter()
             .any(|cmd| matches!(cmd, Cmd::Panel { .. })));
+
+        // The gap starts where the last line ended, however long ago the first did.
+        let later = Lyrics {
+            lines: vec![
+                Line::plain("one", 0, 1_500),
+                Line::plain("two", 2_000, 9_000),
+                Line::plain("three", 9_800, 12_000),
+            ],
+            ..Lyrics::new()
+        };
+        let scene = build_at(&later, &theme, 9_400);
+        assert!(!scene
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::Panel { .. })));
+    }
+
+    #[test]
+    fn a_blank_line_is_a_gap_like_any_other() {
+        // An LRC file has no line ends. A timestamp without words says that the
+        // line before is over, and takes up the time until the next one.
+        let lyrics = |next: i64| {
+            let mut lyrics = Lyrics::new();
+            for (text, start, end) in [
+                ("", 0, 3_000),
+                ("one", 3_000, 5_000),
+                (" ", 5_000, next),
+                ("two", next, next + 2_000),
+                ("", next + 2_000, next + 9_000),
+            ] {
+                lyrics.lines.push(Line::plain(text, start, end));
+            }
+            lyrics
+        };
+        let theme = Theme {
+            interlude: Some(Interlude::default()),
+            lines_ahead: 1,
+            ..Theme::default()
+        };
+        let dots_at = |lyrics: &Lyrics, theme: &Theme, time_ms: i64| -> Vec<f32> {
+            let scene = build_at(lyrics, theme, time_ms);
+            let dots = scene.cmds.iter().filter_map(|cmd| match cmd {
+                Cmd::Panel { rect, .. } => Some(rect.y),
+                _ => None,
+            });
+            let dots: Vec<f32> = dots.collect();
+            // The dots stand for the next line, so it is either them or the words.
+            assert_eq!(dots.is_empty(), scene.glyph_count() > 0, "{time_ms} ms");
+            dots
+        };
+
+        let long = lyrics(15_000);
+        // Before the first words and between two lines alike, in the same place.
+        let before = dots_at(&long, &theme, 500);
+        assert_eq!(before.len(), 3);
+        assert_eq!(dots_at(&long, &theme, 9_000), before);
+        assert_eq!(dots_at(&long, &theme, 14_999), before);
+        assert_eq!(build_at(&long, &theme, 9_000).line_index, Some(2));
+        // While there are words, shortly before the first ones, and without a wish
+        // for dots there are none.
+        for time_ms in [2_500, 4_000, 15_000] {
+            assert!(dots_at(&long, &theme, time_ms).is_empty(), "{time_ms} ms");
+        }
+        assert!(dots_at(&long, &Theme::default(), 9_000).is_empty());
+        // Too short for dots. After the last words nothing follows at all.
+        assert!(dots_at(&lyrics(6_000), &theme, 5_500).is_empty());
+        let after = build_at(&long, &theme, 18_000);
+        assert!(after
+            .cmds
+            .iter()
+            .all(|cmd| !matches!(cmd, Cmd::Panel { .. })));
     }
     #[test]
     fn the_emphasis_grows_one_character_and_fades_the_rest() {
@@ -2241,6 +2444,544 @@ mod tests {
             "the focus keeps its colour: {bright} against {plain_bright}"
         );
     }
+    /// The character that is larger than the others, when there is one.
+    fn focus_at(lyrics: &Lyrics, time_ms: i64) -> Option<char> {
+        let theme = Theme {
+            emphasis: Some(Emphasis::default()),
+            lines_ahead: 0,
+            ..Theme::default()
+        };
+        let scene = build_at(lyrics, &theme, time_ms);
+        let sizes: Vec<(char, f32)> = scene
+            .glyphs_in(Layer::Text)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph { ch, size_px, .. } => Some((*ch, *size_px)),
+                _ => None,
+            })
+            .collect();
+        let smallest = sizes.iter().map(|(_, size)| *size).fold(f32::MAX, f32::min);
+        let large: Vec<char> = sizes
+            .iter()
+            .filter(|(_, size)| *size > smallest * 2.0)
+            .map(|(ch, _)| *ch)
+            .collect();
+        assert!(large.len() <= 1, "one focus at most: {large:?}");
+        large.first().copied()
+    }
+
+    #[test]
+    fn the_emphasis_rests_in_the_gaps_between_syllables() {
+        let mut line = Line::from_syllables(
+            vec![
+                Syllable::new("ab ", 1_000, 300),
+                Syllable::new("cd ", 1_500, 300),
+                Syllable::new("ef", 2_000, 300),
+            ],
+            Role::Lead,
+        );
+        // TTML times a line and its words separately, so a line can be on
+        // screen before its first word and after its last one.
+        line.start_ms = 500;
+        line.end_ms = 4_000;
+        let lyrics = Lyrics {
+            lines: vec![line],
+            ..Lyrics::new()
+        };
+        for (time_ms, focus) in [
+            (500, 'a'),
+            (999, 'a'),
+            (1_100, 'a'),
+            (1_300, 'a'),
+            (1_499, 'a'),
+            (1_500, 'c'),
+            (1_900, 'c'),
+            (2_100, 'e'),
+            (2_300, 'e'),
+            (3_999, 'e'),
+            (60_000, 'e'),
+        ] {
+            assert_eq!(focus_at(&lyrics, time_ms), Some(focus), "at {time_ms} ms");
+        }
+        // Without word timing there is nothing to follow, so nothing shrinks.
+        let plain = lyrics_with_two_lines();
+        assert_eq!(focus_at(&plain, 1_500), None);
+        let theme = Theme {
+            emphasis: Some(Emphasis::default()),
+            ..Theme::default()
+        };
+        assert_eq!(
+            build_at(&plain, &theme, 1_500).digest(),
+            build_at(&plain, &Theme::default(), 1_500).digest()
+        );
+    }
+
+    #[test]
+    fn the_emphasis_skips_spaces() {
+        // Enhanced LRC writes the space before its word, and some sources give
+        // a space a time of its own.
+        let lyrics = Lyrics {
+            lines: vec![Line::from_syllables(
+                vec![
+                    Syllable::new(" ", 1_000, 100),
+                    Syllable::new("ab", 1_100, 400),
+                    Syllable::new(" cd", 1_500, 500),
+                    Syllable::new(" ", 2_000, 500),
+                    Syllable::new("ef", 2_500, 500),
+                ],
+                Role::Lead,
+            )],
+            ..Lyrics::new()
+        };
+        for (time_ms, focus) in [
+            (1_050, 'a'),
+            (1_200, 'a'),
+            (1_600, 'c'),
+            (2_100, 'c'),
+            (2_600, 'e'),
+        ] {
+            assert_eq!(focus_at(&lyrics, time_ms), Some(focus), "at {time_ms} ms");
+        }
+    }
+
+    #[test]
+    fn a_gradient_fades_in_with_its_line() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme {
+            gradient: Some((
+                Color::rgba(1.0, 0.0, 0.0, 0.8),
+                Color::rgba(0.0, 0.0, 1.0, 0.4),
+            )),
+            transition: Some(Transition {
+                fade_ms: 400,
+                slide_px: 0.0,
+                out_ms: 200,
+            }),
+            lines_ahead: 0,
+            ..Theme::default()
+        };
+        let ramp_at = |time_ms: i64| {
+            let scene = build_at(&lyrics, &theme, time_ms);
+            let ramp = scene.cmds.iter().find_map(|cmd| match cmd {
+                Cmd::Glyph { gradient, .. } => *gradient,
+                _ => None,
+            });
+            let ramp = ramp.expect("the fill carries a ramp");
+            (ramp.from.a, ramp.to.a)
+        };
+        let close = |(from, to): (f32, f32), share: f32| {
+            assert!((from - 0.8 * share).abs() < 1e-4, "{from} at {share}");
+            assert!((to - 0.4 * share).abs() < 1e-4, "{to} at {share}");
+        };
+        // The second line starts at 3000 and ends at 5000.
+        close(ramp_at(3_000), 0.0);
+        close(ramp_at(3_100), 0.25);
+        close(ramp_at(3_400), 1.0);
+        close(ramp_at(5_000), 1.0);
+        close(ramp_at(5_150), 0.25);
+    }
+
+    #[test]
+    fn another_text_size_keeps_the_proportions() {
+        let mut theme = Theme {
+            font_px: 40.0,
+            translation_px: 20.0,
+            romanization_px: 10.0,
+            line_styles: vec![
+                LineStyle {
+                    line: 1,
+                    sung: None,
+                    unsung: None,
+                    font_px: Some(50.0),
+                },
+                LineStyle {
+                    line: 2,
+                    sung: Some(Color::WHITE),
+                    unsung: None,
+                    font_px: None,
+                },
+            ],
+            ..Theme::default()
+        };
+        theme.resize_text(120.0);
+        assert_eq!(theme.font_px, 120.0);
+        assert_eq!(theme.translation_px, 60.0);
+        assert_eq!(theme.romanization_px, 30.0);
+        assert_eq!(theme.line_styles[0].font_px, Some(150.0));
+        assert_eq!(theme.line_styles[1].font_px, None);
+        // A theme without a text size has no proportions to keep.
+        theme.font_px = 0.0;
+        theme.resize_text(50.0);
+        assert_eq!((theme.font_px, theme.translation_px), (50.0, 60.0));
+    }
+
+    #[test]
+    fn a_translation_of_size_zero_takes_no_room() {
+        let mut line = Line::plain("text", 0, 2_000);
+        line.translation = Some("translation".into());
+        line.romanization = Some("romanisation".into());
+        let mut lyrics = Lyrics {
+            lines: vec![line],
+            ..Lyrics::new()
+        };
+        let theme = Theme {
+            translation_px: 0.0,
+            romanization_px: 0.0,
+            ..Theme::default()
+        };
+        let hidden = build_at(&lyrics, &theme, 1_000);
+        lyrics.lines[0].translation = None;
+        lyrics.lines[0].romanization = None;
+        assert_eq!(hidden, build_at(&lyrics, &theme, 1_000));
+    }
+
+    /// A line with everything that can belong to one.
+    fn full_line() -> Line {
+        let mut line = Line::from_syllables(vec![Syllable::new("漢字", 1_000, 1_000)], Role::Lead);
+        line.translation = Some("t".into());
+        line.romanization = Some("r".into());
+        line.ruby.push(lyra_model::Ruby {
+            start: 0,
+            len: 2,
+            reading: "か".into(),
+        });
+        line
+    }
+
+    /// Every glyph that is drawn: the character, its pass, its strength and its
+    /// height on the frame. The sung colour has to fade like the rest.
+    fn glyph_alphas(scene: &Scene) -> Vec<(char, Layer, f32, f32)> {
+        scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    rect,
+                    ch,
+                    color,
+                    layer,
+                    wipe,
+                    ..
+                } => {
+                    let sung = wipe.map_or(color.a, |wipe| wipe.sung.a);
+                    Some((*ch, *layer, color.a.max(sung), rect.y))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn what_belongs_to_a_line_comes_and_goes_with_it() {
+        let lyrics = Lyrics {
+            lines: vec![full_line()],
+            ..Lyrics::new()
+        };
+        let theme = Theme {
+            glow: 0.5,
+            outline: Some(Outline::default()),
+            transition: Some(Transition {
+                fade_ms: 400,
+                slide_px: 20.0,
+                out_ms: 200,
+            }),
+            ..Theme::default()
+        };
+        let there = glyph_alphas(&build_at(&lyrics, &theme, 1_500));
+        // Reading, line, translation and romanisation.
+        for ch in ['か', '漢', 't', 'r'] {
+            assert!(there.iter().any(|(drawn, ..)| *drawn == ch), "{ch}");
+        }
+        // The line runs from 1000 to 2000.
+        for (time_ms, share, below) in [
+            (1_000, 0.0, 20.0),
+            (1_100, 0.25, 15.0),
+            (1_300, 0.75, 5.0),
+            (1_400, 1.0, 0.0),
+            (2_000, 1.0, 0.0),
+            (2_050, 0.75, 0.0),
+            (2_200, 0.0, 0.0),
+            (9_000, 0.0, 0.0),
+        ] {
+            let now = glyph_alphas(&build_at(&lyrics, &theme, time_ms));
+            assert_eq!(now.len(), there.len(), "at {time_ms} ms");
+            for (now, there) in now.iter().zip(&there) {
+                let (ch, layer, alpha, y) = *now;
+                let what = format!("{ch} in {layer:?} at {time_ms} ms");
+                assert!((alpha - there.2 * share).abs() < 1e-4, "{what}: {alpha}");
+                assert!((y - there.3 - below).abs() < 0.01, "{what}: {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_backing_vocal_is_dim_and_stays_with_the_theme() {
+        let scene_of = |role: Role, transition: Option<Transition>| {
+            let mut line = full_line();
+            line.role = role;
+            let lyrics = Lyrics {
+                lines: vec![line],
+                ..Lyrics::new()
+            };
+            let theme = Theme {
+                glow: 0.5,
+                transition,
+                ..Theme::default()
+            };
+            build_at(&lyrics, &theme, 1_500)
+        };
+        let lead = glyph_alphas(&scene_of(Role::Lead, None));
+        let backing = glyph_alphas(&scene_of(Role::Background, None));
+        assert_eq!(lead.len(), backing.len());
+        for (lead, backing) in lead.iter().zip(&backing) {
+            assert!(lead.2 > 0.0);
+            let share = backing.2 / lead.2;
+            assert!((share - BACKING_STRENGTH).abs() < 1e-4, "{backing:?}");
+            assert_eq!(lead.3, backing.3, "the same place");
+        }
+        // It fades in from nothing like any other line.
+        let half = Some(Transition {
+            fade_ms: 1_000,
+            slide_px: 0.0,
+            out_ms: 0,
+        });
+        let fading = glyph_alphas(&scene_of(Role::Background, half));
+        for (fading, backing) in fading.iter().zip(&backing) {
+            assert!((fading.2 - backing.2 * 0.5).abs() < 1e-4, "{fading:?}");
+        }
+        // Centred, where the lines of a duet take a side each.
+        let left_edge = |role: Role| match &scene_of(role, None).cmds[1] {
+            Cmd::Glyph { rect, .. } => rect.x,
+            other => panic!("expected a glyph, got {other:?}"),
+        };
+        assert_eq!(left_edge(Role::Background), left_edge(Role::Lead));
+        assert!(left_edge(Role::DuetLeft) < left_edge(Role::Lead));
+    }
+
+    /// The copies of a halo stand apart where they are too far from a small character.
+    #[test]
+    fn the_halo_is_smaller_around_a_smaller_character() {
+        let mut lyrics = Lyrics {
+            lines: vec![Line::from_syllables(
+                vec![Syllable::new("He", 0, 500)],
+                Role::Lead,
+            )],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = Theme {
+            glow: 1.0,
+            shadow: None,
+            emphasis: Some(Emphasis {
+                scale: 2.0,
+                neighbour_scale: 0.5,
+                neighbour_opacity: 1.0,
+            }),
+            ..Theme::default()
+        };
+        let scene = build_at(&lyrics, &theme, 200);
+        // How far the copies of a character are from it, to the side and up or down.
+        let reach = |wanted: char| {
+            let places = |of: Layer| {
+                let cmds = scene.cmds.iter().filter_map(move |cmd| match cmd {
+                    Cmd::Glyph {
+                        rect, ch, layer, ..
+                    } if *ch == wanted && *layer == of => Some((rect.x, rect.y)),
+                    _ => None,
+                });
+                cmds.collect::<Vec<_>>()
+            };
+            let (x, y) = places(Layer::Text)[0];
+            let copies = places(Layer::Shadow);
+            assert_eq!(copies.len(), 16);
+            copies.iter().fold((0.0f32, 0.0f32), |most, copy| {
+                (
+                    most.0.max((copy.0 - x).abs()),
+                    most.1.max((copy.1 - y).abs()),
+                )
+            })
+        };
+        let usual = theme.font_px * 0.18;
+        for (ch, expected) in [('H', usual), ('e', usual * 0.5)] {
+            let (aside, above) = reach(ch);
+            assert!((aside - expected).abs() < 0.01, "{ch}: {aside}");
+            assert!((above - expected).abs() < 0.01, "{ch}: {above}");
+        }
+    }
+
+    #[test]
+    fn the_enlarged_character_touches_nothing() {
+        let lyrics = Lyrics {
+            lines: vec![full_line(), Line::plain("x", 5_000, 6_000)],
+            ..Lyrics::new()
+        };
+        let boxes = |scale: f32, center_vertically: bool| {
+            let theme = Theme {
+                shadow: None,
+                center_vertically,
+                emphasis: Some(Emphasis {
+                    scale,
+                    ..Emphasis::default()
+                }),
+                ..Theme::default()
+            };
+            let scene = build_at(&lyrics, &theme, 1_500);
+            move |wanted: char| {
+                let found = scene.cmds.iter().find_map(|cmd| match cmd {
+                    Cmd::Glyph { rect, ch, .. } if *ch == wanted => Some(*rect),
+                    _ => None,
+                });
+                found.unwrap_or_else(|| panic!("{wanted} is drawn"))
+            }
+        };
+        for scale in [0.5f32, 1.0, 1.35, 2.0, 4.0] {
+            let box_of = boxes(scale, false);
+            let (reading, focus, translation) = (box_of('か'), box_of('漢'), box_of('t'));
+            assert!(reading.bottom() <= focus.y + 0.01, "above, at {scale}");
+            assert!(focus.bottom() <= translation.y + 0.01, "below, at {scale}");
+            // It takes exactly the room it needs: what it reaches over the line on
+            // both sides. A focus that is no larger than the line needs none.
+            let usual = boxes(1.0, false);
+            let larger = (focus.h - usual('漢').h).max(0.0);
+            let moved = translation.y - usual('t').y;
+            assert!((moved - larger).abs() < 0.01, "{moved} at {scale}");
+        }
+
+        // The room is the same on both sides, so a line on its own stays centred.
+        let alone = Lyrics {
+            lines: vec![Line::from_syllables(
+                vec![Syllable::new("漢字", 1_000, 1_000)],
+                Role::Lead,
+            )],
+            ..Lyrics::new()
+        };
+        for scale in [1.0f32, 2.0] {
+            let theme = Theme {
+                shadow: None,
+                center_vertically: true,
+                emphasis: Some(Emphasis {
+                    scale,
+                    ..Emphasis::default()
+                }),
+                ..Theme::default()
+            };
+            let (top, bottom) = text_bounds(&build_at(&alone, &theme, 1_500));
+            let middle = (top + bottom) * 0.5;
+            assert!((middle - 540.0).abs() <= 1.0, "{middle} at {scale}");
+        }
+    }
+
+    #[test]
+    fn a_line_of_its_own_size_gets_the_room_it_needs() {
+        let mut line = Line::from_syllables(vec![Syllable::new("漢字", 0, 2_000)], Role::Lead);
+        line.translation = Some("translation".into());
+        line.ruby.push(lyra_model::Ruby {
+            start: 0,
+            len: 2,
+            reading: "かんじ".into(),
+        });
+        let lyrics = Lyrics {
+            lines: vec![line, Line::plain("next", 2_000, 4_000)],
+            ..Lyrics::new()
+        };
+        let metrics = ApproxMetrics::default();
+        for size in [28.0f32, 56.0, 112.0] {
+            let theme = Theme {
+                shadow: None,
+                line_styles: vec![LineStyle {
+                    line: 0,
+                    sung: None,
+                    unsung: None,
+                    font_px: Some(size),
+                }],
+                decorations: vec![Decoration {
+                    place: PlaceBox::Line,
+                    at: (0.0, 1.0),
+                    size_px: (10.0, 0.0),
+                    ..Decoration::default()
+                }],
+                ..Theme::default()
+            };
+            let scene = build_at(&lyrics, &theme, 1_000);
+            let box_of = |wanted: char| {
+                scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        Cmd::Glyph {
+                            rect, ch, size_px, ..
+                        } if *ch == wanted => Some((*rect, *size_px)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{wanted} is drawn"))
+            };
+            let near = |a: f32, b: f32, what: &str| {
+                assert!((a - b).abs() < 0.01, "{what} at {size} px: {a} against {b}");
+            };
+            let (reading, reading_px) = box_of('か');
+            let (text, text_px) = box_of('漢');
+            let (translation, translation_px) = box_of('t');
+            let (next, next_px) = box_of('x');
+            near(text_px, size, "the line");
+            near(reading_px, size * 0.5, "its reading");
+            // Everything under the line starts where the line's own box ends.
+            near(
+                text.y,
+                reading.bottom() + theme.line_gap_px * 0.1,
+                "the line's top",
+            );
+            near(text.h, metrics.line_height_px(size), "the line's height");
+            near(
+                translation.y,
+                text.bottom() + theme.line_gap_px * 0.35,
+                "the translation's top",
+            );
+            near(translation_px, theme.translation_px, "the translation");
+            // The preview keeps the theme's size: only the sung line differs.
+            near(next_px, theme.font_px, "the next line");
+            near(
+                next.y,
+                translation.bottom() + theme.line_gap_px,
+                "the next line's top",
+            );
+            let sprite = scene.cmds.iter().find_map(|cmd| match cmd {
+                Cmd::Sprite { rect, .. } => Some(*rect),
+                _ => None,
+            });
+            near(
+                sprite.expect("the decoration is placed").y,
+                text.bottom(),
+                "the bottom of the line box",
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_of_an_impossible_size_gets_the_nearest_one() {
+        let lyrics = Lyrics {
+            lines: vec![Line::plain("x", 0, 2_000)],
+            ..Lyrics::new()
+        };
+        for (asked, drawn) in [(-5.0, 8.0), (1.0, 8.0), (9.0, 9.0), (1e6, 400.0)] {
+            let theme = Theme {
+                line_styles: vec![LineStyle {
+                    line: 0,
+                    sung: None,
+                    unsung: None,
+                    font_px: Some(asked),
+                }],
+                ..Theme::default()
+            };
+            let scene = build_at(&lyrics, &theme, 1_000);
+            let sizes = scene.cmds.iter().filter_map(|cmd| match cmd {
+                Cmd::Glyph { size_px, .. } => Some(*size_px),
+                _ => None,
+            });
+            assert!(sizes.clone().count() > 0);
+            assert!(sizes.clone().all(|size| size == drawn), "{asked} px");
+        }
+    }
+
     #[test]
     fn an_outline_adds_one_dilated_glyph_per_character() {
         let lyrics = lyrics_with_two_lines();
@@ -2264,8 +3005,8 @@ mod tests {
                 .count()
         };
         let extra = count(&stroked) - count(&plain);
-        // One dilated blit per character, not a ring of copies: the renderer
-        // dilates the cached mask instead.
+        // The renderer dilates the cached mask, so each character costs one
+        // dilated blit.
         assert!(
             extra > 0 && extra < 64,
             "one stroke glyph per character, saw {extra}"
@@ -2279,6 +3020,102 @@ mod tests {
             "the stroke reaches the scene with a width"
         );
     }
+    #[test]
+    fn the_pictures_of_the_frame_stay_when_there_is_no_line() {
+        let at = |place, image, over_text| Decoration {
+            place,
+            image,
+            over_text,
+            size_px: (10.0, 10.0),
+            ..Decoration::default()
+        };
+        let theme = Theme {
+            artwork: false,
+            backdrop: Some(Color::rgb(0.1, 0.1, 0.1)),
+            panel_radius: 8.0,
+            decorations: vec![
+                at(PlaceBox::Frame, 0, false),
+                at(PlaceBox::Panel, 1, true),
+                at(PlaceBox::Line, 2, true),
+                at(PlaceBox::Block, 3, false),
+            ],
+            ..Theme::default()
+        };
+        // The commands in order, with the number of each picture.
+        let drawn = |scene: &Scene| -> Vec<String> {
+            let mut kinds: Vec<String> = Vec::new();
+            for cmd in &scene.cmds {
+                let kind = match cmd {
+                    Cmd::Panel { .. } => "panel".to_string(),
+                    Cmd::Sprite { image, .. } => format!("{image}"),
+                    _ => "text".to_string(),
+                };
+                if kinds.last() != Some(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            kinds
+        };
+
+        let lyrics = lyrics_with_two_lines();
+        let first = lyrics.lines[0].start_ms;
+        assert!(first > 0);
+        let scene = build_at(&lyrics, &theme, first + 100);
+        assert_eq!(drawn(&scene), ["panel", "0", "3", "text", "1", "2"]);
+        // Before the first line, and with a notice in place of a song.
+        let scene = build_at(&lyrics, &theme, first - 1);
+        assert_eq!(scene.line_index, None);
+        assert_eq!(drawn(&scene), ["panel", "0", "1"]);
+        let scene = Builder::new(&Lyrics::new(), &theme, &ApproxMetrics::default(), 800, 200)
+            .with_notice(Some("nothing to show"))
+            .build(0, &mut Cursor::new());
+        assert_eq!(drawn(&scene), ["panel", "0", "text", "1"]);
+    }
+
+    #[test]
+    fn smaller_text_gets_a_thinner_stroke() {
+        let mut line = full_line();
+        line.text = "漢字".into();
+        let lyrics = Lyrics {
+            lines: vec![line, Line::plain("x", 5_000, 6_000)],
+            ..Lyrics::new()
+        };
+        let theme = Theme {
+            font_px: 60.0,
+            translation_px: 30.0,
+            romanization_px: 20.0,
+            outline: Some(Outline {
+                px: 6.0,
+                ..Outline::default()
+            }),
+            line_styles: vec![LineStyle {
+                line: 0,
+                sung: None,
+                unsung: None,
+                font_px: Some(90.0),
+            }],
+            ..Theme::default()
+        };
+        let scene = build_at(&lyrics, &theme, 1_500);
+        let strokes = |wanted: char| -> Vec<f32> {
+            let of = |cmd: &Cmd| match cmd {
+                Cmd::Glyph { ch, stroke_px, .. } if *ch == wanted => Some(*stroke_px),
+                _ => None,
+            };
+            let mut found: Vec<f32> = scene.cmds.iter().filter_map(of).collect();
+            found.retain(|px| *px > 0.0);
+            found
+        };
+        // The stroke the package names goes with its text. A line that is larger
+        // keeps it, and so does the next line.
+        assert_eq!(strokes('漢'), [6.0]);
+        assert_eq!(strokes('x'), [6.0]);
+        // The reading is half of the 90 px line.
+        assert_eq!(strokes('か'), [4.5]);
+        assert_eq!(strokes('t'), [3.0]);
+        assert_eq!(strokes('r'), [2.0]);
+    }
+
     #[test]
     fn centring_puts_the_block_in_the_middle() {
         let mut lyrics = Lyrics {
@@ -2300,8 +3137,8 @@ mod tests {
             "the block centre is {centre}, not the frame centre"
         );
 
-        // Without the flag the same text hangs below the anchor, which is what
-        // made the OBS source look bottom-heavy.
+        // Without the flag the same text hangs below the anchor and fills the
+        // lower half of the frame.
         let anchored = Theme {
             center_vertically: false,
             lines_ahead: 1,
@@ -2312,16 +3149,151 @@ mod tests {
         assert!(top > 600.0, "anchored layout starts low, at {top}");
     }
 
+    /// Where the words are; the shadow is drawn around them.
     fn text_bounds(scene: &Scene) -> (f32, f32) {
         let mut top = f32::MAX;
         let mut bottom = f32::MIN;
         for cmd in &scene.cmds {
-            if let Cmd::Glyph { rect, .. } = cmd {
+            if let Cmd::Glyph {
+                rect,
+                layer: Layer::Text,
+                ..
+            } = cmd
+            {
                 top = top.min(rect.y);
                 bottom = bottom.max(rect.y + rect.h);
             }
         }
         (top, bottom)
+    }
+
+    #[test]
+    fn centring_moves_what_belongs_to_the_words_and_nothing_else() {
+        let decoration = |place| Decoration {
+            image: 0,
+            place,
+            at: (0.0, 0.0),
+            offset_px: (0.0, 0.0),
+            size_px: (10.0, 10.0),
+            over_text: true,
+            opacity: 1.0,
+        };
+        let anchored = Theme {
+            backdrop: Some(Color::rgb(0.0, 0.0, 0.0)),
+            decorations: vec![
+                decoration(PlaceBox::Frame),
+                decoration(PlaceBox::Panel),
+                decoration(PlaceBox::Line),
+                decoration(PlaceBox::Block),
+            ],
+            emit: Some(Emit {
+                image: 1,
+                ..Emit::default()
+            }),
+            ..Theme::default()
+        };
+        let centred = Theme {
+            center_vertically: true,
+            ..anchored.clone()
+        };
+        let lyrics = lyrics_with_two_lines();
+        let at = lyrics.lines[0].start_ms + 100;
+        let before = build_at(&lyrics, &anchored, at);
+        let after = build_at(&lyrics, &centred, at);
+        assert_eq!(before.cmds.len(), after.cmds.len());
+
+        let offset = text_bounds(&after).0 - text_bounds(&before).0;
+        assert!(offset < -10.0, "the block moved up, by {offset}");
+        let moved: Vec<(usize, f32)> = before
+            .cmds
+            .iter()
+            .zip(&after.cmds)
+            .filter_map(|(before, after)| match (before, after) {
+                (Cmd::Sprite { rect: a, image, .. }, Cmd::Sprite { rect: b, .. }) => {
+                    Some((*image, b.y - a.y))
+                }
+                _ => None,
+            })
+            .collect();
+        let particles: Vec<f32> = moved
+            .iter()
+            .filter(|(image, _)| *image == 1)
+            .map(|(_, by)| *by)
+            .collect();
+        assert!(!particles.is_empty());
+        assert!(particles.iter().all(|by| (by - offset).abs() < 0.01));
+        let decorations: Vec<f32> = moved
+            .iter()
+            .filter(|(image, _)| *image == 0)
+            .map(|(_, by)| *by)
+            .collect();
+        assert_eq!(
+            decorations,
+            [0.0, 0.0, offset, offset],
+            "frame and panel stay, line and block follow the words"
+        );
+        assert!(matches!(
+            (&before.cmds[1], &after.cmds[1]),
+            (Cmd::Rect { rect: a, .. }, Cmd::Rect { rect: b, .. }) if a == b
+        ));
+    }
+
+    #[test]
+    fn centring_keeps_the_slide_of_an_arriving_line() {
+        let lyrics = lyrics_with_two_lines();
+        let theme = Theme {
+            center_vertically: true,
+            lines_ahead: 0,
+            transition: Some(Transition {
+                fade_ms: 200,
+                slide_px: 40.0,
+                out_ms: 0,
+            }),
+            ..Theme::default()
+        };
+        let start = lyrics.lines[0].start_ms;
+        let arriving = text_bounds(&build_at(&lyrics, &theme, start + 100)).0;
+        let settled = text_bounds(&build_at(&lyrics, &theme, start + 300)).0;
+        assert!(
+            (arriving - settled - 20.0).abs() < 0.01,
+            "half way in, the line is 20 px low: {arriving} against {settled}"
+        );
+    }
+
+    #[test]
+    fn centring_also_places_the_gap_dots_and_the_notice() {
+        let theme = Theme {
+            center_vertically: true,
+            artwork: false,
+            interlude: Some(Interlude::default()),
+            ..Theme::default()
+        };
+        // Before the first line there is nothing but the dots.
+        let lyrics = Lyrics {
+            lines: vec![Line::plain("one", 5_000, 6_000)],
+            ..Lyrics::new()
+        };
+        let scene = build_at(&lyrics, &theme, 1_000);
+        let dots: Vec<&Rect> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Panel { rect, .. } => Some(rect),
+                _ => None,
+            })
+            .collect();
+        assert!(!dots.is_empty());
+        for dot in dots {
+            assert!((dot.y + dot.h * 0.5 - 540.0).abs() <= 1.0, "{dot:?}");
+        }
+
+        let empty = Lyrics::new();
+        let metrics = ApproxMetrics::default();
+        let scene = Builder::new(&empty, &theme, &metrics, 1920, 1080)
+            .with_notice(Some("looking up lyrics"))
+            .build(0, &mut empty.cursor());
+        let (top, bottom) = text_bounds(&scene);
+        assert!(((top + bottom) / 2.0 - 540.0).abs() <= 1.0);
     }
 
     #[test]
@@ -2412,6 +3384,82 @@ mod tests {
     }
 
     #[test]
+    fn a_line_starts_unsung_and_ends_sung() {
+        // A word as wide as several bands, and one narrower than a single band.
+        for text in ["a long line of text", "i"] {
+            let lyrics = Lyrics {
+                lines: vec![Line::from_syllables(
+                    vec![Syllable::new(text, 1_000, 1_000)],
+                    Role::Lead,
+                )],
+                ..Lyrics::new()
+            };
+            let theme = Theme {
+                shadow: None,
+                ..Theme::default()
+            };
+            // The wipe's band and the box of the text.
+            let at = |time_ms: i64| {
+                let scene = build_at(&lyrics, &theme, time_ms);
+                let mut text_box = (f32::MAX, f32::MIN);
+                let mut band = None;
+                for cmd in &scene.cmds {
+                    if let Cmd::Glyph {
+                        rect,
+                        wipe: Some(wipe),
+                        ..
+                    } = cmd
+                    {
+                        text_box = (text_box.0.min(rect.x), text_box.1.max(rect.right()));
+                        band = Some((wipe.x - wipe.feather * 0.5, wipe.x + wipe.feather * 0.5));
+                    }
+                }
+                (band.expect("a sung line has a wipe"), text_box)
+            };
+            let ((_, right), (text_left, _)) = at(1_000);
+            assert!(right <= text_left + 0.01, "{text}: {right} > {text_left}");
+            let ((left, _), (_, text_right)) = at(2_000);
+            assert!(left >= text_right - 0.01, "{text}: {left} < {text_right}");
+            // In between it is where the singer is, and it never goes back.
+            let ((left, right), (text_left, text_right)) = at(1_500);
+            let middle = (left + right) * 0.5;
+            let expected = (text_left + text_right) * 0.5;
+            assert!((middle - expected).abs() < 0.01, "{text}: {middle}");
+            let mut last = f32::MIN;
+            for time_ms in (1_000..=2_000).step_by(10) {
+                let ((left, _), _) = at(time_ms);
+                assert!(left > last, "{text} at {time_ms}: {left} after {last}");
+                last = left;
+            }
+        }
+    }
+
+    #[test]
+    fn the_wipe_is_exact_away_from_the_ends() {
+        for (sung, total, feather) in [
+            (30.0, 200.0, 20.0),
+            (10.0, 200.0, 20.0),
+            (190.0, 200.0, 20.0),
+            (0.0, 200.0, 0.0),
+            (200.0, 200.0, 0.0),
+            (0.0, 0.0, 0.0),
+        ] {
+            let offset = wipe_offset(sung, total, feather);
+            assert!((offset - sung).abs() < 0.001, "{sung} of {total}: {offset}");
+        }
+        assert_eq!(wipe_offset(0.0, 200.0, 20.0), -10.0);
+        assert_eq!(wipe_offset(5.0, 200.0, 20.0), 0.0);
+        assert_eq!(wipe_offset(195.0, 200.0, 20.0), 200.0);
+        assert_eq!(wipe_offset(200.0, 200.0, 20.0), 210.0);
+        // A band that is wider than the text clears it at both ends all the same.
+        assert_eq!(wipe_offset(0.0, 30.0, 100.0), -50.0);
+        assert_eq!(wipe_offset(15.0, 30.0, 100.0), 15.0);
+        assert_eq!(wipe_offset(30.0, 30.0, 100.0), 80.0);
+        // A line without any width still gets a number.
+        assert!(wipe_offset(0.0, 0.0, 20.0).is_finite());
+    }
+
+    #[test]
     fn translation_is_drawn_below_the_active_line() {
         let mut lyrics = Lyrics {
             lines: vec![Line::plain("hello", 0, 1000)],
@@ -2460,6 +3508,202 @@ mod tests {
         assert!(m.advance_px('\u{6b4c}', 50.0) > m.advance_px('a', 50.0));
         assert!(is_wide('\u{6b4c}'));
         assert!(!is_wide('a'));
+    }
+
+    /// Whatever a backend draws has to show up here, or a golden test cannot see
+    /// it change. Every scene below differs from the first one in one field.
+    #[test]
+    fn the_digest_sees_every_field() {
+        let colour = Color::rgba(0.1, 0.2, 0.3, 0.4);
+        // One colour per channel, each a little off.
+        let others = [
+            Color { r: 0.5, ..colour },
+            Color { g: 0.5, ..colour },
+            Color { b: 0.5, ..colour },
+            Color { a: 0.5, ..colour },
+        ];
+        let place = Rect::new(1.0, 2.0, 3.0, 4.0);
+        let places = [
+            Rect { x: 9.0, ..place },
+            Rect { y: 9.0, ..place },
+            Rect { w: 9.0, ..place },
+            Rect { h: 9.0, ..place },
+        ];
+        let wipe = Wipe {
+            x: 10.0,
+            feather: 5.0,
+            sung: colour,
+        };
+        let ramp = Gradient {
+            from: colour,
+            to: colour,
+            x0: 10.0,
+            x1: 90.0,
+        };
+        let backdrop = |opacity: f32, blur: f32, scrim: f32| Cmd::Backdrop {
+            opacity,
+            blur,
+            scrim,
+        };
+        let panel =
+            |rect: Rect, radius: f32, fill: Color, border: Color, border_px: f32| Cmd::Panel {
+                rect,
+                radius,
+                fill,
+                border,
+                border_px,
+            };
+        let sprite = |rect: Rect, image: usize, opacity: f32| Cmd::Sprite {
+            rect,
+            at: (0.5, 0.5),
+            image,
+            opacity,
+        };
+        let glyph = |change: &dyn Fn(&mut Cmd)| {
+            let mut cmd = Cmd::Glyph {
+                rect: place,
+                ch: 'a',
+                color: colour,
+                layer: Layer::Text,
+                size_px: 20.0,
+                wipe: Some(wipe),
+                stroke_px: 1.0,
+                gradient: Some(ramp),
+            };
+            change(&mut cmd);
+            cmd
+        };
+        let wiped = |wipe: Option<Wipe>| {
+            glyph(&|cmd| {
+                if let Cmd::Glyph { wipe: field, .. } = cmd {
+                    *field = wipe;
+                }
+            })
+        };
+        let ramped = |ramp: Option<Gradient>| {
+            glyph(&|cmd| {
+                if let Cmd::Glyph {
+                    gradient: field, ..
+                } = cmd
+                {
+                    *field = ramp;
+                }
+            })
+        };
+
+        // One side or both of its own size, so it matters which of its points is at
+        // the corner.
+        let hung = |rect: Rect, at: (f32, f32)| Cmd::Sprite {
+            rect,
+            at,
+            image: 0,
+            opacity: 0.5,
+        };
+        let sizes = [(0.0, 0.0), (0.0, place.h), (place.w, 0.0)];
+        let hung = sizes
+            .map(|(w, h)| Rect { w, h, ..place })
+            .map(|rect| [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)].map(|at| hung(rect, at)));
+
+        let mut cmds = vec![
+            backdrop(0.5, 8.0, 0.2),
+            backdrop(0.6, 8.0, 0.2),
+            backdrop(0.5, 9.0, 0.2),
+            backdrop(0.5, 8.0, 0.3),
+            Cmd::Rect {
+                rect: place,
+                color: colour,
+            },
+            panel(place, 3.0, colour, colour, 1.0),
+            panel(place, 4.0, colour, colour, 1.0),
+            panel(place, 3.0, colour, colour, 2.0),
+            sprite(place, 0, 0.5),
+            sprite(place, 1, 0.5),
+            sprite(place, 0, 0.6),
+            glyph(&|_| {}),
+            wiped(None),
+            wiped(Some(Wipe { x: 11.0, ..wipe })),
+            wiped(Some(Wipe {
+                feather: 6.0,
+                ..wipe
+            })),
+            ramped(None),
+            ramped(Some(Gradient { x0: 11.0, ..ramp })),
+            ramped(Some(Gradient { x1: 91.0, ..ramp })),
+            glyph(&|cmd| {
+                if let Cmd::Glyph { ch, .. } = cmd {
+                    *ch = 'b';
+                }
+            }),
+            glyph(&|cmd| {
+                if let Cmd::Glyph { layer, .. } = cmd {
+                    *layer = Layer::Translation;
+                }
+            }),
+            glyph(&|cmd| {
+                if let Cmd::Glyph { size_px, .. } = cmd {
+                    *size_px = 21.0;
+                }
+            }),
+            glyph(&|cmd| {
+                if let Cmd::Glyph { stroke_px, .. } = cmd {
+                    *stroke_px = 2.0;
+                }
+            }),
+        ];
+        cmds.extend(hung.into_iter().flatten());
+        for other in others {
+            cmds.push(Cmd::Rect {
+                rect: place,
+                color: other,
+            });
+            cmds.push(panel(place, 3.0, other, colour, 1.0));
+            cmds.push(panel(place, 3.0, colour, other, 1.0));
+            cmds.push(wiped(Some(Wipe {
+                sung: other,
+                ..wipe
+            })));
+            cmds.push(ramped(Some(Gradient {
+                from: other,
+                ..ramp
+            })));
+            cmds.push(ramped(Some(Gradient { to: other, ..ramp })));
+            cmds.push(glyph(&|cmd| {
+                if let Cmd::Glyph { color, .. } = cmd {
+                    *color = other;
+                }
+            }));
+        }
+        for other in places {
+            cmds.push(Cmd::Rect {
+                rect: other,
+                color: colour,
+            });
+            cmds.push(panel(other, 3.0, colour, colour, 1.0));
+            cmds.push(sprite(other, 0, 0.5));
+            cmds.push(glyph(&|cmd| {
+                if let Cmd::Glyph { rect, .. } = cmd {
+                    *rect = other;
+                }
+            }));
+        }
+
+        let mut seen = std::collections::HashMap::new();
+        let scene = |cmds: Vec<Cmd>| Scene {
+            width: 100,
+            height: 50,
+            time_ms: 0,
+            line_index: None,
+            cmds,
+        };
+        for cmd in &cmds {
+            if let Some(same) = seen.insert(scene(vec![cmd.clone()]).digest(), cmd.clone()) {
+                panic!("one digest for two commands: {same:?} and {cmd:?}");
+            }
+        }
+        // Every command has a line of its own, or a changed one is hard to find.
+        let header = scene(vec![]).digest().lines().count();
+        let count = cmds.len();
+        assert_eq!(scene(cmds).digest().lines().count(), header + count);
     }
 
     #[test]
@@ -2578,6 +3822,21 @@ mod tests {
                     .count()
         );
         assert!(scene.digest().contains("line=-"));
+
+        // Nothing to say takes no room: a decoration hangs on the text box.
+        let theme = Theme {
+            decorations: vec![Decoration {
+                place: PlaceBox::Line,
+                ..Decoration::default()
+            }],
+            ..theme
+        };
+        for nothing in [None, Some("")] {
+            let scene = Builder::new(&lyrics, &theme, &metrics, 1920, 1080)
+                .with_notice(nothing)
+                .build(0, &mut cursor);
+            assert_eq!(scene.cmds, vec![], "{nothing:?}");
+        }
     }
 
     #[test]
@@ -2714,23 +3973,51 @@ mod tests {
         assert!(scene.glyphs_in(Layer::Translation).is_empty());
     }
 
+    /// Words that are still to come are often dim, and a halo in the sung colour would
+    /// be all that can be seen of them.
     #[test]
-    fn glow_adds_halo_copies_to_the_active_line_only() {
-        let lyrics = lyrics_with_two_lines();
-        let plain = Theme {
+    fn the_halo_is_around_what_has_been_sung() {
+        let mut lyrics = lyrics_with_two_lines();
+        lyrics.lines.truncate(1);
+        let lit = Theme {
             artwork: false,
             backdrop: None,
+            shadow: None,
+            glow: 0.8,
             ..Theme::default()
         };
-        let lit = Theme {
-            glow: 0.8,
-            ..plain.clone()
+        // How many copies show in the left half of the frame and in the right one.
+        let (start_ms, end_ms) = (lyrics.lines[0].start_ms, lyrics.lines[0].end_ms);
+        let halo = |time_ms: i64| {
+            let scene = build_at(&lyrics, &lit, time_ms);
+            let copies = scene.cmds.iter().filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    layer: Layer::Shadow,
+                    color,
+                    wipe: Some(wipe),
+                    rect,
+                    ..
+                } => Some((*color, *wipe, *rect)),
+                _ => None,
+            });
+            let mut count = 0;
+            let mut lit_at = [0, 0];
+            for (color, wipe, rect) in copies {
+                assert_eq!(color.a, 0.0, "ahead of the voice");
+                assert!(wipe.sung.a > 0.0, "behind it");
+                count += 1;
+                let middle = rect.x + rect.w * 0.5;
+                lit_at[0] += usize::from(middle < wipe.x && middle < 960.0);
+                lit_at[1] += usize::from(middle < wipe.x && middle > 960.0);
+            }
+            // "hello world" is 11 characters, two rings of eight copies each.
+            assert_eq!(count, 11 * 16);
+            lit_at
         };
-        let without = build_at(&lyrics, &plain, 2000)
-            .glyphs_in(Layer::Shadow)
-            .len();
-        let with = build_at(&lyrics, &lit, 2000).glyphs_in(Layer::Shadow).len();
-        // "hello world" is 11 characters, two rings of eight copies each.
-        assert_eq!(with - without, 11 * 16, "{without} then {with}");
+        assert_eq!(halo(start_ms), [0, 0]);
+        let half = halo((start_ms + end_ms) / 2);
+        assert!(half[0] > 0 && half[1] == 0, "{half:?}");
+        let whole = halo(end_ms - 1);
+        assert!(whole[0] > 0 && whole[1] > 0, "{whole:?}");
     }
 }

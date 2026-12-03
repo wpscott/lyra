@@ -410,6 +410,7 @@ fn derive_sync(lines: &[Line]) -> SyncKind {
 /// one comparison per frame.
 #[derive(Debug, Clone, Default)]
 pub struct Cursor {
+    /// The last line that had started, whichever line was shown for it.
     last: Option<usize>,
 }
 
@@ -424,33 +425,25 @@ impl Cursor {
 
     /// Last line that has started at `t_ms`, updating the cached index.
     ///
-    /// When a backing vocal shares a timestamp with its lead line, the lead wins:
+    /// A backing vocal that is sung into its lead line does not take its place:
     /// otherwise the overlay would show "(oh yeah)" as the current lyric.
     pub fn active(&mut self, lines: &[Line], t_ms: i64) -> Option<usize> {
-        if lines.is_empty() {
-            self.last = None;
-            return None;
-        }
-        if let Some(i) = self.last {
-            if i < lines.len() && lines[i].start_ms <= t_ms {
-                if i + 1 == lines.len() || lines[i + 1].start_ms > t_ms {
-                    let idx = prefer_lead(lines, i);
-                    self.last = Some(idx);
-                    return Some(idx);
-                }
-                if lines[i + 1].start_ms <= t_ms
-                    && (i + 2 == lines.len() || lines[i + 2].start_ms > t_ms)
-                {
-                    let idx = prefer_lead(lines, i + 1);
-                    self.last = Some(idx);
-                    return Some(idx);
-                }
+        self.last = self.started(lines, t_ms);
+        self.last.map(|idx| prefer_lead(lines, idx, t_ms))
+    }
+
+    /// The last line that has started, backing vocal or not.
+    fn started(&self, lines: &[Line], t_ms: i64) -> Option<usize> {
+        let started = |i: usize| lines.get(i).map_or(false, |line| line.start_ms <= t_ms);
+        if let Some(i) = self.last.filter(|i| started(*i)) {
+            if !started(i + 1) {
+                return Some(i);
+            }
+            if !started(i + 2) {
+                return Some(i + 1);
             }
         }
-        let pos = lines.partition_point(|l| l.start_ms <= t_ms);
-        let idx = pos.checked_sub(1).map(|i| prefer_lead(lines, i));
-        self.last = idx;
-        idx
+        lines.partition_point(|l| l.start_ms <= t_ms).checked_sub(1)
     }
 
     /// Line that strictly covers `t_ms`, if any.
@@ -464,16 +457,29 @@ impl Cursor {
     }
 }
 
-/// Walk back over lines that start at the same instant while they are backing
-/// vocals, so the lead line wins a tie.
-fn prefer_lead(lines: &[Line], mut idx: usize) -> usize {
-    while idx > 0
-        && lines[idx].role == Role::Background
-        && lines[idx - 1].start_ms == lines[idx].start_ms
-    {
-        idx -= 1;
+/// The line to show when `idx` was the last one to start.
+///
+/// A backing vocal gives way to the line it accompanies while that one is being
+/// sung, when both start together, and when it does not outlast it. It stands
+/// alone only for the part that sounds after its lead has ended.
+fn prefer_lead(lines: &[Line], idx: usize, t_ms: i64) -> usize {
+    let line = &lines[idx];
+    if line.role != Role::Background {
+        return idx;
     }
-    idx
+    let lead = lines[..idx]
+        .iter()
+        .rposition(|line| line.role != Role::Background);
+    match lead.map(|lead| (lead, &lines[lead])) {
+        Some((index, lead))
+            if t_ms < lead.end_ms
+                || lead.start_ms == line.start_ms
+                || line.end_ms <= lead.end_ms =>
+        {
+            index
+        }
+        _ => idx,
+    }
 }
 
 #[cfg(test)]
@@ -657,6 +663,94 @@ mod tests {
         };
         let mut cursor = lyrics.cursor();
         assert_eq!(cursor.active(&lyrics.lines, 1000), Some(1));
+    }
+
+    /// Lines of `(role, start, end)`.
+    fn lines_of(spans: &[(Role, i64, i64)]) -> Vec<Line> {
+        spans
+            .iter()
+            .map(|&(role, start, end)| {
+                let mut line = Line::plain(role.as_str(), start, end);
+                line.role = role;
+                line
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_backing_vocal_does_not_take_the_place_of_the_line_it_is_sung_into() {
+        let at = |lines: &[Line], t_ms: i64| Cursor::new().active(lines, t_ms);
+
+        // Inside its lead line: the lead stays, and it also stays once both have
+        // ended, where the last line is kept on screen.
+        let inside = lines_of(&[
+            (Role::Lead, 0, 6000),
+            (Role::Background, 2000, 3000),
+            (Role::Background, 4000, 6000),
+            (Role::Lead, 7000, 9000),
+        ]);
+        for t_ms in [0, 1999, 2500, 3500, 5000, 6500, 6999] {
+            assert_eq!(at(&inside, t_ms), Some(0), "at {t_ms} ms");
+        }
+        assert_eq!(at(&inside, 7000), Some(3));
+
+        // Into the gap after it: from the end of the lead on it is the only thing
+        // that is sung, and then the last thing that was.
+        let into_the_gap = lines_of(&[
+            (Role::DuetLeft, 0, 4000),
+            (Role::Background, 3000, 6000),
+            (Role::DuetRight, 7000, 9000),
+        ]);
+        for (t_ms, expected) in [(3500, 0), (4000, 1), (5000, 1), (6500, 1), (7000, 2)] {
+            assert_eq!(at(&into_the_gap, t_ms), Some(expected), "at {t_ms} ms");
+        }
+
+        // On its own there is nothing to give way to.
+        let alone = lines_of(&[(Role::Background, 500, 1000), (Role::Lead, 2000, 3000)]);
+        assert_eq!(at(&alone, 700), Some(0));
+        assert_eq!(at(&alone, 2500), Some(1));
+    }
+
+    #[test]
+    fn any_other_line_takes_over_when_it_starts() {
+        // Two people sing at once, and the one who came in later is done first.
+        let lines = lines_of(&[
+            (Role::DuetLeft, 0, 10_000),
+            (Role::DuetRight, 3_000, 5_000),
+            (Role::Lead, 6_000, 8_000),
+        ]);
+        for (t_ms, expected) in [(2_999, 0), (3_000, 1), (5_500, 1), (6_000, 2), (9_000, 2)] {
+            let active = Cursor::new().active(&lines, t_ms);
+            assert_eq!(active, Some(expected), "at {t_ms} ms");
+        }
+    }
+
+    #[test]
+    fn a_running_cursor_finds_what_a_fresh_one_finds() {
+        let lines = lines_of(&[
+            (Role::Background, 100, 300),
+            (Role::Lead, 400, 900),
+            (Role::Background, 400, 1000),
+            (Role::Background, 400, 1200),
+            (Role::Lead, 1300, 3000),
+            (Role::Background, 1500, 1700),
+            (Role::Background, 2500, 3500),
+            (Role::DuetRight, 3600, 4000),
+            (Role::DuetLeft, 3600, 4100),
+        ]);
+        let mut forward = Cursor::new();
+        for t_ms in (0..4500).step_by(50) {
+            let expected = Cursor::new().active(&lines, t_ms);
+            assert_eq!(forward.active(&lines, t_ms), expected, "at {t_ms} ms");
+        }
+        let mut back = Cursor::new();
+        for t_ms in (0..4500).rev().step_by(170) {
+            let expected = Cursor::new().active(&lines, t_ms);
+            assert_eq!(back.active(&lines, t_ms), expected, "back at {t_ms} ms");
+        }
+        // Other words, shorter than the place the cursor remembers.
+        assert_eq!(forward.active(&lines[..2], 4500), Some(1));
+        assert_eq!(forward.active(&[], 4500), None);
     }
 
     #[test]
