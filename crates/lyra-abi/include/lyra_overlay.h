@@ -45,8 +45,9 @@ extern "C" {
 
 /* Option flags. */
 #define LYRA_FLAG_FOLLOW 1u  /* read the system media session */
-#define LYRA_FLAG_RESOLVE 2u /* look lyrics up (local, cache, LRCLIB) */
+#define LYRA_FLAG_RESOLVE 2u /* look lyrics up (files, caches, then the services) */
 #define LYRA_FLAG_WINDOW 4u  /* present a layered window */
+#define LYRA_FLAG_KEEP_TRANSLATION_LINES 8u /* bilingual pairs stay two lines */
 #define LYRA_FLAG_OFFSCREEN 16u /* no window; frames come from lyra_render_frame */
 
 /*
@@ -62,7 +63,9 @@ extern "C" {
 typedef struct LyraEngine LyraEngine;
 
 /*
- * Event callback, invoked on the runtime thread.
+ * Event callback, invoked on the runtime thread. The warnings of a style package
+ * are the exception: they arrive on the thread that loads it, before
+ * lyra_set_style or lyra_reload_style returns.
  * `json` is UTF-8 and valid only for the duration of the call.
  * Do not call back into this library from the callback.
  */
@@ -88,15 +91,25 @@ typedef struct LyraOptions {
     uint32_t unsung;          /* 0xRRGGBB, 0 keeps the default */
     uint32_t idle;            /* 0xRRGGBB, 0 keeps the default */
     uint32_t font_style;      /* 1 bold, 2 italic, 0 keeps the default */
-    const char *art_path;     /* nullable, UTF-8 image file for the backdrop */
+    const char *art_path;     /* nullable, UTF-8 image file for the backdrop,
+                                 in place of the session's thumbnail */
     uint32_t monitor;         /* monitor index for the window, 0 is the primary */
 } LyraOptions;
 
 uint32_t lyra_abi_version(void);
 
+/*
+ * lyra_destroy stops the engine first, and the DLL may be unloaded afterwards. It
+ * stays in the process when a lookup is still waiting for a server then.
+ */
 LyraEngine *lyra_create(const LyraOptions *options);
 void lyra_destroy(LyraEngine *engine);
 
+/*
+ * An engine that ended by itself, which LYRA_EVENT_STOPPED reports, can be started
+ * again like one that was stopped. The style, its sprites, the lyrics and the
+ * offset last over a stop.
+ */
 int32_t lyra_start(LyraEngine *engine);
 int32_t lyra_stop(LyraEngine *engine);
 int32_t lyra_is_running(LyraEngine *engine);
@@ -115,12 +128,17 @@ int32_t lyra_set_offset_ms(LyraEngine *engine, int64_t offset_ms);
 /*
  * Style packages.
  *
- * A package is a directory (or a style.json path) holding a JSON document and
- * its images; see docs/lyric-style-plan.md. The document is data, never code.
+ * A package is a directory holding a style.json and its images, and `path` is
+ * either of the two; see docs/style-authoring.md. The document is data, never code.
  * Loading parses on the calling thread and returns LYRA_E_INVALID with the reason
  * in lyra_last_error() for a bad package. Fields this build cannot draw are
  * reported as LYRA_EVENT_ERROR events carrying {"message"} rather than failing
  * the load, so a newer package still renders its supported subset.
+ *
+ * The package's font is used unless the options name one. What the options set
+ * explicitly (font, font_px, colours) wins over the package.
+ *
+ * lyra_style_json writes {"name":"..","loaded":true} and a terminating NUL.
  */
 int32_t lyra_set_style(LyraEngine *engine, const char *path);
 int32_t lyra_reload_style(LyraEngine *engine);
@@ -131,17 +149,19 @@ int32_t lyra_style_json(LyraEngine *engine, char *buffer, uint32_t capacity);
  *
  * Premultiplied BGRA, top-down, `width * 4` bytes per row before `stride`.
  * `width` and `height` must be the engine's, and the engine must have been
- * created with LYRA_FLAG_OFFSCREEN. The engine renders on its own tick, so the
- * frame is at most one tick old; `time_ms` is recorded with the frame for callers
- * that pace themselves.
+ * created with LYRA_FLAG_OFFSCREEN, or without LYRA_FLAG_WINDOW. The engine renders
+ * on its own tick, so the frame is at most one tick old. `time_ms` is reserved: pass
+ * -1, it has no effect.
  */
 int32_t lyra_render_frame(LyraEngine *engine, uint32_t width, uint32_t height,
                          int64_t time_ms, uint8_t *bgra, uint32_t stride);
 
 /*
  * Upload a sprite for a style package decoration; `index` is its position in the
- * package's `decorations` array. Bytes are PNG or JPEG and are decoded on the
- * runtime thread. Loading a style clears the table, so upload again after
+ * package's `decorations` array, not counting the ones loading dropped with a
+ * warning, such as a picture named by a path outside the package folder. Bytes
+ * are PNG or JPEG and are decoded on the runtime thread. Uploading works before
+ * lyra_start as well. Loading a style clears the table, so upload again after
  * lyra_reload_style.
  */
 int32_t lyra_set_sprite(LyraEngine *engine, uint32_t index, const uint8_t *bytes,
