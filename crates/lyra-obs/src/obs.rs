@@ -21,11 +21,14 @@ pub const OUTPUT_FLAGS: u32 = 1 << 0;
 /// `enum gs_color_format`
 pub const GS_BGRA: u32 = 5;
 
+/// `LOG_WARNING` from libobs log levels.
+pub const LOG_WARNING: i32 = 200;
+
 /// `LOG_INFO` from libobs log levels: informational, not a problem.
 pub const LOG_INFO: i32 = 300;
 
-/// `LOG_WARNING` from libobs log levels.
-pub const LOG_WARNING: i32 = 200;
+/// `LOG_DEBUG` from libobs log levels: written only with `--verbose`.
+pub const LOG_DEBUG: i32 = 400;
 
 /// `GS_DYNAMIC`: the texture is written from the CPU every frame.
 pub const GS_DYNAMIC: u32 = 1 << 1;
@@ -33,11 +36,15 @@ pub const GS_DYNAMIC: u32 = 1 << 1;
 /// `enum obs_text_type`: OBS_TEXT_DEFAULT
 pub const OBS_TEXT_DEFAULT: u32 = 0;
 
-/// `enum obs_combo_type`: a plain drop-down.
-pub const OBS_COMBO_TYPE_LIST: u32 = 0;
+/// `enum obs_combo_type`: a plain drop-down. 0 is "invalid" in both of these, and
+/// libobs takes no entry for a list like that.
+pub const OBS_COMBO_TYPE_LIST: u32 = 2;
 
 /// `enum obs_combo_format`: the stored value is an integer.
-pub const OBS_COMBO_FORMAT_INT: u32 = 0;
+pub const OBS_COMBO_FORMAT_INT: u32 = 1;
+
+/// `enum obs_combo_format`: the stored value is a string.
+pub const OBS_COMBO_FORMAT_STRING: u32 = 3;
 
 pub type GetNameFn = unsafe extern "C" fn(*mut c_void) -> *const c_char;
 pub type CreateFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
@@ -120,7 +127,11 @@ extern "C" {
     pub fn obs_data_set_default_int(settings: *mut c_void, name: *const c_char, value: i64);
     pub fn obs_data_get_int(settings: *mut c_void, name: *const c_char) -> i64;
     pub fn obs_data_set_default_bool(settings: *mut c_void, name: *const c_char, value: bool);
+    pub fn obs_data_set_bool(settings: *mut c_void, name: *const c_char, value: bool);
     pub fn obs_data_get_bool(settings: *mut c_void, name: *const c_char) -> bool;
+
+    /// Whether the user set this value, as opposed to it being the default.
+    pub fn obs_data_has_user_value(settings: *mut c_void, name: *const c_char) -> bool;
     pub fn obs_data_set_default_string(
         settings: *mut c_void,
         name: *const c_char,
@@ -160,6 +171,7 @@ extern "C" {
     pub fn obs_data_set_string(data: *mut c_void, name: *const c_char, value: *const c_char);
     pub fn obs_data_set_int(data: *mut c_void, name: *const c_char, value: i64);
     pub fn obs_data_set_default_obj(settings: *mut c_void, name: *const c_char, value: *mut c_void);
+    pub fn obs_data_set_obj(settings: *mut c_void, name: *const c_char, value: *mut c_void);
     pub fn obs_data_get_obj(settings: *mut c_void, name: *const c_char) -> *mut c_void;
 
     /// `OBS_COMBO_TYPE_LIST`, for a plain drop-down.
@@ -175,6 +187,11 @@ extern "C" {
         property: *mut c_void,
         name: *const c_char,
         value: i64,
+    ) -> usize;
+    pub fn obs_property_list_add_string(
+        property: *mut c_void,
+        name: *const c_char,
+        value: *const c_char,
     ) -> usize;
 
     /// A button that runs callback, with the source passed back as its data.
@@ -224,4 +241,18 @@ extern "C" {
         callback: AudioOutputCallback,
         param: *mut c_void,
     );
+}
+
+/// `log_handler_t`. A `va_list` points to the first argument.
+#[cfg(test)]
+pub type LogHandler = unsafe extern "C" fn(i32, *const c_char, *const *const c_char, *mut c_void);
+
+// What a dialog would show and what the log would say, for the tests.
+#[cfg(test)]
+extern "C" {
+    pub fn base_set_log_handler(handler: LogHandler, param: *mut c_void);
+    pub fn obs_properties_get(props: *mut c_void, name: *const c_char) -> *mut c_void;
+    pub fn obs_property_list_item_count(property: *mut c_void) -> usize;
+    pub fn obs_property_list_item_int(property: *mut c_void, index: usize) -> i64;
+    pub fn obs_property_list_item_string(property: *mut c_void, index: usize) -> *const c_char;
 }
