@@ -1,10 +1,11 @@
 //! Command line preview for the lyric pipeline.
 //!
 //! ```text
-//! lyr <file>                 list every line with its timing
-//! lyr <file> --at 12345      show the frame at 12.345 s
-//! lyr <file> --at 12345 --digest
-//! lyr <file> --play          drive the media clock in real time
+//! lyra-cli <file>                 list every line with its timing
+//! lyra-cli <file> --at 12345      show the frame at 12.345 s
+//! lyra-cli <file> --at 12345 --digest
+//! lyra-cli <file> --play          drive the media clock in real time
+//! lyra-cli <file> --follow        follow what is playing
 //! ```
 //!
 //! `--offset` overrides any `[offset:]` tag, positive values shift lyrics
@@ -25,7 +26,7 @@ const HEIGHT: u32 = 1080;
 struct Args {
     path: String,
     at: Option<i64>,
-    offset: i64,
+    offset: Option<i64>,
     digest: bool,
     play: bool,
     follow: bool,
@@ -53,7 +54,11 @@ fn main() -> ExitCode {
     };
 
     let format = lyra_parse::detect(&text);
-    let lyrics = match lyra_parse::parse_with_offset(&text, args.offset) {
+    let parsed = match args.offset {
+        Some(offset) => lyra_parse::parse_with_offset(&text, offset),
+        None => lyra_parse::parse(&text),
+    };
+    let lyrics = match parsed {
         Ok(lyrics) => lyrics,
         Err(err) => {
             eprintln!("error: {} ({})", err, format.as_str());
@@ -87,7 +92,7 @@ fn parse_args() -> Result<Option<Args>, String> {
     let mut out = Args {
         path,
         at: None,
-        offset: 0,
+        offset: None,
         digest: false,
         play: false,
         follow: false,
@@ -112,9 +117,11 @@ fn parse_args() -> Result<Option<Args>, String> {
                 let value = collected
                     .get(i + 1)
                     .ok_or("--offset needs a millisecond value")?;
-                out.offset = value
-                    .parse()
-                    .map_err(|_| format!("bad --offset value: {value}"))?;
+                out.offset = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("bad --offset value: {value}"))?,
+                );
                 i += 2;
             }
             "--seconds" => {
@@ -145,7 +152,9 @@ fn parse_args() -> Result<Option<Args>, String> {
 }
 
 fn usage() {
-    println!("usage: lyr <lyrics-file> [--at MS] [--offset MS] [--digest] [--play] [--follow]");
+    println!(
+        "usage: lyra-cli <lyrics-file> [--at MS] [--offset MS] [--digest] [--play] [--follow]"
+    );
     println!();
     println!("  --at MS       render the frame at the given millisecond");
     println!("  --offset MS   override the file offset, positive shifts lyrics earlier");

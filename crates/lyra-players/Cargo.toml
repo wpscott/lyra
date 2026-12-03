@@ -5,12 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Reads a playhead from NetEase and KuGou process memory"
 
-[lib]
-crate-type = ["rlib", "cdylib"]
-
 [features]
 # The C entry points used to drive the readers from a host that already has
-# process access. Off by default so they never reach a shipped DLL.
+# process access. Off by default so they never reach a shipped DLL. To build one:
+# cargo rustc -p lyra-players --lib --features probe-ffi --crate-type cdylib
 probe-ffi = []
 
 [dependencies]

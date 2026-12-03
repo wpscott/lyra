@@ -1,18 +1,22 @@
 //! Render one lyric frame to a PNG.
 //!
 //! ```text
-//! lyra-demo <lyrics-file> [--at MS] [--out frame.png] [--width 1280] [--height 720] [--font PATH]
+//! lyra-demo <lyrics-file> [--at MS] [--out frame.png] [--width 1280] [--height 720] [--style PACKAGE]
 //! ```
 //!
 //! This is the visual inspection tool: it builds the same scene the overlay
 //! would, rasterises it with the same code, and writes the result. It is also
 //! the cheapest way to see a regression, since the output can be diffed.
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lyra_clock::MediaClock;
+use lyra_parse::Lyrics;
 use lyra_render::{FontSource, Renderer};
 use lyra_scene::{Align, Builder, Color, Shadow, Theme};
+use lyra_style::Style;
 
 struct Args {
     path: Option<String>,
@@ -60,113 +64,91 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
 
+fn run(args: &Args) -> Result<(), String> {
     if let Some(path) = &args.spectrum {
-        return match write_spectrum(path, args.width, args.height, args.spectrum_style) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("error: {message}");
-                ExitCode::from(1)
-            }
-        };
+        return write_spectrum(path, args.width, args.height, args.spectrum_style);
     }
 
-    let auto = args.path.is_none();
-    if auto && !(args.window && args.follow) {
-        eprintln!("error: a lyrics file is required unless --window --follow is used");
-        return ExitCode::from(2);
-    }
     let lyrics = match &args.path {
         Some(path) => {
-            let text = match std::fs::read_to_string(path) {
-                Ok(text) => text,
-                Err(err) => {
-                    eprintln!("error: cannot read {path}: {err}");
-                    return ExitCode::from(1);
-                }
-            };
+            let text = std::fs::read_to_string(path)
+                .map_err(|err| format!("cannot read {path}: {err}"))?;
             let options = lyra_parse::ParseOptions {
                 merge_translations: !args.no_translations,
             };
-            match lyra_parse::parse_with_options(&text, lyra_parse::detect(&text), options) {
-                Ok(lyrics) => lyrics,
-                Err(err) => {
-                    eprintln!("error: {err}");
-                    return ExitCode::from(1);
-                }
-            }
+            lyra_parse::parse_with_options(&text, lyra_parse::detect(&text), options)
+                .map_err(|err| err.to_string())?
         }
         // Auto mode starts with nothing and fills in per track.
         None => lyra_parse::Lyrics::new(),
     };
 
-    // A style may name the family and weight, so read it before the font is
-    // built; the explicit flags still win.
-    let style = match &args.style {
-        Some(path) => match lyra_style::Style::from_path(path) {
-            Ok(style) => {
-                for warning in &style.warnings {
-                    eprintln!("style: {warning}");
-                }
-                Some(style)
-            }
-            Err(err) => {
-                eprintln!("error: {err}");
-                return ExitCode::from(1);
-            }
-        },
-        None => None,
-    };
-    let style_family = style.as_ref().and_then(|style| style.text.family.clone());
-    let style_bold = style.as_ref().map(|style| style.text.bold).unwrap_or(false);
-    let style_italic = style
-        .as_ref()
-        .map(|style| style.text.italic)
-        .unwrap_or(false);
-
-    let source = match (
-        &args.font,
-        args.font_family.as_ref().or(style_family.as_ref()),
-    ) {
-        (Some(path), _) => FontSource::new(path),
-        (None, Some(family)) => {
-            match FontSource::styled(
-                family,
-                args.font_bold || style_bold,
-                args.font_italic || style_italic,
-            ) {
-                Some(source) => source,
-                None => {
-                    eprintln!("error: no font family {family:?} on this machine");
-                    return ExitCode::from(1);
+    let package = args.style.as_deref().map(Package::read).transpose()?;
+    let style = package.as_ref().map(|package| &package.style);
+    let mut renderer = Renderer::new(args.width, args.height, &font_for(args, style)?)?;
+    if let Some(package) = &package {
+        package.show_pictures(&mut renderer);
+    }
+    if let Some(path) = &args.art {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                if !renderer.set_artwork(Some(&bytes)) {
+                    eprintln!("error: cannot decode artwork {path}");
                 }
             }
+            Err(err) => eprintln!("error: cannot read artwork {path}: {err}"),
         }
-        (None, None) => match FontSource::system() {
-            Some(source) => source,
-            None => {
-                eprintln!("error: no system font found, pass --font or --font-family");
-                return ExitCode::from(1);
-            }
-        },
-    };
+    }
+    let theme = theme_for(args, style, &renderer)?;
 
-    let mut renderer = match Renderer::new(args.width, args.height, &source) {
-        Ok(renderer) => renderer,
-        Err(message) => {
-            eprintln!("error: {message}");
-            return ExitCode::from(1);
+    if args.window {
+        return run_window(args, style, lyrics, renderer, theme);
+    }
+    if let Some(frames) = args.bench {
+        bench(args, frames, &lyrics, &mut renderer, &theme);
+        return Ok(());
+    }
+    write_frame(args, &lyrics, &mut renderer, &theme)?;
+    if let (true, Some(path)) = (args.watch, &args.style) {
+        watch(args, path, &lyrics, &mut renderer);
+    }
+    Ok(())
+}
+
+/// The package that `--style` names, and the folder its pictures are in.
+struct Package {
+    style: Style,
+    folder: PathBuf,
+}
+
+impl Package {
+    /// The path is the package's folder or its `style.json`.
+    fn read(path: &str) -> Result<Self, String> {
+        let style = Style::from_path(path).map_err(|err| err.message)?;
+        for warning in &style.warnings {
+            eprintln!("style: {warning}");
         }
-    };
-    // A package's decorations are files next to its style.json; the renderer
-    // resolves them by the index the style gave them.
-    if let (Some(path), Some(style)) = (&args.style, &style) {
-        let directory = std::path::Path::new(path)
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        for (index, image) in style.image_files().iter().enumerate() {
-            let file = directory.join(image);
+        Ok(Self {
+            style,
+            folder: package_folder(path),
+        })
+    }
+
+    /// A package's decorations are files next to its style.json; the renderer
+    /// resolves them by the index the style gave them.
+    fn show_pictures(&self, renderer: &mut Renderer) {
+        renderer.clear_sprites();
+        for (index, image) in self.style.image_files().iter().enumerate() {
+            let file = self.folder.join(image);
             match std::fs::read(&file) {
                 Ok(bytes) => {
                     if !renderer.set_sprite(index, &bytes) {
@@ -177,13 +159,64 @@ fn main() -> ExitCode {
             }
         }
     }
+}
 
-    let theme = if args.window {
+fn package_folder(path: &str) -> PathBuf {
+    let path = Path::new(path);
+    match path.parent() {
+        Some(parent) if !path.is_dir() => parent.to_path_buf(),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Changes when a file in the folder does.
+fn stamp(folder: &Path) -> u64 {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    files.fold(0, |stamp: u64, entry| {
+        let Ok(meta) = entry.metadata() else {
+            return stamp;
+        };
+        let modified = meta.modified().ok();
+        let age = modified.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        stamp.wrapping_add(age.unwrap_or_default().as_nanos() as u64 ^ meta.len())
+    })
+}
+
+/// The font that the options or the package name. The options win.
+fn font_for(args: &Args, style: Option<&Style>) -> Result<FontSource, String> {
+    let text = style.map(|style| &style.text);
+    let bold = args.font_bold || text.map_or(false, |text| text.bold);
+    let italic = args.font_italic || text.map_or(false, |text| text.italic);
+    let source = match (&args.font, &args.font_family) {
+        (Some(path), _) => FontSource::new(path),
+        (None, Some(family)) => FontSource::styled(family, bold, italic)
+            .ok_or_else(|| format!("no font family {family:?} on this machine"))?,
+        (None, None) => {
+            // Like the overlay, a package whose family is missing is still drawn.
+            let named = text.and_then(|text| text.family.as_deref());
+            let named = named.and_then(|family| {
+                let source = FontSource::styled(family, bold, italic);
+                if source.is_none() {
+                    eprintln!("style: no font family {family:?} on this machine");
+                }
+                source
+            });
+            named
+                .or_else(|| FontSource::system_styled(bold, italic))
+                .ok_or("no system font found, pass --font or --font-family")?
+        }
+    };
+    Ok(source.with_fallback(text.and_then(|text| text.fallback_family.as_deref())))
+}
+
+/// How the words look: the demo's own defaults, then the package, and then the
+/// single options, which win. The accent comes from the picture the renderer shows.
+fn theme_for(args: &Args, style: Option<&Style>, renderer: &Renderer) -> Result<Theme, String> {
+    let mut theme = if args.window {
         Theme {
-            font_px: (args.height as f32 * 0.11).clamp(28.0, 120.0),
             backdrop: None,
             align: Align::Center,
-            ..Theme::default()
+            ..Theme::sized((args.height as f32 * 0.11).clamp(28.0, 120.0))
         }
     } else {
         // A default dark panel would hide the artwork, so the panel only
@@ -195,7 +228,6 @@ fn main() -> ExitCode {
             _ => Color::rgba(0.035, 0.045, 0.075, 0.94),
         };
         Theme {
-            font_px: (args.height as f32 * 0.078).clamp(24.0, 96.0),
             backdrop: Some(panel),
             align: Align::Center,
             shadow: if args.shadow == "none" {
@@ -203,16 +235,14 @@ fn main() -> ExitCode {
             } else {
                 Some(Shadow::default())
             },
-            ..Theme::default()
+            ..Theme::sized((args.height as f32 * 0.078).clamp(24.0, 96.0))
         }
     };
-
-    let mut theme = theme;
-    if let Some(style) = &style {
+    if let Some(style) = style {
         style.apply_to(&mut theme);
     }
     if let Some(px) = args.font_px {
-        theme.font_px = px.clamp(8.0, 400.0);
+        theme.resize_text(px.clamp(8.0, 400.0));
     }
     for (value, target) in [
         (&args.sung, &mut theme.sung),
@@ -220,13 +250,8 @@ fn main() -> ExitCode {
         (&args.idle, &mut theme.idle),
     ] {
         if let Some(text) = value {
-            match parse_hex_color(text) {
-                Some(color) => *target = color,
-                None => {
-                    eprintln!("error: {text:?} is not a 0xRRGGBB or #RRGGBB colour");
-                    return ExitCode::from(1);
-                }
-            }
+            *target = parse_hex_color(text)
+                .ok_or_else(|| format!("{text:?} is not a 0xRRGGBB or #RRGGBB colour"))?;
         }
     }
     if let Some(feather) = args.feather {
@@ -235,137 +260,27 @@ fn main() -> ExitCode {
     if let Some(glow) = args.glow {
         theme.glow = glow.clamp(0.0, 1.0);
     }
-
-    if args.window {
-        return match run_window(
-            lyrics,
-            &source,
-            RunOptions {
-                width: args.width,
-                height: args.height,
-                theme,
-                seconds: args.seconds,
-                follow: args.follow,
-                auto,
-                cache_dir: args.cache.as_deref(),
-                library_dir: args.library.as_deref(),
-                art: args.art.as_deref(),
-                monitor: args.monitor,
-                accent: args.accent,
-                frame: args.frame.as_deref(),
-                frame_at: args.frame_at,
-            },
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("error: {message}");
-                ExitCode::from(1)
-            }
-        };
-    }
-
-    if let Some(path) = &args.art {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                if !renderer.set_artwork(Some(&bytes)) {
-                    eprintln!("error: cannot decode artwork {path}");
-                }
-            }
-            Err(err) => eprintln!("error: cannot read artwork {path}: {err}"),
-        }
-    }
-
     if args.accent {
-        if let Some(colour) = renderer.accent() {
-            theme.sung = colour;
-        }
+        theme.sung = renderer.accent().unwrap_or(theme.sung);
     }
+    Ok(theme)
+}
 
-    if let Some(frames) = args.bench {
-        let metrics = renderer.metrics();
-        let builder = Builder::new(&lyrics, &theme, &metrics, args.width, args.height)
-            .with_notice(args.notice.as_deref());
-        let mut cursor = lyrics.cursor();
-        let mut samples = Vec::with_capacity(frames as usize);
-        for frame in 0..frames {
-            let t = args.at + (frame as i64) * 16;
-            let start = std::time::Instant::now();
-            let scene = builder.build(t, &mut cursor);
-            renderer.render(&scene);
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let mean: f64 = samples.iter().sum::<f64>() / samples.len() as f64;
-        let p95 = samples[((samples.len() as f64 * 0.95) as usize).min(samples.len() - 1)];
-        println!(
-            "bench {}x{}: {:.2} ms mean, {:.2} ms p95, {:.2} ms max, {:.0} fps  ({})",
-            args.width,
-            args.height,
-            mean,
-            p95,
-            samples[samples.len() - 1],
-            1000.0 / mean,
-            if renderer.has_artwork() {
-                "artwork"
-            } else {
-                "no artwork"
-            }
-        );
-        return ExitCode::SUCCESS;
-    }
-
+/// Draw the moment `--at` names and write it to the file `--out` names.
+fn write_frame(
+    args: &Args,
+    lyrics: &Lyrics,
+    renderer: &mut Renderer,
+    theme: &Theme,
+) -> Result<(), String> {
     let metrics = renderer.metrics();
-    let builder = Builder::new(&lyrics, &theme, &metrics, args.width, args.height)
-        .with_notice(args.notice.as_deref());
-    let mut cursor = lyrics.cursor();
-    let scene = builder.build(args.at, &mut cursor);
+    let scene = Builder::new(lyrics, theme, &metrics, args.width, args.height)
+        .with_notice(args.notice.as_deref())
+        .build(args.at, &mut lyrics.cursor());
     renderer.render(&scene);
-
-    if args.watch {
-        let Some(style_path) = args.style.as_deref() else {
-            eprintln!("error: --watch needs --style: there is nothing else to watch");
-            return ExitCode::from(1);
-        };
-        let directory = std::path::Path::new(style_path)
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        let deadline = std::time::Instant::now()
-            + std::time::Duration::from_secs(args.seconds.unwrap_or(600).max(1));
-        let mut last = package_stamp(style_path, &directory);
-        println!("watching {style_path}, writing {} on change", args.out);
-        while std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            let stamp = package_stamp(style_path, &directory);
-            if stamp == last {
-                continue;
-            }
-            last = stamp;
-            match reload_style(style_path, &directory, &mut renderer, &mut theme) {
-                Ok(()) => {
-                    let scene = Builder::new(&lyrics, &theme, &metrics, args.width, args.height)
-                        .with_notice(args.notice.as_deref())
-                        .build(args.at, &mut cursor);
-                    renderer.render(&scene);
-                    let rgba = renderer.canvas().to_rgba();
-                    match lyra_render::png::write_file(&args.out, args.width, args.height, &rgba) {
-                        Ok(()) => {
-                            println!("re-rendered {} ({} glyphs)", args.out, scene.glyph_count())
-                        }
-                        Err(err) => eprintln!("error: cannot write {}: {err}", args.out),
-                    }
-                }
-                Err(message) => eprintln!("error: {message}"),
-            }
-        }
-        return ExitCode::SUCCESS;
-    }
     let rgba = renderer.canvas().to_rgba();
-    if let Err(err) = lyra_render::png::write_file(&args.out, args.width, args.height, &rgba) {
-        eprintln!("error: cannot write {}: {err}", args.out);
-        return ExitCode::from(1);
-    }
-
+    lyra_render::png::write_file(&args.out, args.width, args.height, &rgba)
+        .map_err(|err| format!("cannot write {}: {err}", args.out))?;
     println!(
         "wrote {} ({}x{}, {} glyphs, line {:?})",
         args.out,
@@ -374,51 +289,70 @@ fn main() -> ExitCode {
         scene.glyph_count(),
         scene.line_index
     );
-    ExitCode::SUCCESS
-}
-
-/// Last-modified stamp of a package: the manifest and every file beside it.
-fn package_stamp(style_path: &str, directory: &std::path::Path) -> u64 {
-    let mut stamp = 0u64;
-    let mut fold = |path: &std::path::Path| {
-        if let Ok(meta) = std::fs::metadata(path) {
-            if let Ok(modified) = meta.modified() {
-                if let Ok(age) = modified.duration_since(std::time::UNIX_EPOCH) {
-                    stamp = stamp.wrapping_add(age.as_nanos() as u64 ^ meta.len());
-                }
-            }
-        }
-    };
-    fold(std::path::Path::new(style_path));
-    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
-        fold(&entry.path());
-    }
-    stamp
-}
-
-/// Re-read a package after it changed on disk.
-fn reload_style(
-    style_path: &str,
-    directory: &std::path::Path,
-    renderer: &mut Renderer,
-    theme: &mut Theme,
-) -> Result<(), String> {
-    let style = lyra_style::Style::from_path(style_path).map_err(|err| err.message)?;
-    style.apply_to(theme);
-    renderer.clear_sprites();
-    for (index, image) in style.image_files().iter().enumerate() {
-        let file = directory.join(image);
-        match std::fs::read(&file) {
-            Ok(bytes) => {
-                if !renderer.set_sprite(index, &bytes) {
-                    return Err(format!("{} did not decode", file.display()));
-                }
-            }
-            Err(err) => return Err(format!("cannot read {}: {err}", file.display())),
-        }
-    }
     Ok(())
 }
+
+/// Write the frame again whenever a file of the package changes.
+fn watch(args: &Args, path: &str, lyrics: &Lyrics, renderer: &mut Renderer) {
+    let deadline = Instant::now() + Duration::from_secs(args.seconds.unwrap_or(600).max(1));
+    println!("watching {path}, writing {} on change", args.out);
+    let mut redraw = || {
+        let package = Package::read(path)?;
+        let style = Some(&package.style);
+        renderer.set_font(&font_for(args, style)?)?;
+        package.show_pictures(renderer);
+        let theme = theme_for(args, style, renderer)?;
+        write_frame(args, lyrics, renderer, &theme)
+    };
+    let folder = package_folder(path);
+    let mut drawn = stamp(&folder);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(250));
+        let now = stamp(&folder);
+        if now == drawn {
+            continue;
+        }
+        drawn = now;
+        // A package in the middle of an edit: the picture stays as it is.
+        if let Err(message) = redraw() {
+            eprintln!("error: {message}");
+        }
+    }
+}
+
+/// What a frame costs.
+fn bench(args: &Args, frames: u32, lyrics: &Lyrics, renderer: &mut Renderer, theme: &Theme) {
+    let metrics = renderer.metrics();
+    let builder = Builder::new(lyrics, theme, &metrics, args.width, args.height)
+        .with_notice(args.notice.as_deref());
+    let mut cursor = lyrics.cursor();
+    let mut samples = Vec::with_capacity(frames as usize);
+    for frame in 0..frames.max(1) {
+        let t = args.at + (frame as i64) * 16;
+        let start = Instant::now();
+        let scene = builder.build(t, &mut cursor);
+        renderer.render(&scene);
+        samples.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mean: f64 = samples.iter().sum::<f64>() / samples.len() as f64;
+    let p95 = samples[((samples.len() as f64 * 0.95) as usize).min(samples.len() - 1)];
+    println!(
+        "bench {}x{}: {:.2} ms mean, {:.2} ms p95, {:.2} ms max, {:.0} fps  ({})",
+        args.width,
+        args.height,
+        mean,
+        p95,
+        samples[samples.len() - 1],
+        1000.0 / mean,
+        if renderer.has_artwork() {
+            "artwork"
+        } else {
+            "no artwork"
+        }
+    );
+}
+
 /// `0xRRGGBB` or `#RRGGBB`.
 fn parse_hex_color(text: &str) -> Option<Color> {
     let hex = text.trim().trim_start_matches("0x").trim_start_matches('#');
@@ -439,12 +373,19 @@ fn parse_args() -> Result<Option<Args>, String> {
     let path = match args.peek() {
         Some(first) if !first.starts_with('-') => Some(args.next().unwrap()),
         Some(first) if first == "--help" || first == "-h" => {
-            println!("usage: lyra-demo [lyrics-file] [--at MS] [--out PNG] [--width N] [--height N] [--font PATH]");
-            println!();
             println!(
-                "       [--art PATH] [--notice TEXT] [--backdrop light|dark|none] [--shadow none]"
+                "usage: lyra-demo [lyrics-file] [--at MS] [--out PNG] [--width N] [--height N]"
             );
-            println!("       [--window [--follow [--seconds N]]] [--cache DIR] [--library DIR] [--bench N]");
+            println!("       [--style PACKAGE [--watch [--seconds N]]] [--font PATH] [--font-family NAME]");
+            println!("       [--font-weight bold] [--font-style italic] [--font-size PX]");
+            println!(
+                "       [--sung RRGGBB] [--unsung RRGGBB] [--idle RRGGBB] [--feather F] [--glow F]"
+            );
+            println!("       [--art PATH [--accent]] [--notice TEXT] [--no-translations]");
+            println!("       [--backdrop light|dark|none] [--shadow none] [--bench N]");
+            println!("       [--window [--follow] [--seconds N] [--monitor N]]");
+            println!("       [--cache DIR] [--library DIR] [--frame PNG [--frame-at SECONDS]]");
+            println!("       lyra-demo --spectrum PNG [--spectrum-style 0-8]");
             println!();
             println!("without a file, --window --follow resolves lyrics for the playing track");
             return Ok(None);
@@ -681,15 +622,18 @@ fn parse_args() -> Result<Option<Args>, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    let follows = out.window && out.follow;
+    if out.path.is_none() && !follows && out.spectrum.is_none() {
+        return Err("a lyrics file is required unless --window --follow is used".to_string());
+    }
+    if out.watch && out.style.is_none() {
+        return Err("--watch needs --style: there is nothing else to watch".to_string());
+    }
     Ok(Some(out))
 }
 
-/// Live overlay: build, rasterise and present a frame roughly 60 times a second.
-///
-/// With `auto`, lyrics for the playing track are looked up on a worker thread so
-/// a network round trip never stalls the frame.
-#[cfg(windows)]
 /// What the overlay should say while it has nothing to show.
+#[cfg(windows)]
 #[derive(Clone, Copy, PartialEq)]
 enum Lookup {
     Idle,
@@ -698,6 +642,7 @@ enum Lookup {
     Found,
 }
 
+#[cfg(windows)]
 impl Lookup {
     fn notice(self) -> Option<&'static str> {
         match self {
@@ -709,70 +654,27 @@ impl Lookup {
     }
 }
 
-/// Everything the window run needs beyond the lyrics and the font.
-struct RunOptions<'a> {
-    width: u32,
-    height: u32,
-    theme: Theme,
-    seconds: Option<u64>,
-    follow: bool,
-    auto: bool,
-    cache_dir: Option<&'a str>,
-    library_dir: Option<&'a str>,
-    art: Option<&'a str>,
-    monitor: u32,
-    accent: bool,
-    frame: Option<&'a str>,
-    frame_at: u64,
-}
-
+/// Live overlay: build, rasterise and present a frame roughly 60 times a second.
+///
+/// Without a lyrics file, the words of the playing track are looked up on a worker
+/// thread, so a network round trip never stalls the frame.
+#[cfg(windows)]
 fn run_window(
-    mut lyrics: lyra_parse::Lyrics,
-    source: &FontSource,
-    options: RunOptions<'_>,
+    args: &Args,
+    style: Option<&Style>,
+    mut lyrics: Lyrics,
+    mut renderer: Renderer,
+    mut theme: Theme,
 ) -> Result<(), String> {
-    let RunOptions {
-        width,
-        height,
-        theme,
-        seconds,
-        follow,
-        auto,
-        cache_dir,
-        library_dir,
-        art,
-        monitor,
-        accent,
-        frame,
-        frame_at,
-    } = options;
     use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::{Duration, Instant};
 
     use lyra_render::window::Overlay;
     use lyra_resolve::{Resolver, TrackKey};
-    use lyra_smtc::{age_us_from, filetime_now, Event, Watcher};
+    use lyra_smtc::{age_us_from, filetime_now, Event, Watcher, COVER_WAIT};
 
-    let mut renderer = Renderer::new(width, height, source)?;
-
-    if let Some(path) = art {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                if !renderer.set_artwork(Some(&bytes)) {
-                    eprintln!("error: cannot decode artwork {path}");
-                }
-            }
-            Err(err) => eprintln!("error: cannot read artwork {path}: {err}"),
-        }
-    }
-    let mut theme = theme;
-    if accent {
-        if let Some(colour) = renderer.accent() {
-            theme.sung = colour;
-        }
-    }
-
-    let overlay = Overlay::on_monitor(width, height, 0.55, monitor)?;
+    let (width, height, follow) = (args.width, args.height, args.follow);
+    let auto = args.path.is_none();
+    let overlay = Overlay::on_monitor(width, height, 0.55, args.monitor)?;
     let clock = MediaClock::new();
     let mut lookup = if follow { Lookup::Idle } else { Lookup::Found };
 
@@ -787,16 +689,16 @@ fn run_window(
         None
     };
 
-    // Resolution runs off the render thread; the channel carries one lookup at a
-    // time, which is all a track change needs.
+    // Resolution runs off the render thread. Each result says which track it was
+    // for, since the player may have moved on by the time it arrives.
     let (request_tx, request_rx) = mpsc::channel::<TrackKey>();
-    let (result_tx, result_rx) = mpsc::channel::<Option<lyra_resolve::Resolved>>();
+    let (result_tx, result_rx) = mpsc::channel::<(TrackKey, Option<lyra_resolve::Resolved>)>();
     if auto {
         let mut resolver = Resolver::new().with_network();
-        if let Some(dir) = cache_dir {
+        if let Some(dir) = &args.cache {
             resolver = resolver.with_cache_dir(dir);
         }
-        if let Some(dir) = library_dir {
+        if let Some(dir) = &args.library {
             resolver = resolver.with_local_dir(dir);
         }
         match &resolver.cache_dir {
@@ -806,7 +708,12 @@ fn run_window(
         std::thread::Builder::new()
             .name("lyra-resolve".into())
             .spawn(move || {
-                while let Ok(key) = request_rx.recv() {
+                while let Ok(mut key) = request_rx.recv() {
+                    // Skipping through a playlist queues a request per song, and
+                    // only the last one is still wanted.
+                    while let Ok(newer) = request_rx.try_recv() {
+                        key = newer;
+                    }
                     let found = match resolver.resolve(&key) {
                         Ok(found) => found,
                         Err(err) => {
@@ -814,7 +721,7 @@ fn run_window(
                             None
                         }
                     };
-                    if result_tx.send(found).is_err() {
+                    if result_tx.send((key, found)).is_err() {
                         break;
                     }
                 }
@@ -823,13 +730,19 @@ fn run_window(
     }
 
     let metrics = renderer.metrics();
-    let deadline = seconds.map(|s| Instant::now() + Duration::from_secs(s));
+    let deadline = args
+        .seconds
+        .map(|seconds| Instant::now() + Duration::from_secs(seconds));
     let started = Instant::now();
     let mut cursor = lyrics.cursor();
     let mut last_key: Option<TrackKey> = None;
+    // The picture from `--art` stays, whatever the player shows.
+    let own_artwork = renderer.has_artwork();
+    // When the cover of the song before goes, should no new one come.
+    let mut cover_expires: Option<Instant> = None;
 
     println!(
-        "overlay running{}, press Esc to stop",
+        "overlay running{}, press Esc in this console to stop",
         if follow {
             " (following the media session)"
         } else {
@@ -837,7 +750,7 @@ fn run_window(
         }
     );
     loop {
-        if !overlay.pump() {
+        if !overlay.pump() || escape_pressed() {
             break;
         }
         if let Some(deadline) = deadline {
@@ -854,28 +767,34 @@ fn run_window(
                         &info.title
                     };
                     println!("now playing: {title} / {}", info.artist);
-                    if auto {
-                        let key = TrackKey {
-                            title: info.title.clone(),
-                            artist: info.artist.clone(),
-                            album: info.album.clone(),
-                            duration_ms: info.duration_ms,
-                        };
-                        if last_key.as_ref() != Some(&key) {
-                            last_key = Some(key.clone());
-                            // The previous song's words must not stay on screen
-                            // while the new track is looked up.
-                            lyrics = lyra_parse::Lyrics::new();
+                    let key = TrackKey {
+                        title: info.title.clone(),
+                        artist: info.artist.clone(),
+                        album: info.album.clone(),
+                        duration_ms: info.duration_ms,
+                    };
+                    let known = last_key.as_ref() == Some(&key);
+                    let same_song = last_key.map_or(false, |last| last.same_song(&key));
+                    last_key = Some(key.clone());
+                    if !same_song {
+                        cover_expires = Some(Instant::now() + COVER_WAIT);
+                    }
+                    if auto && !known {
+                        // The previous song's words must not stay on screen while
+                        // the new track is looked up. Those of a song whose length
+                        // only came late do.
+                        if !same_song {
+                            lyrics = Lyrics::new();
                             cursor = lyrics.cursor();
-                            lookup = if key.is_usable() {
-                                Lookup::Looking
-                            } else {
-                                Lookup::Idle
-                            };
-                            if key.is_usable() {
-                                println!("looking up lyrics for {} - {}", key.artist, key.title);
-                                let _ = request_tx.send(key);
-                            }
+                        }
+                        lookup = if key.is_usable() {
+                            Lookup::Looking
+                        } else {
+                            Lookup::Idle
+                        };
+                        if key.is_usable() {
+                            println!("looking up lyrics for {} - {}", key.artist, key.title);
+                            let _ = request_tx.send(key);
                         }
                     }
                 }
@@ -890,19 +809,36 @@ fn run_window(
                 }
                 Ok(Event::Closed) => {
                     println!("session closed");
-                    lookup = Lookup::Idle;
+                    last_key = None;
+                    cover_expires = Some(Instant::now() + COVER_WAIT);
+                    if auto {
+                        lyrics = Lyrics::new();
+                        cursor = lyrics.cursor();
+                        lookup = Lookup::Idle;
+                    }
                 }
+                Ok(Event::Artwork { .. }) if own_artwork => {}
                 Ok(Event::Artwork { id, bytes }) => {
                     if !renderer.set_artwork(Some(&bytes)) {
                         eprintln!("artwork for {id} did not decode ({} bytes)", bytes.len());
                     }
+                    cover_expires = None;
+                    theme = theme_for(args, style, &renderer)?;
                 }
                 Ok(Event::Error(message)) => eprintln!("watcher: {message}"),
                 Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {}
             }
         }
+        if !own_artwork && cover_expires.map_or(false, |at| Instant::now() >= at) {
+            cover_expires = None;
+            renderer.set_artwork(None);
+            theme = theme_for(args, style, &renderer)?;
+        }
 
-        while let Ok(found) = result_rx.try_recv() {
+        while let Ok((key, found)) = result_rx.try_recv() {
+            if !key.still_answers(last_key.as_ref(), found.is_some()) {
+                continue;
+            }
             match found {
                 Some(found) => {
                     println!(
@@ -920,6 +856,10 @@ fn run_window(
                 }
                 None => {
                     println!("no synced lyrics found");
+                    // Words from a lookup made before the length was known were
+                    // for another recording.
+                    lyrics = Lyrics::new();
+                    cursor = lyrics.cursor();
                     lookup = Lookup::Missing;
                 }
             }
@@ -935,8 +875,9 @@ fn run_window(
 
         // A frame dump makes the live pipeline inspectable: the same scene the
         // window is showing, written once the lyrics have had time to arrive.
-        if let Some(path) = frame {
-            if started.elapsed() >= Duration::from_secs(frame_at) && lookup == Lookup::Found {
+        if let Some(path) = &args.frame {
+            let late = started.elapsed() >= Duration::from_secs(args.frame_at);
+            if late && lookup == Lookup::Found {
                 let rgba = renderer.canvas().to_rgba();
                 lyra_render::png::write_file(path, width, height, &rgba)
                     .map_err(|e| e.to_string())?;
@@ -956,11 +897,38 @@ fn run_window(
 
 #[cfg(not(windows))]
 fn run_window(
-    _lyrics: lyra_parse::Lyrics,
-    _source: &FontSource,
-    _options: RunOptions<'_>,
+    _args: &Args,
+    _style: Option<&Style>,
+    _lyrics: Lyrics,
+    _renderer: Renderer,
+    _theme: Theme,
 ) -> Result<(), String> {
     Err("window mode needs Windows".to_string())
+}
+
+/// Whether Esc was pressed in the console this program runs in.
+///
+/// The overlay never has the focus. Asking for the key whatever window has it would
+/// take an Esc that is meant for a game or a browser.
+#[cfg(windows)]
+fn escape_pressed() -> bool {
+    extern "C" {
+        fn _kbhit() -> i32;
+        fn _getch() -> i32;
+    }
+    const ESC: i32 = 0x1B;
+
+    while unsafe { _kbhit() } != 0 {
+        match unsafe { _getch() } {
+            ESC => return true,
+            // The first of the two codes of an arrow or function key.
+            0x00 | 0xE0 => {
+                unsafe { _getch() };
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Render the spectrum bars from a synthetic chord, so the drawing can be
@@ -978,9 +946,6 @@ fn write_spectrum(path: &str, width: u32, height: u32, style: i64) -> Result<(),
         smoothed = smoothed * 0.86 + white * 0.14;
         samples.push(smoothed * 3.0);
     }
-    analyzer.push(&samples, 1);
-    analyzer.tick();
-
     let mut canvas = lyra_render::Canvas::new(width, height);
     let options = lyra_render::spectrum::Bars {
         style: lyra_render::spectrum::Style::from_index(style),
@@ -995,7 +960,8 @@ fn write_spectrum(path: &str, width: u32, height: u32, style: i64) -> Result<(),
         let length = shifted.len();
         shifted.rotate_left(shift % length);
         analyzer.push(&shifted, 1);
-        analyzer.tick();
+        analyzer.tick(std::time::Duration::from_micros(16_667));
+        canvas.clear();
         lyra_render::spectrum::draw(&mut canvas, analyzer.bands(), &options, &mut history);
     }
     let rgba = canvas.to_rgba();
