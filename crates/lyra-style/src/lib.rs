@@ -4,6 +4,8 @@
 //! reports what it cannot honour instead of failing silently, and converts the
 //! supported subset into a [`lyra_scene::Theme`].
 
+mod schema;
+
 use std::fmt;
 use std::path::Path;
 
@@ -116,19 +118,13 @@ impl Default for LayoutStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// One of the texts that go with the lyric line. What is `None` keeps the
+/// proportions and the strength of the built-in look.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Part {
-    pub size_pct: f32,
-    pub opacity: f32,
-}
-
-impl Default for Part {
-    fn default() -> Self {
-        Self {
-            size_pct: 100.0,
-            opacity: 1.0,
-        }
-    }
+    /// Size as a percentage of the lyric line.
+    pub size_pct: Option<f32>,
+    pub opacity: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -190,9 +186,14 @@ impl Style {
         Self::from_value(&value)
     }
 
-    /// Read and parse a package from a `style.json` path.
+    /// Read and parse a package from its folder or its `style.json`.
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, StyleError> {
-        let path = path.as_ref();
+        let inside = path.as_ref().join("style.json");
+        let path = if path.as_ref().is_dir() {
+            &inside
+        } else {
+            path.as_ref()
+        };
         let text = std::fs::read_to_string(path)
             .map_err(|err| StyleError::new(format!("cannot read {}: {err}", path.display())))?;
         // The path is reported with the parse failure, so an author knows which
@@ -223,31 +224,13 @@ impl Style {
             .unwrap_or("Untitled")
             .to_string();
 
-        for key in object.keys() {
-            if !matches!(
-                key.as_str(),
-                "version"
-                    | "name"
-                    | "palette"
-                    | "text"
-                    | "panel"
-                    | "layout"
-                    | "parts"
-                    | "overrides"
-                    | "decorations"
-                    | "effects"
-                    | "behaviour"
-                    | "filters"
-            ) {
-                warnings.push(format!("unknown key {key:?}"));
-            }
-        }
+        schema::check(object, schema::PACKAGE, "", &mut warnings);
 
-        let palette = parse_palette(object.get("palette"), &mut warnings)?;
-        let text = parse_text(object.get("text"), &mut warnings)?;
+        let palette = parse_palette(object.get("palette"))?;
+        let text = parse_text(object.get("text"))?;
         let panel = parse_panel(object.get("panel"), &mut warnings)?;
         let layout = parse_layout(object.get("layout"), &mut warnings)?;
-        let parts = parse_parts(object.get("parts"), &mut warnings)?;
+        let parts = parse_parts(object.get("parts"))?;
         let decorations = parse_decorations(object.get("decorations"), &mut warnings)?;
         let emphasis = parse_emphasis(object.get("effects"), &mut warnings)?;
         let interlude = parse_interlude(object.get("effects"), &mut warnings)?;
@@ -266,19 +249,14 @@ impl Style {
                 }
             }
         }
+        // `parse_emit` has vetted the name, so a refused emitter has no sprite.
         let emit_sprite = object
             .get("effects")
             .and_then(|effects| effects.get("emit"))
             .and_then(|emit| emit.get("sprite"))
             .and_then(|sprite| sprite.as_str())
+            .filter(|_| emit.is_some())
             .map(str::to_string);
-
-        if object.get("filters").is_some() {
-            warnings.push("filters are not applied yet".into());
-        }
-        if object.get("behaviour").is_some() {
-            warnings.push("behaviour is handled by the host, not the renderer".into());
-        }
 
         Ok(Self {
             name,
@@ -303,6 +281,9 @@ impl Style {
     /// Decorations come first, in declaration order, and the emit sprite is
     /// appended when it is not already one of them. A host loads exactly this
     /// list, so slot `n` is always the same file.
+    ///
+    /// Every name is a plain relative path, so joining it to the package's
+    /// folder stays inside that folder: parsing drops the others with a warning.
     pub fn image_files(&self) -> Vec<String> {
         let mut files: Vec<String> = self
             .decorations
@@ -337,8 +318,11 @@ impl Style {
 
     /// Layer the package over an existing theme.
     ///
-    /// Only fields the package names are touched, so a host can start from its
-    /// own base (options, window defaults) and let the package override it.
+    /// A host starts from its own base (options, window defaults). A colour, the
+    /// text size, the panel's fill or an effect that the package does not name stays
+    /// the host's. The layout, the panel's edge, the gradient, the pictures and the
+    /// single lines are always the package's, named or not: they make one look, and
+    /// half of another one would show through.
     pub fn apply_to(&self, theme: &mut Theme) {
         if let Some(size) = self.text.size_px {
             theme.font_px = size.clamp(8.0, 400.0);
@@ -414,14 +398,27 @@ impl Style {
         theme.margin_px = self.layout.margin_px.max(0.0);
         theme.lines_ahead = self.layout.lines_ahead.min(8);
         theme.align = self.layout.align;
-        theme.translation_px = theme.font_px
-            * self
-                .parts
-                .translation
-                .as_ref()
-                .map(|p| p.size_pct)
-                .unwrap_or(100.0)
-            / 100.0;
+        // The translation and the romanisation are sized against the text, and a
+        // package that names no proportions gets those of the built-in look.
+        let built_in = Theme::default();
+        let translation = self.parts.translation.unwrap_or_default();
+        let romanization = self.parts.romanization.unwrap_or_default();
+        let text_px = theme.font_px;
+        let sized = |part: Part, built_in_px: f32| {
+            let share = match part.size_pct {
+                Some(percent) => percent / 100.0,
+                None => built_in_px / built_in.font_px,
+            };
+            (text_px * share).clamp(0.0, 400.0)
+        };
+        theme.translation_px = sized(translation, built_in.translation_px);
+        theme.romanization_px = sized(romanization, built_in.romanization_px);
+        if let Some(opacity) = translation.opacity {
+            theme.translation_opacity = opacity.clamp(0.0, 1.0);
+        }
+        if let Some(opacity) = romanization.opacity {
+            theme.romanization_opacity = opacity.clamp(0.0, 1.0);
+        }
     }
 }
 /// `panel.top-left` -> which box the sprite is positioned against.
@@ -577,6 +574,22 @@ fn anchor_is_known(anchor: &str) -> bool {
             | "bottom-right"
     )
 }
+
+/// Whether an image name can only mean a file inside the package's folder.
+///
+/// A package is something people download, and its images are opened as soon as
+/// it is selected. A parent folder would let it read files it has no business
+/// with, and a `//server/share` path would make Windows sign in to that server.
+/// Both separators count on every platform. A colon starts a drive or an
+/// alternate stream, so the check refuses it.
+fn stays_in_package(image: &str) -> bool {
+    image.split(['/', '\\']).all(|part| {
+        // `..`, a doubled separator, and what Windows may trim down to them.
+        let climbs = part != "." && part.chars().all(|c| matches!(c, '.' | ' '));
+        !climbs && !part.contains(':')
+    })
+}
+
 fn hex(text: &str) -> Option<Color> {
     let hex = text.trim().trim_start_matches("0x").trim_start_matches('#');
     let value = u32::from_str_radix(hex, 16).ok()?;
@@ -612,48 +625,28 @@ fn stops(value: &serde_json::Value) -> Option<Vec<Color>> {
     }
 }
 
+/// A number that is one after rounding as well: `1e99` is none.
 fn number(value: &serde_json::Value) -> Option<f32> {
-    value.as_f64().map(|v| v as f32)
+    value.as_f64().map(|v| v as f32).filter(|v| v.is_finite())
 }
 
-fn parse_palette(
-    value: Option<&serde_json::Value>,
-    warnings: &mut Vec<String>,
-) -> Result<Palette, StyleError> {
+fn parse_palette(value: Option<&serde_json::Value>) -> Result<Palette, StyleError> {
     let Some(value) = value else {
         return Ok(Palette::default());
     };
     let object = value
         .as_object()
         .ok_or_else(|| StyleError::new("palette must be an object"))?;
-    let mut palette = Palette::default();
-
-    if let Some(field) = object.get("sung") {
-        match stops(field) {
-            Some(colors) => palette.sung = colors,
-            None => warnings.push("palette.sung is not a colour".into()),
-        }
-    }
-    for (key, slot) in [
-        ("unsung", &mut palette.unsung),
-        ("idle", &mut palette.idle),
-        ("translation", &mut palette.translation),
-        ("accent", &mut palette.accent),
-    ] {
-        let Some(field) = object.get(key) else {
-            continue;
-        };
-        match color(field) {
-            Some(c) => *slot = Some(c),
-            None => warnings.push(format!("palette.{key} is not a colour")),
-        }
-    }
-    Ok(palette)
+    Ok(Palette {
+        sung: object.get("sung").and_then(stops).unwrap_or_default(),
+        unsung: object.get("unsung").and_then(color),
+        idle: object.get("idle").and_then(color),
+        translation: object.get("translation").and_then(color),
+        accent: object.get("accent").and_then(color),
+    })
 }
-fn parse_text(
-    value: Option<&serde_json::Value>,
-    warnings: &mut Vec<String>,
-) -> Result<TextStyle, StyleError> {
+
+fn parse_text(value: Option<&serde_json::Value>) -> Result<TextStyle, StyleError> {
     let Some(value) = value else {
         return Ok(TextStyle::default());
     };
@@ -708,12 +701,7 @@ fn parse_text(
             text.outline = Some(Outline { px, color });
         }
     }
-    if let Some(gradient) = object.get("gradient") {
-        match stops(gradient) {
-            Some(colors) => text.gradient = colors,
-            None => warnings.push("text.gradient is not a colour list".into()),
-        }
-    }
+    text.gradient = object.get("gradient").and_then(stops).unwrap_or_default();
     Ok(text)
 }
 
@@ -727,19 +715,16 @@ fn parse_panel(
     let object = value
         .as_object()
         .ok_or_else(|| StyleError::new("panel must be an object"))?;
-    let mut panel = PanelStyle::default();
-    if let Some(fill) = object.get("fill") {
-        match color(fill) {
-            Some(c) => panel.fill = Some(c),
-            None => warnings.push("panel.fill is not a colour".into()),
-        }
-    }
-    panel.radius_px = object.get("radius_px").and_then(number).unwrap_or(0.0);
+    let mut panel = PanelStyle {
+        fill: object.get("fill").and_then(color),
+        radius_px: object.get("radius_px").and_then(number).unwrap_or(0.0),
+        ..PanelStyle::default()
+    };
     if let Some(border) = object.get("border").and_then(|v| v.as_object()) {
         panel.border_px = border.get("px").and_then(number).unwrap_or(0.0);
         panel.border = border.get("color").and_then(color);
-        if panel.border_px > 0.0 && panel.border.is_none() {
-            warnings.push("panel.border has no usable colour".into());
+        if panel.border_px > 0.0 && border.get("color").is_none() {
+            warnings.push("panel.border has no colour".into());
         }
     }
     Ok(panel)
@@ -786,19 +771,10 @@ fn parse_layout(
             }
         };
     }
-    if object.get("overflow").is_some() {
-        warnings.push("layout.overflow is not applied yet; long lines clip".into());
-    }
-    if object.get("fade_range_px").is_some() {
-        warnings.push("layout.fade_range_px is not applied yet".into());
-    }
     Ok(layout)
 }
 
-fn parse_parts(
-    value: Option<&serde_json::Value>,
-    warnings: &mut Vec<String>,
-) -> Result<Parts, StyleError> {
+fn parse_parts(value: Option<&serde_json::Value>) -> Result<Parts, StyleError> {
     let Some(value) = value else {
         return Ok(Parts::default());
     };
@@ -809,21 +785,14 @@ fn parse_parts(
     let read = |key: &str| -> Option<Part> {
         let part = object.get(key)?.as_object()?;
         Some(Part {
-            size_pct: part.get("size_pct").and_then(number).unwrap_or(100.0),
-            opacity: part.get("opacity").and_then(number).unwrap_or(1.0),
+            size_pct: part.get("size_pct").and_then(number),
+            opacity: part.get("opacity").and_then(number),
         })
     };
     parts.translation = read("translation");
     parts.romanization = read("romanization");
     parts.interlude = read("interlude");
     parts.bottom_line = read("bottom_line");
-
-    if parts.interlude.is_some() {
-        warnings.push("parts.interlude is not drawn yet".into());
-    }
-    if parts.bottom_line.is_some() {
-        warnings.push("parts.bottom_line is not drawn yet".into());
-    }
     Ok(parts)
 }
 
@@ -841,25 +810,16 @@ fn parse_overrides(
     let mut out = Vec::new();
     for item in items {
         let Some(object) = item.as_object() else {
-            warnings.push("an override is not an object".into());
             continue;
         };
         let Some(line) = object.get("line").and_then(|v| v.as_u64()) else {
             warnings.push("an override has no line index".into());
             continue;
         };
-        let sung = object.get("sung").and_then(color);
-        let unsung = object.get("unsung").and_then(color);
-        if object.get("sung").is_some() && sung.is_none() {
-            warnings.push(format!("override {line}: sung is not a colour"));
-        }
-        if object.get("unsung").is_some() && unsung.is_none() {
-            warnings.push(format!("override {line}: unsung is not a colour"));
-        }
         out.push(lyra_scene::LineStyle {
             line: line as usize,
-            sung,
-            unsung,
+            sung: object.get("sung").and_then(color),
+            unsung: object.get("unsung").and_then(color),
             font_px: object.get("size_px").and_then(number),
         });
     }
@@ -954,6 +914,17 @@ fn parse_emit(
     if sprite.is_empty() {
         warnings.push("effects.emit has no sprite".into());
         return Ok(None);
+    }
+    if !stays_in_package(&sprite) {
+        warnings.push(format!("effects.emit {}", outside(&sprite)));
+        return Ok(None);
+    }
+    if let Some(trigger) = emit.get("trigger").and_then(|v| v.as_str()) {
+        if trigger != "line-start" {
+            warnings.push(format!(
+                "effects.emit.trigger {trigger:?} is not drawn; using line-start"
+            ));
+        }
     }
     let count = emit.get("count").and_then(|v| v.as_u64()).unwrap_or(24);
     if count > 512 {
@@ -1087,6 +1058,11 @@ fn parse_emphasis(
         }
     }
 }
+/// What the author is told about an image [`stays_in_package`] refuses.
+fn outside(image: &str) -> String {
+    format!("was dropped: {image:?} is not a file inside the package folder")
+}
+
 fn parse_decorations(
     value: Option<&serde_json::Value>,
     warnings: &mut Vec<String>,
@@ -1100,13 +1076,16 @@ fn parse_decorations(
     let mut out = Vec::new();
     for item in items {
         let Some(object) = item.as_object() else {
-            warnings.push("a decoration is not an object".into());
             continue;
         };
         let Some(image) = object.get("image").and_then(|v| v.as_str()) else {
             warnings.push("a decoration has no image".into());
             continue;
         };
+        if !stays_in_package(image) {
+            warnings.push(format!("a decoration {}", outside(image)));
+            continue;
+        }
         let anchor = object
             .get("anchor")
             .and_then(|v| v.as_str())
@@ -1134,7 +1113,13 @@ fn parse_decorations(
             .unwrap_or((0.0, 0.0));
         let layer = match object.get("layer").and_then(|v| v.as_str()) {
             Some("under-text") => DecorationLayer::UnderText,
-            _ => DecorationLayer::OverText,
+            Some("over-text") | None => DecorationLayer::OverText,
+            Some(other) => {
+                warnings.push(format!(
+                    "a decoration's layer {other:?} is not under-text or over-text"
+                ));
+                DecorationLayer::OverText
+            }
         };
         let opacity = object.get("opacity").and_then(number).unwrap_or(1.0);
         out.push(Decoration {
@@ -1187,7 +1172,9 @@ mod tests {
         assert_eq!(style.panel.border_px, 4.0);
         assert_eq!(style.layout.align, Align::Right);
         assert_eq!(style.layout.lines_ahead, 2);
-        assert_eq!(style.parts.translation.as_ref().unwrap().size_pct, 55.0);
+        let translation = style.parts.translation.expect("the translation part");
+        assert_eq!(translation.size_pct, Some(55.0));
+        assert_eq!(translation.opacity, Some(0.8));
         assert_eq!(style.decorations.len(), 1);
         assert_eq!(style.decorations[0].image, "rose.png");
         assert_eq!(style.decorations[0].offset_px, (18.0, -62.0));
@@ -1245,6 +1232,13 @@ mod tests {
             "a drawn field must not warn: {:?}",
             style.warnings
         );
+
+        // One that is named as such goes before the two colours of the palette.
+        let text = r##""text": { "gradient": ["#00FF00", "#0000FF"],"##;
+        let both = package().replace(r#""text": {"#, text);
+        let style = Style::from_json(&both).unwrap();
+        let wanted = hex("#00FF00").zip(hex("#0000FF"));
+        assert_eq!(style.to_theme(40.0).gradient, wanted);
     }
 
     #[test]
@@ -1259,6 +1253,84 @@ mod tests {
         assert_eq!(theme.anchor, 0.3);
         assert_eq!(theme.translation_px, 40.0 * 0.55);
         assert!((theme.glow - 0.4).abs() < f32::EPSILON);
+    }
+
+    /// Translation and romanisation: size in pixels, then strength.
+    fn parts_of(theme: &Theme) -> [(f32, f32); 2] {
+        [
+            (theme.translation_px, theme.translation_opacity),
+            (theme.romanization_px, theme.romanization_opacity),
+        ]
+    }
+
+    fn assert_parts(theme: &Theme, expected: [(f32, f32); 2], what: &str) {
+        for (part, wanted) in parts_of(theme).into_iter().zip(expected) {
+            let same = (part.0 - wanted.0).abs() < 0.01 && (part.1 - wanted.1).abs() < 0.001;
+            assert!(same, "{what}: {part:?} instead of {wanted:?}");
+        }
+    }
+
+    #[test]
+    fn a_package_without_parts_keeps_the_proportions_of_the_built_in_look() {
+        let style = Style::from_json(r#"{"version":1,"text":{"size_px":112}}"#).unwrap();
+        // 56, 32 and 24 px are the built-in sizes; this text is twice as large.
+        let expected = [(64.0, 1.0), (48.0, 0.6)];
+        assert_parts(&style.to_theme(40.0), expected, "to_theme");
+        // The package sizes these from its text, whatever the host set.
+        let mut theme = Theme {
+            font_px: 33.0,
+            translation_px: 32.0,
+            romanization_px: 5.0,
+            ..Theme::default()
+        };
+        style.apply_to(&mut theme);
+        assert_parts(&theme, expected, "apply_to");
+        // Without a text size of its own it follows the size the host uses.
+        let style = Style::from_json(r#"{"version":1}"#).unwrap();
+        assert_parts(&style.to_theme(28.0), [(16.0, 1.0), (12.0, 0.6)], "28 px");
+    }
+
+    #[test]
+    fn parts_set_their_size_and_their_strength() {
+        let style = |parts: &str| {
+            let package = format!(r#"{{"version":1,"text":{{"size_px":100}},"parts":{parts}}}"#);
+            Style::from_json(&package).unwrap().to_theme(40.0)
+        };
+        let theme = style(
+            r#"{"translation":{"size_pct":52,"opacity":0.62},
+                "romanization":{"size_pct":34,"opacity":0.45}}"#,
+        );
+        assert_parts(&theme, [(52.0, 0.62), (34.0, 0.45)], "all of it");
+        // What is left out keeps its default, one field at a time.
+        let theme = style(r#"{"translation":{"opacity":0.5},"romanization":{"size_pct":20}}"#);
+        let translation = 100.0 * 32.0 / 56.0;
+        assert_parts(&theme, [(translation, 0.5), (20.0, 0.6)], "half of it");
+        // The parser clamps a percent outside its range before it reaches the layout.
+        let theme = style(
+            r#"{"translation":{"size_pct":-5,"opacity":7},
+                "romanization":{"size_pct":90000,"opacity":-1}}"#,
+        );
+        assert_parts(&theme, [(0.0, 1.0), (400.0, 0.0)], "nonsense");
+    }
+
+    #[test]
+    fn no_shipped_package_draws_its_translation_as_large_as_the_line() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../styles");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(root).unwrap().flatten() {
+            let manifest = entry.path().join("style.json");
+            if !manifest.is_file() {
+                continue;
+            }
+            let theme = Style::from_path(&manifest).unwrap().to_theme(56.0);
+            let [(translation, _), (romanization, _)] = parts_of(&theme);
+            let what = entry.path();
+            assert!(translation <= theme.font_px * 0.7, "{what:?}: {theme:?}");
+            assert!(translation >= theme.font_px * 0.4, "{what:?}: {theme:?}");
+            assert!(romanization < translation, "{what:?}: {theme:?}");
+            seen += 1;
+        }
+        assert_eq!(seen, 8);
     }
 
     #[test]
@@ -1279,10 +1351,160 @@ mod tests {
         assert!(err.message.contains("not valid JSON"));
     }
 
+    /// What the author of this package is told, sorted.
+    fn warnings(package: serde_json::Value) -> Vec<String> {
+        let mut warnings = Style::from_json(&package.to_string()).unwrap().warnings;
+        warnings.sort();
+        warnings
+    }
+
     #[test]
-    fn unknown_keys_become_warnings() {
-        let style = Style::from_json(r#"{"version":1,"colours":"nope"}"#).unwrap();
-        assert!(style.warnings.iter().any(|w| w.contains("unknown key")));
+    fn unknown_keys_become_warnings_wherever_they_are() {
+        let package = serde_json::json!({
+            "version": 1,
+            "colours": "nope",
+            "palette": { "sungg": "#FFFFFF" },
+            "text": { "shadow": { "distance": 2 }, "outline": { "width": 2 } },
+            "panel": { "border": { "width": 2 } },
+            "parts": { "main": {}, "translation": { "size": 50 } },
+            "overrides": [{ "line": 0 }, { "line": 1, "colour": "#FFFFFF" }],
+            "decorations": [{ "image": "a.png", "scale": 2 }],
+            "effects": { "wipe": {}, "emit": { "sprite": "a.png", "blend": "additive" } },
+        });
+        assert_eq!(
+            warnings(package),
+            [
+                r#"unknown key "colours""#,
+                r#"unknown key "decorations[0].scale""#,
+                r#"unknown key "effects.emit.blend""#,
+                r#"unknown key "effects.wipe""#,
+                r#"unknown key "overrides[1].colour""#,
+                r#"unknown key "palette.sungg""#,
+                r#"unknown key "panel.border.width""#,
+                r#"unknown key "parts.main""#,
+                r#"unknown key "parts.translation.size""#,
+                r#"unknown key "text.outline.width""#,
+                r#"unknown key "text.shadow.distance""#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_is_reported() {
+        let package = serde_json::json!({
+            "version": 1,
+            "name": 5,
+            "palette": { "sung": ["#FFFFFF", "red"], "unsung": "#FFF" },
+            "text": { "size_px": "46", "bold": "yes", "glow": 1e99, "shadow": 2, "outline": true },
+            "panel": { "border": { "px": 2 } },
+            "layout": { "lines_ahead": 1.5, "align": "middle" },
+            "overrides": ["all", { "line": -1 }],
+            "decorations": [{ "image": "a.png", "offset_px": [1], "layer": "above" }],
+            "effects": {
+                "line_in": "fade",
+                "emit": {
+                    "sprite": "a.png", "trigger": "word", "lifetime_ms": [1, 2.5],
+                    "velocity_px_s": [[0, 1], 2], "opacity": [0.9, 0.0],
+                },
+            },
+        });
+        assert_eq!(
+            warnings(package),
+            [
+                r#"a decoration's layer "above" is not under-text or over-text"#,
+                "an override has no line index",
+                "decorations[0].offset_px is not a list of two, each a number",
+                "effects.emit.lifetime_ms is not a list of two, each a whole number",
+                "effects.emit.opacity is not a number",
+                r#"effects.emit.trigger "word" is not drawn; using line-start"#,
+                "effects.emit.velocity_px_s is not a list of two, each a list of two, each a number",
+                "effects.line_in is not an object",
+                r#"layout.align "middle" is not left, center or right"#,
+                "layout.lines_ahead is not a whole number",
+                "name is not a text",
+                "overrides[0] is not an object",
+                "overrides[1].line is not a whole number",
+                "palette.sung is not a colour or a list of colours",
+                "palette.unsung is not a colour",
+                "panel.border has no colour",
+                "text.bold is not true or false",
+                "text.glow is not a number",
+                "text.outline is not an object",
+                "text.shadow is not true, false or an object",
+                "text.size_px is not a number",
+            ]
+        );
+        // `null` is a way to leave something out.
+        let nothing = serde_json::json!({ "version": 1, "name": null, "text": { "bold": null } });
+        assert!(warnings(nothing).is_empty());
+    }
+
+    #[test]
+    fn what_has_no_effect_yet_is_reported() {
+        let package = serde_json::json!({
+            "version": 1,
+            "palette": { "accent": "#FFFFFF" },
+            "text": { "letter_spacing_px": 1 },
+            "panel": { "padding": { "x": 28, "y": 18 } },
+            "layout": { "max_width_pct": 90, "overflow": "shrink", "fade_range_px": {} },
+            "parts": { "interlude": { "size_pct": 40 }, "bottom_line": {} },
+            "decorations": [{ "image": "a.png", "animation": { "kind": "sway" } }],
+            "behaviour": { "offset_ms": 0 },
+            "filters": { "opacity": 1 },
+        });
+        let warnings = warnings(package);
+        assert_eq!(warnings.len(), 11, "{warnings:?}");
+        assert!(warnings.iter().all(|text| {
+            text.contains(" is not drawn yet")
+                || text.contains(" is not applied yet")
+                || text == "behaviour is handled by the host, not the renderer"
+        }));
+    }
+
+    #[test]
+    fn everything_a_package_can_say_is_known() {
+        let package = serde_json::json!({
+            "version": 1,
+            "name": "All of it",
+            "palette": {
+                "sung": ["#FFFFFF", "#FFFFFF80"], "unsung": "#FFFFFF", "idle": "#FFFFFF",
+                "translation": "#FFFFFF",
+            },
+            "text": {
+                "family": "Yu Mincho", "fallback_family": "Microsoft YaHei", "size_px": 40,
+                "bold": true, "italic": false, "glow": 0.5, "gradient": ["#FFFFFF", "#000000"],
+                "shadow": { "dx": 1, "dy": 2, "blur": 3, "color": "#000000" },
+                "outline": { "px": 2, "color": "#000000" },
+            },
+            "panel": {
+                "fill": "#000000", "radius_px": 8, "border": { "px": 1, "color": "#FFFFFF" },
+            },
+            "layout": { "lines_ahead": 1, "anchor": 0.5, "margin_px": 40, "align": "center" },
+            "parts": {
+                "translation": { "size_pct": 55, "opacity": 0.85 },
+                "romanization": { "size_pct": 45, "opacity": 0.6 },
+            },
+            "overrides": [{ "line": 0, "sung": "#FFFFFF", "unsung": "#000000", "size_px": 50 }],
+            "decorations": [{
+                "image": "a.png", "anchor": "panel.top", "offset_px": [0, -1.5],
+                "size_px": [10, 20], "layer": "under-text", "opacity": 0.5,
+            }],
+            "effects": {
+                "emphasis": {
+                    "kind": "travelling", "scale": 2.0, "neighbour_scale": 0.5,
+                    "neighbour_opacity": 0.3,
+                },
+                "interlude": { "kind": "dots", "count": 3, "period_ms": 900 },
+                "line_in": { "kind": "fade-slide", "ms": 220, "from_px": 12 },
+                "line_out": { "kind": "fade", "ms": 160 },
+                "emit": {
+                    "sprite": "a.png", "trigger": "line-start", "count": 24,
+                    "lifetime_ms": [600, 1400], "velocity_px_s": [[-40, 40], [-140, -40]],
+                    "gravity_px_s2": 60, "size_px": [3, 9], "opacity": 0.9,
+                },
+            },
+        });
+        assert_eq!(warnings(package), Vec::<String>::new());
     }
 
     fn temp_package(label: &str) -> std::path::PathBuf {
@@ -1292,6 +1514,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn images_outside_the_package_are_dropped() {
+        for image in [
+            "../vine.png",
+            "art/../../vine.png",
+            "..\\vine.png",
+            ".. /vine.png",
+            "/Windows/Web/a.png",
+            "C:/Windows/Web/a.png",
+            "C:a.png",
+            "//server/share/a.png",
+            "\\\\server\\share\\a.png",
+            "\\\\?\\C:\\a.png",
+            "vine.png:hidden",
+            "",
+        ] {
+            let package = serde_json::json!({
+                "version": 1,
+                "decorations": [
+                    { "image": image, "anchor": "panel.top-left" },
+                    { "image": "vine.png", "anchor": "panel.top-right" },
+                ],
+                "effects": { "emit": { "sprite": image } },
+            });
+            let style = Style::from_json(&package.to_string()).unwrap();
+            assert_eq!(style.image_files(), ["vine.png"], "{image:?}");
+            assert_eq!(style.emit, None, "{image:?}");
+            assert_eq!(style.emit_slot(), None, "{image:?}");
+            assert_eq!(style.warnings.len(), 2, "{image:?}: {:?}", style.warnings);
+
+            // The decoration that is left draws its own file.
+            let theme = style.to_theme(56.0);
+            assert_eq!(theme.decorations.len(), 1);
+            assert_eq!(theme.decorations[0].image, 0);
+        }
+    }
+
+    #[test]
+    fn images_in_a_subfolder_are_kept() {
+        let package = r#"{"version":1,
+            "decorations":[{"image":"art/vine..1.png","anchor":"panel.top-left"}],
+            "effects":{"emit":{"sprite":"./petal.png"}}}"#;
+        let style = Style::from_json(package).unwrap();
+        assert_eq!(style.image_files(), ["art/vine..1.png", "./petal.png"]);
+        assert!(style.emit.is_some());
+        assert!(style.warnings.is_empty(), "{:?}", style.warnings);
     }
 
     #[test]
@@ -1378,6 +1648,8 @@ mod tests {
             let style =
                 Style::from_path(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
             assert!(!style.name.is_empty(), "{} has no name", path.display());
+            // Authors copy the shipped packages, so each one parses without warnings.
+            assert_eq!(style.warnings, [""; 0], "{}", path.display());
             seen += 1;
         }
         assert!(seen >= 4, "expected the shipped packages, saw {seen}");
