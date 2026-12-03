@@ -67,18 +67,6 @@ pub(crate) fn packages_in(root: &Path) -> Vec<Package> {
     packages
 }
 
-/// The package a setting selects.
-///
-/// The list stores `0` for "None" and `1..` for the packages in order, so the
-/// mapping is one-based and an out-of-range index means "None" rather than the
-/// nearest package: a scene saved with a style that has since been deleted must
-/// not silently adopt a different one.
-pub(crate) fn package_at(packages: &[Package], index: i64) -> Option<&Package> {
-    if index <= 0 {
-        return None;
-    }
-    packages.get(index as usize - 1)
-}
 /// The packages this install can offer.
 pub(crate) fn packages() -> Vec<Package> {
     directory()
@@ -99,24 +87,6 @@ mod tests {
         path
     }
 
-    #[test]
-    fn the_setting_is_one_based_and_none_is_zero() {
-        let packages = vec![
-            Package {
-                name: "alpha".into(),
-                manifest: PathBuf::from("alpha/style.json"),
-            },
-            Package {
-                name: "beta".into(),
-                manifest: PathBuf::from("beta/style.json"),
-            },
-        ];
-        assert!(package_at(&packages, 0).is_none());
-        assert_eq!(package_at(&packages, 1).unwrap().name, "alpha");
-        assert_eq!(package_at(&packages, 2).unwrap().name, "beta");
-        // A deleted package must not fall back to its neighbour.
-        assert!(package_at(&packages, 3).is_none());
-    }
     #[test]
     fn a_folder_without_a_manifest_is_not_a_style() {
         let root = temp_dir("discovery");

@@ -15,6 +15,13 @@ fn main() {
         Path::new("C:/Program Files/obs-studio/lib/obs.lib").to_path_buf(),
     ];
 
+    // Printed before the early return: without it cargo keeps the cached "no
+    // library" answer, and generating obs.lib afterwards changes nothing until
+    // the crate is cleaned.
+    for candidate in &candidates {
+        println!("cargo:rerun-if-changed={}", candidate.display());
+    }
+
     let Some(lib) = candidates.iter().find(|p| p.exists()) else {
         println!("cargo:warning=obs.lib not found, building lyra-obs as a stub");
         return;
@@ -26,5 +33,4 @@ fn main() {
     );
     println!("cargo:rustc-link-lib=obs");
     println!("cargo:rustc-cfg=has_obs");
-    println!("cargo:rerun-if-changed={}", lib.display());
 }

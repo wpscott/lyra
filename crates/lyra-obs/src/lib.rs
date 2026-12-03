@@ -1,7 +1,7 @@
 //! OBS Studio source plugin.
 //!
-//! Builds as `lyra_obs.dll`. Drop it into `obs-plugins/64bit` (or a portable
-//! install) and add a "Lyric Overlay" source to a scene.
+//! Builds as `lyra_obs.dll`. The README says where OBS looks for it; then add a
+//! "Lyra Overlay" source to a scene.
 //!
 //! The plugin links against an import library generated from the installed OBS
 //! (`scripts/make-obs-lib.ps1`). Without that library the crate compiles to an
@@ -16,6 +16,9 @@ mod color;
 mod locale;
 
 #[cfg(has_obs)]
+mod log;
+
+#[cfg(has_obs)]
 mod obs;
 
 #[cfg(has_obs)]
@@ -23,6 +26,8 @@ mod plugin;
 
 #[cfg(has_obs)]
 mod spectrum;
+
+#[cfg(has_obs)]
 mod style;
 
 /// Present so the crate is never empty.
