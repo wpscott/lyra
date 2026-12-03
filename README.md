@@ -1,5 +1,7 @@
 # Lyra
 
+English | [简体中文](README.zh-CN.md)
+
 A lyric renderer for Windows that reads playback state from the system media
 session (SMTC) instead of from a player plugin. The end goal is one core with two
 delivery vehicles: a standalone C ABI DLL that draws an overlay, and a native OBS
@@ -58,7 +60,7 @@ cargo run -p lyra-style -- check styles/rose-garden
 cargo run -p lyra-cli -- fixtures/demo.lrc --follow
 ```
 
-`--window` creates a borderless, click-through, always-on-top strip at 55 % of the
+`--window` creates a borderless, click-through, always-on-top strip at 55% of the
 screen height; Escape in the console that started it closes it. Without a lyric file,
 the demo looks up whatever is playing.
 
@@ -186,7 +188,7 @@ session at all, which is why the fixture exists.
 ## Performance
 
 `lyra-demo --bench N` renders N frames and reports the cost. Release build,
-400 frames, 12900KS:
+400 frames, on an i9-12900KS:
 
 | canvas | solid panel | artwork backdrop |
 | --- | --- | --- |
@@ -220,13 +222,13 @@ offset so the displayed position is continuous at the sample instant.
 `observe_age` projects forward rather than backdating, because a report's age can
 exceed the clock's own uptime.
 
-**A soak test found the clock bug.** Forty-five simulated minutes with jittered
-reports, a seek, a pause and two rate changes. The first run drifted 142 seconds:
-`raw_us` scales the whole segment by the current rate, so a rate change swapped
-the multiplier without moving the anchor and rewrote the elapsed time. The fix
-re-anchors at the current instant before adopting a new rate. Every report does so
-now, which also ended an overshoot this test cannot see: at one report every six
-seconds, the last correction is always over.
+**The clock re-anchors on every report.** A soak test of forty-five simulated
+minutes with jittered reports, a seek, a pause and two rate changes caught a
+142-second drift: `raw_us` scaled the whole segment by the current rate, so a rate
+change swapped the multiplier without moving the anchor and rewrote the elapsed
+time. Re-anchoring at the current instant before adopting a new rate fixes it, and
+every report does that, which also ends an overshoot the test cannot see: at one
+report every six seconds, the last correction is always over.
 
 **Scenes are flat command lists.** `lyra-scene` never touches a device, so the same
 output goes to the CPU rasteriser, to a text digest in a test, and later to a
@@ -397,7 +399,7 @@ NoticeMissing="没有找到带时间轴的歌词"
 ```
 
 The plugin reads those files itself rather than calling libobs's
-`obs_module_get_locale_text`, which crashed OBS 33.0.3 here — the log stopped at
+`obs_module_get_locale_text`, which crashed OBS 33.0.3 here: the log stopped at
 the call and the next launch reported an unclean shutdown.
 
 The source properties carry the same repairs as `lyra-cache`: *Forget
@@ -430,7 +432,7 @@ alpha, so the premultiplied canvas is un-premultiplied on the way in.
   packages and the same documents. The folder must be named after the module: OBS
   looks for `plugins/<name>/<name>.dll`.
 
-The documents are the README, the changelog, both licence files,
+The documents are the README in English and Chinese, the changelog, both licence files,
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and a `licenses` folder with those of
 the crates that are linked into the DLL. The script stops when a crate has none.
 `-Output target/trial` writes somewhere else than `dist/`.
@@ -451,7 +453,7 @@ both versions.
 
 | Document | What it records |
 | --- | --- |
-| [docs/lyric-resolution.md](docs/lyric-resolution.md) | How five existing tools find the right lyric, and what changed here because of it |
+| [docs/lyric-resolution.md](docs/lyric-resolution.md) | How five existing tools find the right lyric, and what this project does differently |
 | [docs/lyric-sources-review.md](docs/lyric-sources-review.md) | What each provider serves, what is gated, and the measurements behind both |
 | [docs/lyric-sources-plan.md](docs/lyric-sources-plan.md) | The plan those measurements produced, with its status |
 | [docs/player-memory.md](docs/player-memory.md) | Reading a playhead from KuGou and NetEase, and how permanent an address can be |
@@ -487,8 +489,8 @@ because of it. Licences are the upstream ones.
 [MC-dusk/QRCD_M](https://github.com/MC-dusk/QRCD_M),
 [tomakino/qrckit](https://github.com/tomakino/qrckit),
 [NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced),
-[UnblockNeteaseMusic](https://github.com/UnblockNeteaseMusic/server) — how they
-reach word-level lyrics, and where the gate is. The findings are in
+[UnblockNeteaseMusic](https://github.com/UnblockNeteaseMusic/server), read to
+see how they reach word-level lyrics and where the gate is. The findings are in
 [docs/lyric-sources-review.md](docs/lyric-sources-review.md); no code was taken.
 
 ### Standards
