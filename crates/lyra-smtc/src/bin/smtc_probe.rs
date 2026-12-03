@@ -3,7 +3,13 @@
 //! ```text
 //! smtc-probe                 watch for 6 seconds
 //! smtc-probe --seconds 20    watch longer
+//! smtc-probe --list          every session there is
+//! smtc-probe --solo kugou    play this one and pause the others
+//! smtc-probe --seek 30000 qq go to 30 seconds in this one
 //! ```
+//!
+//! `--play`, `--pause`, `--toggle`, `--next` and `--prev` work like `--solo`. The
+//! name is any part of the player's app id, and `all` means every player.
 //!
 //! Start a song in any player that publishes media controls (Spotify, Apple
 //! Music, a browser tab, foobar2000) and run this. If nothing is playing it still
@@ -15,49 +21,73 @@ use std::time::{Duration, Instant};
 use lyra_clock::MediaClock;
 use lyra_smtc::{age_us_from, filetime_now, Event};
 
+const USAGE: &str = "\
+usage: smtc-probe [--seconds N]     watch what the system reports
+       smtc-probe --list            every session there is
+       smtc-probe --solo PLAYER     play this one and pause the others
+       smtc-probe --play|--pause|--toggle|--next|--prev PLAYER
+       smtc-probe --seek MS PLAYER
+
+PLAYER is any part of the player's app id, or all";
+
+/// The command the arguments ask for and the player it is for, if they ask for one.
+fn control(args: &[String]) -> Option<Result<(lyra_smtc::Command, String), String>> {
+    use lyra_smtc::Command;
+    let verbs = [
+        ("--solo", Command::Solo),
+        ("--play", Command::Play),
+        ("--pause", Command::Pause),
+        ("--toggle", Command::Toggle),
+        ("--next", Command::Next),
+        ("--prev", Command::Previous),
+        ("--seek", Command::Seek(0)),
+    ];
+    let (index, mut command) = args.iter().enumerate().find_map(|(index, arg)| {
+        let (_, command) = verbs.iter().find(|(verb, _)| verb == arg)?;
+        Some((index, *command))
+    })?;
+    let mut rest = args[index + 1..].iter();
+    if let Command::Seek(position_ms) = &mut command {
+        match rest.next().map(|ms| ms.parse()) {
+            Some(Ok(ms)) => *position_ms = ms,
+            _ => return Some(Err("--seek takes milliseconds and a player".into())),
+        }
+    }
+    Some(match rest.next().map(String::as_str) {
+        None => Err(format!("{} needs a player, or all", args[index])),
+        Some("all") => Ok((command, String::new())),
+        Some(player) => Ok((command, player.to_string())),
+    })
+}
+
 fn main() {
-    let seconds = std::env::args()
-        .skip(1)
-        .collect::<Vec<_>>()
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.iter().any(|arg| arg == "-h" || arg == "--help") {
+        println!("{USAGE}");
+        return;
+    }
+    let seconds = argv
         .windows(2)
         .find(|w| w[0] == "--seconds")
         .and_then(|w| w[1].parse::<u64>().ok())
         .unwrap_or(6);
 
-    // Control mode: smtc-probe --solo kugou, --pause all, --seek 30000 qq
-    let argv: Vec<String> = std::env::args().collect();
-    if let Some(index) = argv.iter().position(|a| {
-        a.starts_with("--solo")
-            || a.starts_with("--play")
-            || a.starts_with("--pause")
-            || a.starts_with("--toggle")
-            || a.starts_with("--next")
-            || a.starts_with("--prev")
-            || a.starts_with("--seek")
-    }) {
-        let verb = argv[index].trim_start_matches('-').to_string();
-        let target = argv.get(index + 1).cloned().unwrap_or_default();
-        let command = match verb.as_str() {
-            "solo" => lyra_smtc::Command::Solo,
-            "play" => lyra_smtc::Command::Play,
-            "pause" => lyra_smtc::Command::Pause,
-            "toggle" => lyra_smtc::Command::Toggle,
-            "next" => lyra_smtc::Command::Next,
-            "prev" => lyra_smtc::Command::Previous,
-            "seek" => lyra_smtc::Command::Seek(target.parse().unwrap_or(0)),
-            _ => unreachable!(),
-        };
-        let acted = lyra_smtc::command(if verb == "seek" { "" } else { &target }, command);
+    if let Some(control) = control(&argv) {
+        let (command, player) = control.unwrap_or_else(|message| {
+            eprintln!("{message}");
+            std::process::exit(2);
+        });
+        let acted = lyra_smtc::command(&player, command);
         if acted.is_empty() {
             println!("no session accepted the command");
         }
         for app in acted {
-            println!("{verb} -> {app}");
+            println!("{command:?} -> {app}");
         }
         return;
     }
 
-    if std::env::args().any(|a| a == "--list") {
+    if argv.iter().any(|arg| arg == "--list") {
         let sessions = lyra_smtc::sessions();
         if sessions.is_empty() {
             println!("no sessions");
@@ -192,5 +222,29 @@ fn main() {
     );
     if !saw_session {
         println!("no media session was active (start something and run again)");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::control;
+    use lyra_smtc::Command;
+
+    #[test]
+    fn a_command_goes_to_the_player_it_names() {
+        let asked = |line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+            control(&args)
+        };
+        let to = |command, player: &str| Some(Ok((command, player.to_string())));
+        assert_eq!(asked("--solo kugou"), to(Command::Solo, "kugou"));
+        assert_eq!(asked("--pause all"), to(Command::Pause, ""));
+        assert_eq!(asked("--seek 30000 qq"), to(Command::Seek(30_000), "qq"));
+        assert_eq!(asked("--seconds 20"), None);
+        assert_eq!(asked("--list"), None);
+        // Nothing is done to every player because a name is missing.
+        for incomplete in ["--pause", "--seek", "--seek 30000", "--seek qq"] {
+            assert!(matches!(asked(incomplete), Some(Err(_))), "{incomplete}");
+        }
     }
 }

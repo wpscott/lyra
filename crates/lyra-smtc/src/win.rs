@@ -10,12 +10,19 @@ use windows::Media::Control::GlobalSystemMediaTransportControlsSession as Sessio
 use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as SessionManager;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
-use crate::model::{status_playing, timespan_ms, Event, MediaInfo, SessionInfo, SmtcError};
+use crate::model::{
+    filetime_now, status_playing, timespan_100ns, timespan_ms, Event, MediaInfo, SessionInfo,
+    SessionTimeline, SmtcError,
+};
+use crate::timing::{Backoff, Timing};
 
 /// How often the timeline and playback state are polled.
 const POLL: Duration = Duration::from_millis(200);
-/// How often the (comparatively expensive) metadata call is made.
+/// How often the (comparatively expensive) metadata call is made while nothing
+/// points to another song.
 const META_REFRESH: Duration = Duration::from_millis(1000);
+/// How long [`Watcher::stop`] waits for the thread.
+const STOP_PATIENCE: Duration = Duration::from_secs(1);
 
 /// Owns the watcher thread. Dropping it stops the thread.
 pub struct Watcher {
@@ -46,12 +53,26 @@ impl Watcher {
         ))
     }
 
-    /// Ask the thread to stop and wait for it.
-    pub fn stop(&mut self) {
+    /// Ask the thread to stop and wait for it. Returns whether it has ended.
+    ///
+    /// The thread asks the players, and one that hangs does not answer. So the wait
+    /// has an end, and the thread ends by itself when the player does. Until then a
+    /// library with this code in it must stay loaded.
+    pub fn stop(&mut self) -> bool {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+        let Some(handle) = self.handle.take() else {
+            return true;
+        };
+        handle.thread().unpark();
+        let deadline = Instant::now() + STOP_PATIENCE;
+        while !handle.is_finished() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(2));
         }
+        let _ = handle.join();
+        true
     }
 
     pub fn is_running(&self) -> bool {
@@ -118,13 +139,12 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
 
     let mut last_info = MediaInfo::default();
     let mut last_session: Option<String> = None;
-    // When a player reports no timeline, the position is derived from the wall
-    // clock instead.
-    let mut free_run = FreeRun::default();
     let mut last_report: Option<Report> = None;
+    let mut timing = Timing::default();
     let mut memory = MemoryTimeline::default();
-    let mut last_memory_error: Option<String> = None;
     let mut last_meta_poll: Option<Instant> = None;
+    // Until when every poll asks for the metadata.
+    let mut eager_until: Option<Instant> = None;
     let mut open = false;
 
     while !stop.load(Ordering::SeqCst) {
@@ -141,6 +161,7 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
             last_meta_poll = None;
             last_report = None;
             last_info = MediaInfo::default();
+            timing = Timing::default();
         }
 
         let Some(session) = session else {
@@ -150,7 +171,7 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
                 last_report = None;
                 let _ = tx.send(Event::Closed);
             }
-            thread::sleep(POLL);
+            thread::park_timeout(POLL);
             continue;
         };
 
@@ -160,7 +181,7 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
         }
 
         let Ok(playback) = session.GetPlaybackInfo() else {
-            thread::sleep(POLL);
+            thread::park_timeout(POLL);
             continue;
         };
         let status = playback.PlaybackStatus().map(|s| s.0).unwrap_or(0);
@@ -194,14 +215,29 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
             .map(|ts| timespan_ms(ts.Duration))
             .unwrap_or(0);
 
-        // Metadata first: a host that sees a position before it knows which track
-        // it belongs to has to buffer it.
-        let due = match last_meta_poll {
-            None => true,
-            Some(at) => at.elapsed() >= META_REFRESH,
+        let published = SessionTimeline {
+            position_ms,
+            updated_filetime,
+            start_ms,
+            end_ms,
+            playing,
+            rate,
         };
+
+        // Metadata first: a host that sees a position before it knows which track
+        // it belongs to has to buffer it. A jump of the timeline may be another
+        // song, whose title comes within moments. And where the wall clock counts
+        // from the title, a late title is a late song.
+        let now = Instant::now();
+        if timing.jumps(&published, filetime_now()) {
+            eager_until = Some(now + META_REFRESH);
+        }
+        let due = last_meta_poll.map_or(true, |at| now.duration_since(at) >= META_REFRESH)
+            || eager_until.map_or(false, |until| now < until)
+            || timing.estimates();
+        let mut new_song = false;
         if due {
-            last_meta_poll = Some(Instant::now());
+            last_meta_poll = Some(now);
             if let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
                 let info = MediaInfo {
                     title: props.Title().map(|h| h.to_string()).unwrap_or_default(),
@@ -219,8 +255,8 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
                 };
                 let changed = info != last_info;
                 if changed {
-                    // A new track restarts the free-running estimate.
-                    free_run.reset();
+                    // A length, an album or a cover that comes late is no other song.
+                    new_song = (&info.title, &info.artist) != (&last_info.title, &last_info.artist);
                     last_info = info.clone();
                     let _ = tx.send(Event::Session(info.clone()));
                 }
@@ -236,42 +272,44 @@ fn run(stop: Arc<AtomicBool>, tx: Sender<Event>) {
             }
         }
 
-        // Sessions that never report a timeline (NetEase and KuGou among them)
-        // claim to be playing while the position stays at zero. Without a
-        // fallback the overlay would sit on the first line forever.
-        let mut position_ms = position_ms;
-        let mut updated_filetime = updated_filetime;
-        if timeline_usable(start_ms, end_ms, position_ms) {
-            free_run.forget();
+        if new_song {
+            memory.retry = Backoff::default();
+        }
+        let mut asked_memory = false;
+        let read_memory = || {
+            asked_memory = true;
+            let read = memory.timeline(app_id_for_memory.as_deref())?;
+            Some(read.position_ms)
+        };
+        let anchor = timing.observe(
+            published,
+            new_song,
+            read_memory,
+            filetime_now(),
+            Instant::now(),
+        );
+        if !asked_memory {
             memory.reader = None;
-        } else if let Some(read) =
-            memory.timeline(app_id_for_memory.as_deref(), &mut last_memory_error)
-        {
-            // The player publishes no playhead, but its own memory has one.
-            position_ms = read.position_ms;
-            updated_filetime = crate::model::filetime_now();
-        } else {
-            position_ms = free_run.observe(playing, Instant::now());
-            updated_filetime = crate::model::filetime_now();
         }
 
         let report = Report {
-            position_ms,
-            updated_filetime,
+            position_ms: anchor.position_ms,
+            updated_filetime: anchor.filetime,
             playing,
             rate_bits: rate.to_bits(),
         };
         if last_report != Some(report) {
             last_report = Some(report);
             let _ = tx.send(Event::Position {
-                position_ms,
-                updated_filetime,
+                position_ms: anchor.position_ms,
+                updated_filetime: anchor.filetime,
                 playing,
                 rate,
             });
         }
 
-        thread::sleep(POLL);
+        // A stop wakes it up.
+        thread::park_timeout(POLL);
     }
 }
 
@@ -337,117 +375,42 @@ fn pick_session(manager: &SessionManager) -> Option<Session> {
 struct MemoryTimeline {
     app: Option<String>,
     reader: Option<Box<dyn lyra_players::TimelineReader>>,
-    /// When to try attaching again after a failure.
-    retry_at: Option<Instant>,
+    /// When to attach again after a failure. Attaching reads and scans a module of
+    /// up to 39 MB, so a build that is not known must not cost that all the time.
+    retry: Backoff,
 }
-
-/// How long to wait before re-attaching to a player that stopped answering.
-const RETRY: Duration = Duration::from_secs(5);
-
-/// A player this crate cannot read at all is not retried for long.
-const UNSOLICITED: Duration = Duration::from_secs(3600);
 
 impl MemoryTimeline {
     /// A plausible reading, or `None` to leave the caller on the wall clock.
-    fn timeline(
-        &mut self,
-        app_id: Option<&str>,
-        last_error: &mut Option<String>,
-    ) -> Option<lyra_players::Timeline> {
+    fn timeline(&mut self, app_id: Option<&str>) -> Option<lyra_players::Timeline> {
         let app_id = app_id?;
+        let player = lyra_players::Player::from_app_id(app_id)?;
         if self.app.as_deref() != Some(app_id) {
-            let player = lyra_players::Player::from_app_id(app_id);
             *self = MemoryTimeline {
                 app: Some(app_id.to_string()),
-                reader: player.and_then(|p| lyra_players::attach(p).ok()),
-                // A player this crate does not read never needs retrying.
-                retry_at: if player.is_some() {
-                    None
-                } else {
-                    Some(Instant::now() + UNSOLICITED)
-                },
+                ..MemoryTimeline::default()
             };
         }
 
-        // A dropped reader is retried on a slow cadence: attaching reads and
-        // scans a module, which is far too much to do every poll.
-        if self.reader.is_none() && self.retry_due() {
-            if let Some(player) = lyra_players::Player::from_app_id(app_id) {
-                match lyra_players::attach(player) {
-                    Ok(reader) => {
-                        self.reader = Some(reader);
-                        self.retry_at = None;
-                    }
-                    Err(message) => {
-                        if last_error.as_deref() != Some(message.as_str()) {
-                            *last_error = Some(message);
-                        }
-                        self.retry_at = Some(Instant::now() + RETRY);
-                    }
-                }
+        if self.reader.is_none() && self.retry.is_due(Instant::now()) {
+            match lyra_players::attach(player) {
+                Ok(reader) => self.reader = Some(reader),
+                Err(_) => self.retry.failed(Instant::now()),
             }
         }
 
         let reader = self.reader.as_mut()?;
         match lyra_players::read_validated(reader.as_mut()) {
-            Ok(timeline) if timeline.is_plausible() => Some(timeline),
-            Ok(_) => None,
-            Err(message) => {
-                if last_error.as_deref() != Some(message.as_str()) {
-                    *last_error = Some(message);
-                }
+            Ok(timeline) => {
+                self.retry = Backoff::default();
+                timeline.is_plausible().then_some(timeline)
+            }
+            Err(_) => {
                 // The player may have restarted: let the next retry re-attach.
                 self.reader = None;
-                self.retry_at = Some(Instant::now() + RETRY);
+                self.retry.failed(Instant::now());
                 None
             }
-        }
-    }
-
-    fn retry_due(&self) -> bool {
-        self.retry_at.map(|at| Instant::now() >= at).unwrap_or(true)
-    }
-}
-
-/// Position for a session that never reports one.
-///
-/// The wall clock stands in, but a pause must not rewind it: the base
-/// position is carried across a stop and only reset when the track changes.
-#[derive(Debug, Default)]
-struct FreeRun {
-    /// Position the current run started from.
-    base_ms: i64,
-    /// When the run started; `None` while paused or before the first tick.
-    started: Option<Instant>,
-}
-
-impl FreeRun {
-    /// Forget everything: a new track starts at zero.
-    fn reset(&mut self) {
-        self.base_ms = 0;
-        self.started = None;
-    }
-
-    /// Give up on the estimate: the player reports a real timeline.
-    fn forget(&mut self) {
-        self.started = None;
-    }
-
-    /// The position now, advancing only while playing.
-    fn observe(&mut self, playing: bool, now: Instant) -> i64 {
-        match (playing, self.started) {
-            (true, Some(started)) => self.base_ms + now.duration_since(started).as_millis() as i64,
-            (true, None) => {
-                self.started = Some(now);
-                self.base_ms
-            }
-            (false, Some(started)) => {
-                // Freeze where it stood, so resuming continues from there.
-                self.base_ms += now.duration_since(started).as_millis() as i64;
-                self.started = None;
-                self.base_ms
-            }
-            (false, None) => self.base_ms,
         }
     }
 }
@@ -522,30 +485,6 @@ pub fn sessions() -> Vec<SessionInfo> {
     out
 }
 
-/// Whether a session's own timeline can be trusted.
-///
-/// A session with no end time and a position of zero publishes nothing useful,
-/// which is what the NetEase and KuGou clients do while claiming to play.
-fn timeline_usable(start_ms: i64, end_ms: i64, position_ms: i64) -> bool {
-    end_ms > start_ms && position_ms > 0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::timeline_usable;
-
-    #[test]
-    fn a_real_timeline_is_usable() {
-        assert!(timeline_usable(0, 260_480, 13_640));
-    }
-
-    #[test]
-    fn a_session_without_a_timeline_is_not() {
-        assert!(!timeline_usable(0, 0, 0));
-        assert!(!timeline_usable(0, 0, 5_000));
-    }
-}
-
 /// A transport command aimed at one player.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
@@ -554,6 +493,7 @@ pub enum Command {
     Toggle,
     Next,
     Previous,
+    /// To a position in milliseconds.
     Seek(i64),
     /// Pause every other session, then play the target.
     Solo,
@@ -639,7 +579,7 @@ pub fn command(target: &str, command: Command) -> Vec<String> {
                 .and_then(|op| op.get())
                 .unwrap_or(false),
             Command::Seek(ms) => session
-                .TryChangePlaybackPositionAsync(ms)
+                .TryChangePlaybackPositionAsync(timespan_100ns(ms))
                 .and_then(|op| op.get())
                 .unwrap_or(false),
             Command::Solo => unreachable!(),
@@ -652,37 +592,43 @@ pub fn command(target: &str, command: Command) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod free_run_tests {
-    use super::FreeRun;
-    use std::time::{Duration, Instant};
+mod tests {
+    use super::*;
 
-    #[test]
-    fn a_run_from_zero_advances_with_the_clock() {
-        let start = Instant::now();
-        let mut run = FreeRun::default();
-        assert_eq!(run.observe(true, start), 0);
-        assert_eq!(run.observe(true, start + Duration::from_secs(3)), 3_000);
+    /// A watcher around a thread of the test. The real one would look at whatever
+    /// plays on this machine.
+    fn watcher(body: impl FnOnce(&AtomicBool) + Send + 'static) -> Watcher {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let handle = thread::spawn(move || body(&thread_stop));
+        Watcher {
+            stop,
+            handle: Some(handle),
+        }
     }
 
     #[test]
-    fn a_pause_freezes_the_position_and_resuming_continues() {
-        let start = Instant::now();
-        let mut run = FreeRun::default();
-        run.observe(true, start);
-        assert_eq!(run.observe(false, start + Duration::from_secs(5)), 5_000);
-        // Paused time does not count.
-        assert_eq!(run.observe(false, start + Duration::from_secs(30)), 5_000);
-        assert_eq!(run.observe(true, start + Duration::from_secs(30)), 5_000);
-        assert_eq!(run.observe(true, start + Duration::from_secs(32)), 7_000);
+    fn a_stop_wakes_the_thread_and_waits_for_it() {
+        let mut watcher = watcher(|stop| {
+            while !stop.load(Ordering::SeqCst) {
+                thread::park_timeout(Duration::from_secs(60));
+            }
+        });
+        assert!(watcher.is_running());
+        assert!(watcher.stop());
+        assert!(!watcher.is_running());
+        assert!(watcher.stop(), "nothing is left to stop");
     }
 
     #[test]
-    fn a_new_track_starts_at_zero() {
+    fn a_player_that_hangs_does_not_hold_the_host_up() {
+        let (release, released) = mpsc::channel::<()>();
+        let mut watcher = watcher(move |_| {
+            let _ = released.recv();
+        });
         let start = Instant::now();
-        let mut run = FreeRun::default();
-        run.observe(true, start);
-        run.observe(true, start + Duration::from_secs(60));
-        run.reset();
-        assert_eq!(run.observe(true, start + Duration::from_secs(61)), 0);
+        assert!(!watcher.stop(), "it cannot have ended");
+        assert!(start.elapsed() < STOP_PATIENCE * 5);
+        drop(release);
     }
 }

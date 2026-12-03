@@ -95,7 +95,7 @@ fn set_metadata(player: &MediaPlayer, title: &str, artist: &str) {
     if let Ok(music) = updater.MusicProperties() {
         let _ = music.SetTitle(&HSTRING::from(title));
         let _ = music.SetArtist(&HSTRING::from(artist));
-        let _ = music.SetAlbumTitle(&HSTRING::from("Lyric Overlay Harness"));
+        let _ = music.SetAlbumTitle(&HSTRING::from("Lyra Overlay Harness"));
     }
     let _ = updater.Update();
     println!("metadata published");
