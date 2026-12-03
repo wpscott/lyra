@@ -1,5 +1,144 @@
 # Changelog
 
+## Unreleased
+
+Fixes for what a review of 1.1.0 found.
+
+- The right song wins. Answers rank by whether title and artist agree and by quality
+  second, so a cover cannot beat the song itself, and KuGou gets the threshold the
+  others have.
+- *Forget* sticks: it refuses the service a lyric came from even when the lyric was
+  read back from disk, it keeps earlier refusals, and only the winner of a lookup is
+  cached. A wrong lyric cached by an earlier version still has to be forgotten once.
+- A lookup that finishes after the song changed is dropped, in the DLL, the demo and
+  the OBS source, instead of showing under the next song.
+- A song that was already playing starts at the right place, even when its player
+  reports its position only when something happens.
+- The clock stays on the player's position. A report that arrives while a correction is
+  running is counted once, so a 300 ms error settles in about four seconds and does not
+  cross the player. A new playback speed during a correction moves the lyrics with the
+  audio.
+- QRC: one line starting with a bracketed word keeps the document QRC, and brackets
+  that are not timing stay in the words. A title in 《》 stays text.
+- TTML: the spaces between the words stay, and `&#8217;` and other numeric entities are
+  decoded. A translation or romanisation inside a line goes to its own row instead of
+  into the lyric, and backing vocals inside a line are a line of their own. A document
+  without any timing is an error, as documented.
+- LRC: a closing word tag ends the line, which otherwise runs on until the next one.
+  Several lines at one time become one line with its translation and romanisation, in
+  the Lyricify formats too, so the lyric keeps its place. A blank line in a NetEase
+  translation leaves the line it belongs to in place.
+- Both change how many lines such a document has, so the line numbers in a style's
+  `overrides` and in the `LINE` event shift there.
+- YRC keeps words such as `(yeah)`, KRC and enhanced LRC keep `<3`. QRC keeps lines with
+  a colon, and a quote in the words does not cut the document off. A lyric from QQ that
+  an earlier version cached cut off has to be forgotten once.
+- `[offset:]` counts in KRC, QRC and the Lyricify formats as well as LRC.
+  `lyra-cli` honours it, and its `--offset` works for every format.
+- Lyricify Lines without its header line is recognised instead of showing blank lines.
+- The parser clamps absurd numbers in a lyric, so a debug build runs through, and a
+  line full of brackets reads in milliseconds. A KRC or QRC that unpacks to more than
+  8 MB is refused.
+- A translation survives a source with better timing. Only NetEase translates, so the
+  translation was lost whenever QQ, KuGou, LRCLIB or NetEase's own word-level lyric won.
+  It now goes under the lines with the same words, and is stored beside the lyric. Songs
+  that an earlier version cached stay as they are.
+- An error on one route of a service leaves the next one: the plain lyric of NetEase and
+  QQ when the word-level request fails, and LRCLIB's search when its exact lookup does.
+- A local file that names another artist is refused, so "Adele - Hello.lrc" does not
+  serve Lionel Richie's "Hello". A track number, the album, another spelling or
+  another script is not another artist. Answers from the network follow the same rules,
+  so "Beyonce" is "Beyoncé" and 張國榮 is 张国荣, but a family name in common is not enough.
+- KuGou finds more songs, in a trial thirteen of thirteen instead of eight. Its search
+  wants "artist - title" in its own spelling, with `、` between two artists, and Lyra
+  asked for "title artist" and then for the title alone. Of equal lyrics it takes the
+  first, which KuGou recommends, rather than the last.
+- Only "feat.", "ft." and "featuring" mark a featured artist, so "The Fray" stays one
+  name and The Weeknd's "Heartless" does not pass for theirs.
+- The local library reads `.krc`, `.qrc` and `.yrc` too, with the encrypted files of the
+  KuGou player, and text in GBK and UTF-16. Of several files for one song, the one with
+  word timing is used.
+- Programs that share a cache folder keep each other's songs and refusals. Each wrote
+  back the list it had read when it started. Lyra 1.1.0 still does.
+- When QQ says that it does not have a song, the lookup ends without a second request.
+  It still waits when QQ says that it was asked too often.
+- Outlines grow past the glyph's own box instead of being cut off at it.
+- Style packages: an image that points outside the package folder is dropped, with a
+  warning.
+- OBS lyric source: transparent unless told otherwise and centred, as documented.
+  Properties nobody touched leave the style package alone, the artwork sits above the
+  background colour, and a cover leaves with its track.
+- OBS spectrum source: settings survive a restart, a second source moves too, band
+  counts other than 64 show the whole range, an untouched source has its 64 bars and
+  its colours, and Waterfall and Ridgeline keep 48 frames instead of two. Ridgeline
+  draws the newest frame in front.
+- OBS: the lists for the style package and for the spectrum style were empty. They were
+  built with numbers that libobs does not know. A package is stored by the name of its
+  folder, so adding a folder keeps the style of a saved scene.
+- OBS: a style, a font or a picture that cannot be used is in the OBS log, which is the
+  only place anybody can look. What you listen to is there only when OBS was started
+  with `--verbose`. A lookup that panics leaves the next one running, also in the DLL.
+- OBS spectrum: a steady tone stands still instead of flickering, bars fall equally fast
+  at every frame rate, and no audio is lost while a frame is analysed. The background is
+  painted once, *Dots* sit at their level, and the blocks of *Segmented* keep their
+  places, with dark lines of one width between them.
+- DLL: sprites set before the start, or together with a style, survive. An
+  engine that ended by itself can be started again, and a panic in it is an `ERROR`
+  event. Every export catches a panic, as documented, and the DLL can be unloaded while
+  a lookup still waits for a server.
+- DLL: the font of a package counts, its warnings are `ERROR` events, and
+  `lyra_set_style` takes the folder too. What the options name wins over the package: a
+  sung colour goes before its gradient as well, and `art_path` before the thumbnail of
+  the player. Words that a host sets in answer to `TRACK` stay. `lyra_overlay.h` has
+  `LYRA_FLAG_KEEP_TRANSLATION_LINES`.
+- A length or an album that the player publishes late keeps the words on screen while
+  the song is looked up again. A player that closes does, in the DLL too,
+  and in OBS also when it closes right after a song began.
+- The position of the next song comes together with its title, and one of 0 counts. Late
+  details of a song keep an estimated position running. A player that hangs holds
+  nobody up.
+- `smtc-probe --seek` goes to the right place, and in the player you name instead of in
+  all of them. Every command needs the name of a player now, or `all`.
+- Escape closes the overlay of `lyra-demo` and `lyra-host` in the console they run in
+  and leaves every other overlay alone.
+- What the font of a style lacks comes from its `fallback_family` or from a font of
+  Windows, so Hangul, Thai, `♪` and 😀 draw. Of the faces in a `.ttc` file
+  it is the one that was named.
+- Translations and romanisations are smaller than the lyric in every style, as `parts`
+  says or by default, and go with the size of the text in the DLL, the OBS source and the
+  demo. Size 0 hides them. A line with a size of its own makes room for its translation.
+- Backing vocals are drawn dim, as documented, and one that starts later keeps the line
+  it is sung into in place.
+- The travelling emphasis rests on the last word in a gap instead of lighting up the
+  whole line, a gradient fades with its line, and smaller text has a thinner outline.
+  The interlude dots also show in the gaps that a blank LRC line marks, and pictures
+  pinned to the frame or the panel stay while nothing is sung.
+- The glow is around what has been sung, so the dim words still to come stay clean and
+  the small characters beside a travelling emphasis keep a narrow glow.
+- Pictures are sharper: copied pixel by pixel at their own size, averaged when drawn
+  smaller, and without dark edges. One without `size_px` hangs at every anchor, the top
+  left included. The PNG files of the demo have the right colours where they are
+  translucent, and the cache of glyphs has a limit.
+- `lyra-demo --window` shows the pictures of a package, drops the cover of the song
+  before, and keeps the picture from `--art`. `--watch` starts from the demo's own look
+  every time.
+- Style packages: a misspelt key inside an object and a value of the wrong kind are
+  warnings as well.
+- `styles/rose-garden` has new pictures: a garland of roses, a corsage with a butterfly,
+  and petals. They were painted by Codex after reference pictures. The words sit higher,
+  between the two, and the petals are larger, fewer and slower. The translation in
+  `styles/pink-outline` is pink, not white with a white outline.
+- The digest of a scene covers the wipe and the gradient. A change of the sung colour
+  fails a golden test.
+- The programs have the names the documents use: `lyra-cli` for `lyr` and `lyra-cache`
+  for `cache_tool`. `lyra-players` builds a library without a DLL.
+- The release archives carry the notices of the ported code and the licences of the
+  crates in their DLL. `release.ps1 -Output` writes somewhere else than `dist/`.
+- The README, the documents and their pictures show what the code does.
+- A fresh clone builds without OBS installed, and generating `obs.lib` afterwards is
+  noticed.
+- 641 tests.
+
 ## 1.1.0
 
 - Golden digests per style field: one pinned scene digest each for the panel,

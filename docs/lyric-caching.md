@@ -32,13 +32,21 @@ A clock counter rather than a timestamp, so a timezone change or a wrong system
 clock cannot reorder the cache. Every hit bumps `used`; every insert evicts the
 lowest until the bound holds, deleting the file as well as the entry.
 
+A translation that came from another service than the lyric has its own file,
+`{hash}.translation.lrc`. The lyric stays exactly what its source served, so a
+refusal of it still matches.
+
 ## What is cached
 
 Only the **winner** of a lookup. The five sources each finish a result, and the
 early implementation wrote each one through as it arrived — which left whichever
-happened to finish last. The cache now stores the result that won on quality, so
-a track that resolved with word-level timing stays word-level when it is read
-back.
+happened to finish last. The cache now stores the result that won, so a track
+that resolved with word-level timing stays word-level when it is read back, and a
+refused document is not written again.
+
+The right song wins first: an answer whose title and artist both agree with the
+track beats one that only shares the title, whatever its timing. Among equals the
+quality decides:
 
 | Source | Quality |
 | --- | --- |
@@ -59,18 +67,21 @@ back.
 run cache  ->  local files  ->  disk cache  ->  every network source at once
 ```
 
-The three local steps are microseconds and run in order. The network step spawns
-one thread per source and takes the best result by the table above, so a slow
-service costs the slowest source rather than the sum of five. A source that
-errors is ignored as long as another answered; only when all fail does the error
-reach the caller.
+The three local steps take milliseconds, as measured below, and run in order.
+The network step spawns one thread per source and takes the best result as ranked
+above, so a slow service costs the slowest source rather than the sum of five. A
+source that errors is ignored as long as another answered; only when all fail
+does the error reach the caller.
 
 ## Failure behaviour
 
 - A corrupt `index.json` is treated as an empty cache: a refetch, not a failure.
 - An entry whose file was deleted is pruned on open.
 - A failed disk write drops the entry rather than failing the lookup.
-- A hash collision costs a miss, because the key is compared on lookup.
+- Two tracks with the same 64-bit hash would share an entry. Nothing checks for it:
+  with a thousand tracks the odds are one in 10^13.
+- An `index.json` that cannot be written, or read for a moment, costs nothing in
+  this run: the changes are kept and written with the next one.
 
 ## Measured
 
@@ -82,6 +93,16 @@ second run: source=cache lines=47 disk_len=1 detail=kugou: 周杰伦 - 稻香
 The second run is a separate resolver with no network client at all, so the 47
 lines came from disk — and they are the word-level document, not the line-synced
 one NetEase also offered.
+
+How long the local steps take at their limits, in a release build:
+
+```text
+1000 tracks stored, index.json of 253 KB
+  known to this run, and not refused since    0.6 ms
+  found on disk                               3.4 ms
+  opening the folder, once per run             51 ms
+5000 lyric files, none of them this song       16 ms
+```
 
 ## When the match is wrong
 
@@ -98,6 +119,8 @@ lyra-cache --rejected         what has been refused
 lyra-cache --dir <path>       another profile's cache
 ```
 
+Run it with `cargo run -p lyra-resolve --bin lyra-cache --` and one of these options.
+
 `--forget` matches on title or artist in either order, because the hash includes
 the duration and a user who knows only the title cannot address the file.
 
@@ -105,6 +128,10 @@ The refusal is stored per track as `(source, detail)`, which is exactly what the
 resolver reports when it serves a lyric, so the same document cannot come back by
 either name. A later lookup drops refused results before choosing the best one,
 so the next-best source answers instead of nothing.
+
+The source is the service the document came from, also when the lyric was read
+back from disk after a restart. Forgetting again keeps the earlier refusals, so
+the lookup moves on to a third document instead of back to the first.
 
 Measured on 稻香:
 
@@ -159,14 +186,32 @@ styling options:
 - **Trust this track again** — clears every refusal recorded for it.
 
 They act on the track that is playing, so the dialog has to be open while the
-wrong lyric is on screen. The plugin shares the on-disk cache with the CLI and
-`lyra-cache`, which means a lyric forgotten either way is forgotten in both — and
-a refusal recorded in OBS is visible to `lyra-cache --rejected`.
+wrong lyric is on screen. `lyra-cache --obs` opens the same cache, so a lyric
+forgotten either way is forgotten in both, also while OBS is running.
 
 One limit: the buttons repair the *cache*, not the memory of the running source.
 If a lyric is already on screen when the dialog opens, the forgotten track is
 re-resolved by the button itself, which is why the source blanks its line and
 shows the lookup notice until the new answer arrives.
+
+## Several programs, one folder
+
+Every source in OBS has the plugin's folder open, and so does `lyra-cache --obs`.
+The overlay, any host of the DLL and `lyra-cache` share the other one. A program
+that writes back the index it read at startup undoes whatever the others stored or
+refused since.
+
+Every change takes a lock, reads the index again, and writes it before it lets go.
+The lock is `index.lock`, an empty file that only one program can have open.
+Windows closes it when the program ends, however it ends, so there is never an old
+one to clean up. A program that hangs with the lock is waited for five seconds, and
+only once.
+
+The run cache looks at the refusals too. A lyric that was refused in one program is
+not shown again by another that still remembers it.
+
+Lyra 1.1.0 does not know the lock. While it runs on the same folder, it still
+writes back its own list.
 
 ## Two programs, two caches
 
@@ -183,7 +228,7 @@ Both are created on first use, both hold a thousand tracks, and both fall back t
 path it chose to the OBS log once at load:
 
 ```text
-lyrics cached under C:\Users\zysco\AppData\Local\lyra\obs\lyrics
+[lyra-obs] lyrics cached under C:\Users\<name>\AppData\Local\lyra\obs\lyrics
 ```
 
 Repairing a lyric in one does not touch the other, which is the point: a wrong

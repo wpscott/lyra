@@ -2,8 +2,8 @@
 
 A style package is a folder with a `style.json` and the images it names. You do
 not compile anything, and you cannot break the overlay: every field is optional,
-an unknown field is a warning rather than a failure, and a package that fails to
-parse leaves the built-in look in place.
+an unknown or misspelt field is a warning rather than a failure, and a package that
+fails to parse leaves the look in place that was there before.
 
 ```text
 rosalinda/
@@ -14,14 +14,18 @@ rosalinda/
 ```
 
 Drop the folder in one of two places and it appears in the OBS source's **Style**
-list:
+list, under the name of the folder:
 
 ```text
 <obs>/plugins/lyra_obs/data/styles/rosalinda/      OBS 33 and later
 <obs>/data/obs-plugins/lyra_obs/styles/rosalinda/  OBS 32 and earlier
 ```
 
-A host program loads it with `lyra_set_style("rosalinda")` instead.
+A host program loads it with `lyra_set_style` instead, which takes the folder or the
+`style.json` in it.
+
+In OBS a property the user changed wins over the package, and the text block is
+always centred in the source's height, so `layout.anchor` has no effect there.
 
 ## The shortest useful package
 
@@ -46,21 +50,22 @@ is a gradient.
 | Field | Meaning |
 | --- | --- |
 | `version` | schema version; must be `1` |
-| `name` | shown in the Style list and in the validator |
+| `name` | what the validator and `lyra_style_json` call it; the Style list shows the folder |
 | `palette.sung` | sung colour, or a two-stop gradient |
 | `palette.unsung` | colour of the not-yet-sung part; its alpha is the reveal strength |
 | `palette.idle` | the following lines |
 | `palette.translation` | the translation line |
 | `palette.accent` | reserved; not drawn yet |
-| `text.family` / `text.fallback_family` | font family names; the fallback is not chained yet |
+| `text.family` | font family name; without one, the system font that covers CJK |
+| `text.fallback_family` | asked first for what `text.family` has no glyph for, before the system's fonts |
 | `text.size_px` | 8..400 |
-| `text.bold` / `text.italic` | weight of the face |
+| `text.bold` / `text.italic` | cut of the face, with or without a `family` |
 | `text.shadow` | `true`, `false`, or `{dx, dy, blur, color}` |
-| `text.outline` | `{px, color}` — a stroke around the glyphs |
+| `text.outline` | `{px, color}`: a stroke around the glyphs, thinner around smaller text |
 | `text.gradient` | two stops; wins over `palette.sung` |
-| `text.glow` | `0.0..=1.0` halo strength |
+| `text.glow` | `0.0..=1.0` strength of a halo in the sung colour, around what has been sung |
 | `text.letter_spacing_px` | parsed, not applied yet |
-| `panel.fill` | panel colour; omit for no panel |
+| `panel.fill` | panel colour; omit for no panel. The panel is as large as the overlay or the source |
 | `panel.radius_px` | corner radius, half the shorter side at most |
 | `panel.border` | `{px, color}` |
 | `panel.padding` | parsed, not applied yet |
@@ -69,13 +74,15 @@ is a gradient.
 | `layout.lines_ahead` | how many following lines to preview (`0..=8`) |
 | `layout.align` | `left`, `center` or `right` |
 | `layout.max_width_pct` / `layout.overflow` | parsed, not applied yet |
-| `parts.translation.size_pct` | translation size as a percentage of the text |
-| `parts.romanization` / `interlude` / `bottom_line` | parsed, not drawn yet |
-| `decorations` | sprites; see below |
-| `effects.emphasis` | `{kind: "travelling", scale, neighbour_scale, neighbour_opacity}` |
-| `effects.interlude` | `{kind: "dots", count, period_ms}` |
+| `parts.translation` | `{size_pct, opacity}`: size as a percentage of the text, 57 by default, and `0.0..=1.0` on top of `palette.translation`, 1 by default. Size 0 hides it |
+| `parts.romanization` | the same, 43 and 0.6 by default |
+| `parts.interlude` / `bottom_line` | parsed, not drawn yet |
+| `decorations` | pictures; see below |
+| `effects.emphasis` | `{kind: "travelling", scale, neighbour_scale, neighbour_opacity}`; needs word timing, and rests on the last word in a gap |
+| `effects.interlude` | `{kind: "dots", count, period_ms}`, in gaps of 1.2 s and more, the ones a blank LRC line marks included |
 | `effects.emit` | particles; see below |
-| `effects.line_in` / `line_out` | parsed, not drawn yet |
+| `effects.line_in` | `{kind: "fade" or "fade-slide", ms, from_px}` |
+| `effects.line_out` | `{kind: "fade", ms}` |
 | `behaviour` / `filters` | host concerns; reported and ignored |
 
 ## Per-line overrides
@@ -101,11 +108,22 @@ different; a line with no override keeps the theme.
 
 `anchor` is a box — `frame`, `panel`, `line`, `block` — and a compass point:
 `top-left`, `top`, `top-right`, `left`, `center`, `right`, `bottom-left`,
-`bottom`, `bottom-right`. The sprite hangs from that point, so a rose pinned to
-`panel.top-left` stays on the corner at 720p and at 4K.
+`bottom`, `bottom-right`. The same point of the picture hangs there, so a rose pinned
+to `panel.top-right` fills that corner at 720p and at 4K. What an offset moves past
+the edge of the frame is cut off.
 
-`size_px` is in pixels; leave it out (`[0, 0]`) to draw the image at its own size.
+Pictures on `frame` and `panel` are always there. The ones on `line` and `block` come
+and go with the words.
+
+`size_px` is in pixels; leave it out (`[0, 0]`) to draw the image at its own size,
+where it is copied pixel by pixel. Prepare a picture at the size it is drawn at, or
+larger: shrinking it keeps the thin lines, enlarging it makes it soft.
 `layer` is `under-text` or `over-text`.
+
+`image` names a file inside the package folder; a subfolder is fine, as in
+`art/vine.png`. A package is something people download, so a picture named by a
+drive, a leading slash or a `..` is dropped with a warning. The same goes for the
+particle `sprite` below.
 
 ## Particles
 
@@ -120,7 +138,8 @@ different; a line with no override keeps the theme.
 ```
 
 The burst starts with the line and is deterministic: the same song position always
-gives the same picture. The plan's floor table is worth following — fewer than
+gives the same picture. The particles are square, fade out over their lifetime and do
+not turn. The plan's floor table is worth following: fewer than
 about twenty particles at under a third opacity disappears on real footage.
 
 ## Checking before you share
@@ -139,7 +158,8 @@ It reports:
 
 - **errors** for a missing image, an anchor the scene does not know, a text size
   outside 8..400, or a file over 8 MB;
-- **warnings** for a field this build parses but does not draw, an oversized
+- **warnings** for a key it does not know, a value of the wrong kind, a field this
+  build parses but does not draw, an image outside the package folder, an oversized
   sprite, and an emit count above 512.
 
 Exit code `0` is clean, `1` warnings only, `2` errors. `lyra-style list styles`
@@ -149,15 +169,15 @@ lists what a directory holds.
 
 ```bash
 cargo run -p lyra-demo -- fixtures/bilingual.lrc --at 2200 \
-    --out preview.png --width 1200 --height 360 --style styles/rosalinda/style.json
+    --out preview.png --width 1200 --height 360 --style styles/rosalinda
 ```
 
-Add `--watch` to re-render whenever the package changes, which is the fastest way
-to tune a colour:
+Add `--watch` to write the frame once more whenever the package changes, which is the
+fastest way to tune a colour:
 
 ```bash
 cargo run -p lyra-demo -- fixtures/bilingual.lrc --at 2200 --out preview.png \
-    --width 1200 --height 360 --style styles/rosalinda/style.json --watch --seconds 600
+    --width 1200 --height 360 --style styles/rosalinda --watch --seconds 600
 ```
 
 The preview applies the same fields the overlay does, and it prints the same
@@ -170,7 +190,8 @@ vertical room — render at the height you intend to use.
 
 Stated plainly, because a style author will hit these:
 
-- no font fallback chain, so a Latin-only family leaves CJK translations blank;
+- nothing is shaped or reordered: Arabic, Hebrew and the Indic scripts come out wrong;
+- a long line is cut at the edges instead of wrapped;
 - `parts.bottom_line` and `parts.interlude` are parsed and not drawn;
 - `layout.max_width_pct`, `layout.overflow`, `layout.fade_range_px`,
   `text.letter_spacing_px` and `panel.padding` are parsed and not applied;
