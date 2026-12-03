@@ -20,7 +20,7 @@ use windows::Win32::Networking::WinHttp::{
 
 use crate::http::{HttpGet, Response};
 
-const AGENT: &str = "lyra/0.1";
+const AGENT: &str = concat!("lyra/", env!("CARGO_PKG_VERSION"));
 const TIMEOUT_MS: i32 = 6_000;
 const MAX_BODY: usize = 8 * 1024 * 1024;
 

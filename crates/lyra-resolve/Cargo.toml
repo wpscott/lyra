@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Finds lyrics for a track: local files, cache, LRCLIB"
 
+[[bin]]
+name = "lyra-cache"
+path = "src/bin/cache_tool.rs"
+
 [dependencies]
 aes = "0.8"
 lyra-model = { path = "../lyra-model" }
@@ -17,5 +21,6 @@ serde_json = "1"
 windows = { version = "0.58", features = [
     "Foundation",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Networking_WinHttp",
 ] }

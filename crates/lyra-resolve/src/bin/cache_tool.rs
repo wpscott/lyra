@@ -19,6 +19,18 @@
 use lyra_resolve::cache::{self, DiskCache};
 use lyra_resolve::memory::DEFAULT_CAPACITY;
 
+const USAGE: &str = "\
+usage: lyra-cache [--obs | --dir PATH] [COMMAND]
+
+  (no command)      what the cache holds
+  --list            one line per cached track
+  --forget TEXT     forget a track and refuse that document again
+  --rejected        what has been refused
+  --allow TEXT      trust that track's sources again
+
+  --obs             the cache of the OBS plugin
+  --dir PATH        another cache directory";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut dir = cache::default_dir();
@@ -29,6 +41,10 @@ fn main() {
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return;
+            }
             "--obs" => {
                 obs = true;
                 index += 1;
@@ -64,7 +80,7 @@ fn main() {
                 mode = Mode::Forget;
                 index += 2;
             }
-            other => fail(&format!("unknown argument: {other}")),
+            other => fail(&format!("unknown argument: {other}\n\n{USAGE}")),
         }
     }
 

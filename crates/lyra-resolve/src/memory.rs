@@ -24,6 +24,20 @@ pub struct Entry {
     /// Where the lyrics came from, for logs and the UI.
     pub source: crate::Source,
     pub detail: String,
+    /// What to refuse if these turn out to be the wrong song.
+    pub origin: cache::Origin,
+}
+
+impl Entry {
+    /// What an unused slot holds.
+    fn blank() -> Self {
+        Entry {
+            lyrics: lyra_parse::Lyrics::default(),
+            source: crate::Source::Cache,
+            detail: String::new(),
+            origin: cache::Origin::default(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -153,11 +167,7 @@ impl MemoryCache {
         self.unlink(slot);
         self.index.remove(&hash);
         self.slots[slot].key = TrackKey::default();
-        self.slots[slot].entry = Entry {
-            lyrics: lyra_parse::Lyrics::default(),
-            source: crate::Source::Cache,
-            detail: String::new(),
-        };
+        self.slots[slot].entry = Entry::blank();
         self.free.push(slot);
     }
 
@@ -215,11 +225,7 @@ impl MemoryCache {
         self.index.remove(&self.slots[slot].hash);
         // Keep the slot for reuse rather than shrinking the arena.
         self.slots[slot].key = TrackKey::default();
-        self.slots[slot].entry = Entry {
-            lyrics: lyra_parse::Lyrics::default(),
-            source: crate::Source::Cache,
-            detail: String::new(),
-        };
+        self.slots[slot].entry = Entry::blank();
         self.free.push(slot);
         self.evictions += 1;
         true
@@ -241,9 +247,9 @@ mod tests {
 
     fn entry(title: &str) -> Entry {
         Entry {
-            lyrics: lyra_parse::Lyrics::default(),
             source: crate::Source::Netease,
             detail: title.to_string(),
+            ..Entry::blank()
         }
     }
 

@@ -1,10 +1,16 @@
 //! On-disk lyric cache.
 //!
 //! One file per track, named by a hash of the normalized identity. Files hold
-//! the raw lyric text so a cached entry parses exactly like a downloaded one.
+//! the raw lyric text so a cached entry parses exactly like a downloaded one. A
+//! translation that another service had is in a second file beside it.
+//!
+//! Several programs can have one folder open: the overlay, the cache tool, every
+//! source in OBS. See `DiskCache::begin`.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::matcher::normalize;
 use crate::TrackKey;
@@ -63,8 +69,17 @@ pub fn path_for(dir: &Path, hash: u64) -> PathBuf {
     dir.join(format!("{hash:016x}.lrc"))
 }
 
+/// Where the translation is, when another service had it.
+fn translation_path(dir: &Path, hash: u64) -> PathBuf {
+    dir.join(format!("{hash:016x}.translation.lrc"))
+}
+
 pub fn read(dir: &Path, hash: u64) -> Option<String> {
-    fs::read_to_string(path_for(dir, hash))
+    read_file(&path_for(dir, hash))
+}
+
+fn read_file(path: &Path) -> Option<String> {
+    fs::read_to_string(path)
         .ok()
         .filter(|text| !text.trim().is_empty())
 }
@@ -72,12 +87,74 @@ pub fn read(dir: &Path, hash: u64) -> Option<String> {
 pub fn write(dir: &Path, hash: u64, text: &str) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = path_for(dir, hash);
-    // Write through a temporary file so a crash cannot leave a half file that
-    // would parse as a truncated lyric.
+    write_file(&path, text)?;
+    Ok(path)
+}
+
+/// Write through a temporary file, so a crash cannot leave a half file that would
+/// parse as a truncated lyric.
+fn write_file(path: &Path, text: &str) -> io::Result<()> {
     let temp = path.with_extension("tmp");
     fs::write(&temp, text)?;
-    fs::rename(&temp, &path)?;
-    Ok(path)
+    patiently(MOMENT, &IN_USE, || fs::rename(&temp, path))
+}
+
+/// How long a virus scanner or a backup may have a file open.
+const MOMENT: Duration = Duration::from_millis(500);
+
+/// What Windows answers meanwhile.
+const IN_USE: [i32; 2] = [5, SHARING_VIOLATION];
+const SHARING_VIOLATION: i32 = 32;
+
+/// How long to wait for the other programs with the folder open. A change takes
+/// milliseconds, but there can be a crowd: every source in OBS looks up the same
+/// track at the same moment.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Try again while the error is one of `busy`.
+fn patiently<T>(
+    patience: Duration,
+    busy: &[i32],
+    mut attempt: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let end = Instant::now() + patience;
+    loop {
+        match attempt() {
+            Err(error)
+                if error
+                    .raw_os_error()
+                    .map_or(false, |code| busy.contains(&code))
+                    && Instant::now() < end =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Keep other programs from changing the folder for as long as the file is open.
+/// Windows closes it when the program ends, however it ends.
+#[cfg(windows)]
+fn lock(dir: &Path, patience: Duration) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    options.share_mode(0);
+    patiently(patience, &[SHARING_VIOLATION], || {
+        options.open(dir.join("index.lock"))
+    })
+}
+
+#[cfg(not(windows))]
+fn lock(_dir: &Path, _patience: Duration) -> io::Result<fs::File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Delete everything stored for one track.
+fn delete(dir: &Path, hash: u64) {
+    let _ = fs::remove_file(path_for(dir, hash));
+    let _ = fs::remove_file(translation_path(dir, hash));
 }
 
 #[cfg(test)]
@@ -171,7 +248,11 @@ pub struct DiskCache {
     dir: PathBuf,
     capacity: usize,
     index: Index,
+    /// There is a change that is not on disk.
     dirty: bool,
+    /// How long to wait for the lock: not at all, once somebody has kept it for
+    /// longer than any change takes.
+    patience: Duration,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
@@ -200,6 +281,46 @@ struct Block {
     /// Empty on entries written before the field existed.
     #[serde(default)]
     digest: String,
+}
+
+impl Block {
+    fn new(key: &TrackKey, origin: &Origin) -> Self {
+        Self {
+            hash: hash(key).to_string(),
+            title: key.title.clone(),
+            artist: key.artist.clone(),
+            source: origin.source.clone(),
+            detail: origin.detail.clone(),
+            digest: origin.digest.clone(),
+        }
+    }
+}
+
+/// Which document was served, named closely enough to refuse that one and
+/// nothing else.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Origin {
+    /// The service. Never "cache", which only passes documents on: a refusal
+    /// against it would match nothing that ever answers a lookup.
+    pub source: String,
+    /// The service's own name for the track.
+    pub detail: String,
+    /// Digest of the document, empty when the document is not known.
+    pub digest: String,
+}
+
+impl Origin {
+    pub fn new(source: &str, detail: &str, document: &str) -> Self {
+        Self {
+            source: source.to_string(),
+            detail: detail.to_string(),
+            digest: if document.is_empty() {
+                String::new()
+            } else {
+                digest(document)
+            },
+        }
+    }
 }
 
 /// A short fingerprint of a document: enough to tell one revision from another.
@@ -241,21 +362,62 @@ impl DiskCache {
     /// A missing or unreadable index is treated as empty: a corrupt cache costs
     /// a refetch, never a failed lookup.
     pub fn open(dir: impl Into<PathBuf>, capacity: usize) -> DiskCache {
-        let dir = dir.into();
-        let index = fs::read_to_string(dir.join("index.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<Index>(&text).ok())
-            .filter(|index| index.version == 1)
-            .unwrap_or_default();
         let mut cache = DiskCache {
-            dir,
+            dir: dir.into(),
             capacity,
-            index,
+            index: Index::default(),
             dirty: false,
+            patience: PATIENCE,
         };
+        let _lock = cache.begin();
         cache.prune_missing();
         cache.enforce_capacity();
+        cache.flush();
         cache
+    }
+
+    /// Take the lock and catch up with the other programs, as every change does
+    /// first. The lock lasts as long as the value returned.
+    ///
+    /// Without this each program would write back the index it read when it
+    /// started, and everything the others stored or refused since would be gone.
+    ///
+    /// There is no lock in a folder that cannot be written to, nor when somebody
+    /// hangs. The lookup goes on all the same, and waits for that one only once.
+    #[must_use]
+    fn begin(&mut self) -> Option<fs::File> {
+        let lock = lock(&self.dir, self.patience);
+        let error = lock.as_ref().err().and_then(io::Error::raw_os_error);
+        self.patience = match error {
+            Some(SHARING_VIOLATION) => Duration::ZERO,
+            _ => PATIENCE,
+        };
+        let lock = lock.ok();
+        // What could not be written is only here.
+        if self.dirty {
+            return lock;
+        }
+        let index = self.dir.join("index.json");
+        match patiently(MOMENT, &IN_USE, || fs::read_to_string(&index)) {
+            Ok(text) => {
+                let index = serde_json::from_str::<Index>(&text).ok();
+                if let Some(index) = index.filter(|index| index.version == 1) {
+                    self.index = index;
+                }
+            }
+            // Somebody emptied the folder.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.index = Index::default();
+            }
+            Err(_) => {}
+        }
+        lock
+    }
+
+    /// Catch up with the other programs, before asking what is refused.
+    pub fn refresh(&mut self) {
+        let _lock = self.begin();
+        self.flush();
     }
 
     pub fn len(&self) -> usize {
@@ -272,6 +434,7 @@ impl DiskCache {
 
     /// The document and where it came from, bumping its use.
     pub fn get(&mut self, key: &TrackKey) -> Option<(String, String, String)> {
+        let _lock = self.begin();
         let hash = hash(key).to_string();
         let position = self
             .index
@@ -290,11 +453,31 @@ impl DiskCache {
         Some((text, source, detail))
     }
 
+    /// The translation stored beside the document for this track.
+    pub fn translation(&self, key: &TrackKey) -> Option<String> {
+        read_file(&translation_path(&self.dir, hash_of(key)))
+    }
+
     /// Store a document, evicting the least recently used track if needed.
     pub fn put(&mut self, key: &TrackKey, source: &str, detail: &str, text: &str) {
+        self.put_translated(key, source, detail, text, None);
+    }
+
+    /// [`DiskCache::put`], with an LRC document another service translated.
+    pub fn put_translated(
+        &mut self,
+        key: &TrackKey,
+        source: &str,
+        detail: &str,
+        text: &str,
+        translation: Option<&str>,
+    ) {
         if self.capacity == 0 {
             return;
         }
+        // The lock needs a folder to be in.
+        let _ = fs::create_dir_all(&self.dir);
+        let _lock = self.begin();
         let hash = hash(key).to_string();
         self.index.clock += 1;
         let clock = self.index.clock;
@@ -323,26 +506,25 @@ impl DiskCache {
             self.index.entries.retain(|meta| meta.hash != hash);
             return;
         }
+        // One from before belongs to a document that is gone.
+        let path = translation_path(&self.dir, hash_of(key));
+        let _ = match translation {
+            Some(translation) => write_file(&path, translation),
+            None => fs::remove_file(&path),
+        };
         self.dirty = true;
         self.enforce_capacity();
         self.flush();
     }
 
-    /// Write the index if anything changed.
-    pub fn flush(&mut self) {
-        if !self.dirty {
-            return;
-        }
-        self.dirty = false;
-        if fs::create_dir_all(&self.dir).is_err() {
+    /// Write the index if anything changed. What fails is tried again with the next
+    /// change, and holds for this run until then.
+    fn flush(&mut self) {
+        if !self.dirty || fs::create_dir_all(&self.dir).is_err() {
             return;
         }
         if let Ok(text) = serde_json::to_string(&self.index) {
-            let path = self.dir.join("index.json");
-            let temp = path.with_extension("tmp");
-            if fs::write(&temp, text).is_ok() {
-                let _ = fs::rename(&temp, &path);
-            }
+            self.dirty = write_file(&self.dir.join("index.json"), &text).is_err();
         }
     }
 
@@ -351,15 +533,16 @@ impl DiskCache {
         let dir = self.dir.clone();
         let before = self.index.entries.len();
         self.index.entries.retain(|meta| {
-            meta.hash
-                .parse::<u64>()
-                .map(|hash| path_for(&dir, hash).exists())
-                .unwrap_or(false)
+            let Ok(hash) = meta.hash.parse::<u64>() else {
+                return false;
+            };
+            let exists = path_for(&dir, hash).exists();
+            if !exists {
+                delete(&dir, hash);
+            }
+            exists
         });
-        if self.index.entries.len() != before {
-            self.dirty = true;
-            self.flush();
-        }
+        self.dirty |= self.index.entries.len() != before;
     }
 
     /// Evict the least recently used tracks until the bound holds.
@@ -376,7 +559,7 @@ impl DiskCache {
             };
             let meta = self.index.entries.remove(position);
             if let Ok(hash) = meta.hash.parse::<u64>() {
-                let _ = fs::remove_file(path_for(&self.dir, hash));
+                delete(&self.dir, hash);
             }
             self.dirty = true;
         }
@@ -384,25 +567,47 @@ impl DiskCache {
 }
 
 impl DiskCache {
-    /// Forget one track: its entry, its file, and any block recorded for it.
+    /// Forget one track: its entry and its file.
+    ///
+    /// Refusals stay. They are why the next lookup moves on to another source,
+    /// and only [`DiskCache::allow_matching`] takes them back.
     pub fn remove(&mut self, key: &TrackKey) -> bool {
+        let _lock = self.begin();
+        let removed = self.drop_entry(key);
+        self.flush();
+        removed
+    }
+
+    fn drop_entry(&mut self, key: &TrackKey) -> bool {
         let hash = hash(key).to_string();
         let before = self.index.entries.len();
         self.index.entries.retain(|meta| meta.hash != hash);
         let removed = self.index.entries.len() != before;
 
-        let blocked_before = self.index.blocked.len();
-        self.index.blocked.retain(|block| block.hash != hash);
-
-        let file = path_for(&self.dir, hash_of(key));
-        if file.exists() {
-            let _ = fs::remove_file(&file);
-        }
-        if removed || self.index.blocked.len() != blocked_before {
-            self.dirty = true;
-            self.flush();
-        }
+        delete(&self.dir, hash_of(key));
+        self.dirty |= removed;
         removed
+    }
+
+    /// Forget one track and refuse the document that was served for it, or what is
+    /// stored when nobody knows. Returns every refusal for the track.
+    pub fn forget(&mut self, key: &TrackKey, served: Option<Origin>) -> Vec<(String, String)> {
+        let _lock = self.begin();
+        let served = served.or_else(|| self.origin(key));
+        self.drop_entry(key);
+        if let Some(origin) = served {
+            self.add_block(Block::new(key, &origin));
+        }
+        self.flush();
+        self.blocked_for(key)
+    }
+
+    /// What the disk would serve for this track, without counting as a use.
+    pub fn origin(&self, key: &TrackKey) -> Option<Origin> {
+        let hash = hash(key).to_string();
+        let meta = self.index.entries.iter().find(|meta| meta.hash == hash)?;
+        let text = read(&self.dir, hash_of(key))?;
+        Some(Origin::new(&meta.source, &meta.detail, &text))
     }
 
     /// Remember that a document was the wrong match for this track.
@@ -410,25 +615,21 @@ impl DiskCache {
     /// The digest is what makes the refusal narrow: if the source later fixes
     /// the lyric the document changes, so the block stops applying on its own.
     pub fn block(&mut self, key: &TrackKey, source: &str, detail: &str, document: &str) {
-        let hash = hash(key).to_string();
-        let block = Block {
-            hash: hash.clone(),
-            title: key.title.clone(),
-            artist: key.artist.clone(),
-            source: source.to_string(),
-            detail: detail.to_string(),
-            digest: if document.is_empty() {
-                String::new()
-            } else {
-                digest(document)
-            },
-        };
-        if self.index.blocked.contains(&block) {
-            return;
-        }
-        self.index.blocked.push(block);
-        self.dirty = true;
+        self.refuse(key, &Origin::new(source, detail, document));
+    }
+
+    /// [`DiskCache::block`] for a refusal recorded without the document text.
+    pub fn refuse(&mut self, key: &TrackKey, origin: &Origin) {
+        let _lock = self.begin();
+        self.add_block(Block::new(key, origin));
         self.flush();
+    }
+
+    fn add_block(&mut self, block: Block) {
+        if !self.index.blocked.contains(&block) {
+            self.index.blocked.push(block);
+            self.dirty = true;
+        }
     }
 
     /// Whether this exact document was marked wrong for this track.
@@ -436,17 +637,19 @@ impl DiskCache {
     /// A document with different bytes is not refused: that is a revision, and
     /// revisions are exactly what a refusal should not outlive.
     pub fn is_blocked(&self, key: &TrackKey, source: &str, detail: &str, document: &str) -> bool {
+        self.is_refused(key, &Origin::new(source, detail, document))
+    }
+
+    /// [`DiskCache::is_blocked`] for a refusal recorded without the document text.
+    pub fn is_refused(&self, key: &TrackKey, origin: &Origin) -> bool {
         let hash = hash(key).to_string();
-        let current = if document.is_empty() {
-            String::new()
-        } else {
-            digest(document)
-        };
         self.index.blocked.iter().any(|block| {
             block.hash == hash
-                && block.source == source
-                && block.detail == detail
-                && (block.digest.is_empty() || current.is_empty() || block.digest == current)
+                && block.source == origin.source
+                && block.detail == origin.detail
+                && (block.digest.is_empty()
+                    || origin.digest.is_empty()
+                    || block.digest == origin.digest)
         })
     }
 
@@ -456,6 +659,7 @@ impl DiskCache {
         if needle.is_empty() {
             return Vec::new();
         }
+        let _lock = self.begin();
         let before = self.index.blocked.len();
         let mut allowed = Vec::new();
         self.index.blocked.retain(|block| {
@@ -467,10 +671,8 @@ impl DiskCache {
             }
             !matches
         });
-        if self.index.blocked.len() != before {
-            self.dirty = true;
-            self.flush();
-        }
+        self.dirty |= self.index.blocked.len() != before;
+        self.flush();
         allowed
     }
 
@@ -516,6 +718,7 @@ impl DiskCache {
         if needle.is_empty() {
             return Vec::new();
         }
+        let _lock = self.begin();
         let doomed: Vec<Meta> = self
             .index
             .entries
@@ -531,30 +734,28 @@ impl DiskCache {
         let mut removed = Vec::new();
         for meta in doomed {
             self.index.entries.retain(|other| other.hash != meta.hash);
+            let mut document = String::new();
             if let Ok(hash) = meta.hash.parse::<u64>() {
-                let _ = fs::remove_file(path_for(&self.dir, hash));
+                document = read(&self.dir, hash).unwrap_or_default();
+                delete(&self.dir, hash);
             }
             // The document that was about to be served is the one to avoid, so
             // forgetting without this would fetch exactly the same match again.
             if !meta.source.is_empty() {
-                let block = Block {
+                let origin = Origin::new(&meta.source, &meta.detail, &document);
+                self.add_block(Block {
                     hash: meta.hash.clone(),
                     title: meta.title.clone(),
                     artist: meta.artist.clone(),
-                    source: meta.source.clone(),
-                    detail: meta.detail.clone(),
-                    digest: String::new(),
-                };
-                if !self.index.blocked.contains(&block) {
-                    self.index.blocked.push(block);
-                }
+                    source: origin.source,
+                    detail: origin.detail,
+                    digest: origin.digest,
+                });
             }
             removed.push((meta.title, meta.artist));
             self.dirty = true;
         }
-        if !removed.is_empty() {
-            self.flush();
-        }
+        self.flush();
         removed
     }
 
@@ -654,11 +855,54 @@ mod disk_tests {
         let dir = temp_dir("prune");
         {
             let mut cache = DiskCache::open(&dir, 10);
-            cache.put(&key("gone"), "s", "d", "[00:01.00]x\n");
+            let text = "[00:01.00]x\n";
+            cache.put_translated(&key("gone"), "s", "d", text, Some(text));
         }
         fs::remove_file(path_for(&dir, hash(&key("gone")))).unwrap();
         let cache = DiskCache::open(&dir, 10);
         assert!(cache.is_empty());
+        assert_eq!(cache.translation(&key("gone")), None, "and so is the rest");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_translation_lives_and_goes_with_its_document() {
+        let dir = temp_dir("translation");
+        let files = || fs::read_dir(&dir).unwrap().count();
+        let translated = "[00:01.00]a\n[00:01.00]b\n";
+        let mut cache = DiskCache::open(&dir, 1);
+        let store = |cache: &mut DiskCache, title: &str| {
+            cache.put_translated(&key(title), "s", "d", "[00:01.00]a\n", Some(translated));
+        };
+        let empty = {
+            store(&mut cache, "a");
+            cache.remove(&key("a"));
+            files()
+        };
+
+        store(&mut cache, "a");
+        assert_eq!(
+            DiskCache::open(&dir, 1).translation(&key("a")).as_deref(),
+            Some(translated)
+        );
+        assert_eq!(files(), empty + 2);
+
+        // Another document, without a translation of its own.
+        cache.put(&key("a"), "s", "d", "[00:01.00]other\n");
+        assert_eq!(cache.translation(&key("a")), None);
+        assert_eq!(files(), empty + 1);
+
+        // Removed by hand, by name, and to make room.
+        store(&mut cache, "a");
+        cache.remove(&key("a"));
+        assert_eq!(files(), empty);
+        store(&mut cache, "a");
+        cache.remove_matching("a");
+        assert_eq!(files(), empty);
+        store(&mut cache, "a");
+        store(&mut cache, "b");
+        assert_eq!(cache.translation(&key("a")), None);
+        assert_eq!(files(), empty + 2);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -730,6 +974,31 @@ mod disk_tests {
     }
 
     #[test]
+    fn forgetting_by_name_lets_a_revision_through() {
+        let dir = temp_dir("forget-revision");
+        let mut cache = DiskCache::open(&dir, 10);
+        let key = key("稻香");
+        cache.put(&key, "kugou", "周杰伦 - 稻香", "[00:01.00]wrong\n");
+        cache.remove_matching("稻香");
+        assert!(cache.is_blocked(&key, "kugou", "周杰伦 - 稻香", "[00:01.00]wrong\n"));
+        assert!(!cache.is_blocked(&key, "kugou", "周杰伦 - 稻香", "[00:01.00]right\n"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removing_a_track_keeps_its_refusals() {
+        let dir = temp_dir("keep-refusals");
+        let mut cache = DiskCache::open(&dir, 10);
+        let key = key("kept");
+        cache.block(&key, "kugou", "artist - kept", "x");
+        cache.put(&key, "qq music", "artist - kept", "[00:01.00]y\n");
+
+        assert!(cache.remove(&key));
+        assert!(cache.is_blocked(&key, "kugou", "artist - kept", "x"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn allowing_a_track_clears_its_refusals() {
         let dir = temp_dir("allow");
         let mut cache = DiskCache::open(&dir, 10);
@@ -744,6 +1013,233 @@ mod disk_tests {
         assert!(!cache.is_blocked(&key, "kugou", "artist - allowed", "x"));
         let _ = fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn two_programs_keep_what_the_other_one_did() {
+        let dir = temp_dir("shared");
+        let mut overlay = DiskCache::open(&dir, 10);
+        let mut tool = DiskCache::open(&dir, 10);
+
+        tool.block(&key("refused"), "kugou", "d", "x");
+        overlay.put(&key("a"), "s", "d", "[00:01.00]a\n");
+        tool.put(&key("b"), "s", "d", "[00:01.00]b\n");
+        assert!(overlay.get(&key("b")).is_some(), "stored by the other one");
+
+        tool.remove(&key("a"));
+        assert!(overlay.get(&key("a")).is_none(), "removed by the other one");
+        overlay.put(&key("c"), "s", "d", "[00:01.00]c\n");
+
+        let cache = DiskCache::open(&dir, 10);
+        assert!(cache.is_blocked(&key("refused"), "kugou", "d", "x"));
+        let titles: Vec<_> = cache.entries().into_iter().map(|entry| entry.0).collect();
+        assert_eq!(titles, ["b", "c"]);
+
+        // Trusting a track again must not be undone either.
+        assert_eq!(tool.allow_matching("refused").len(), 1);
+        overlay.put(&key("d"), "s", "d", "[00:01.00]d\n");
+        assert!(DiskCache::open(&dir, 10).rejected().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_change_undoes_what_another_program_did_meanwhile() {
+        type Change = fn(&mut DiskCache);
+        let changes: [(&str, Change); 8] = [
+            ("get", |cache| drop(cache.get(&key("old")))),
+            ("put", |cache| cache.put(&key("b"), "s", "d", "x")),
+            ("remove", |cache| assert!(cache.remove(&key("old")))),
+            ("forget", |cache| drop(cache.forget(&key("old"), None))),
+            ("block", |cache| cache.block(&key("old"), "s", "d", "x")),
+            ("allow", |cache| drop(cache.allow_matching("old"))),
+            ("remove_matching", |cache| {
+                drop(cache.remove_matching("old"))
+            }),
+            ("refresh", |cache| cache.refresh()),
+        ];
+        for (name, change) in changes {
+            let dir = temp_dir("behind");
+            let mut cache = DiskCache::open(&dir, 10);
+            cache.put(&key("old"), "s", "d", "x");
+            cache.block(&key("old refusal"), "s", "d", "x");
+
+            let mut other = DiskCache::open(&dir, 10);
+            other.put(&key("new"), "s", "d", "x");
+            other.block(&key("new"), "s", "another", "y");
+            change(&mut cache);
+
+            let cache = DiskCache::open(&dir, 10);
+            let titles: Vec<_> = cache.entries().into_iter().map(|entry| entry.0).collect();
+            assert!(titles.contains(&"new".to_string()), "{name}: {titles:?}");
+            assert!(cache.is_blocked(&key("new"), "s", "another", "y"), "{name}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn programs_writing_at_once_lose_nothing() {
+        let dir = temp_dir("at-once");
+        std::thread::scope(|scope| {
+            for program in 0..4 {
+                let dir = &dir;
+                scope.spawn(move || {
+                    let mut cache = DiskCache::open(dir, 1000);
+                    for song in 0..5 {
+                        let key = key(&format!("{program} {song}"));
+                        cache.put(&key, "s", "d", "[00:01.00]x\n");
+                        cache.block(&key, "kugou", "d", "x");
+                    }
+                });
+            }
+        });
+        let cache = DiskCache::open(&dir, 1000);
+        assert_eq!((cache.len(), cache.rejected().len()), (20, 20));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_change_waits_for_the_program_that_is_making_one() {
+        let dir = temp_dir("lock");
+        let index = dir.join("index.json");
+        let held = lock(&dir, PATIENCE).expect("nobody else is here");
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                DiskCache::open(&dir, 10).block(&key("a"), "s", "d", "x");
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!index.exists(), "it did not wait");
+            drop(held);
+            other.join().unwrap();
+        });
+        assert!(index.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_program_that_hangs_is_waited_for_once() {
+        let dir = temp_dir("hang");
+        let mut cache = DiskCache::open(&dir, 10);
+        let held = lock(&dir, PATIENCE).expect("nobody else is here");
+        let begun = Instant::now();
+        cache.patience = Duration::from_millis(200);
+        cache.block(&key("a"), "s", "d", "x");
+        assert!(begun.elapsed() >= Duration::from_millis(200));
+        for title in ["b", "c", "d"] {
+            cache.block(&key(title), "s", "d", "x");
+        }
+        assert!(begun.elapsed() < PATIENCE, "{:?}", begun.elapsed());
+
+        // Once that program is gone, the lock counts again.
+        drop(held);
+        cache.refresh();
+        assert_eq!(cache.patience, PATIENCE);
+        assert_eq!(DiskCache::open(&dir, 10).rejected().len(), 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_virus_scanner_at_the_index_costs_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // The first lets nobody in, the second only those who want to read.
+        for share_mode in [0, 1] {
+            let dir = temp_dir("scanner");
+            let mut cache = DiskCache::open(&dir, 10);
+            cache.block(&key("a"), "s", "d", "x");
+            DiskCache::open(&dir, 10).block(&key("b"), "s", "d", "x");
+
+            let mut options = fs::OpenOptions::new();
+            options.read(true).share_mode(share_mode);
+            let scanner = options.open(dir.join("index.json")).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    drop(scanner);
+                });
+                cache.block(&key("c"), "s", "d", "x");
+            });
+            let refused = DiskCache::open(&dir, 10).rejected().len();
+            assert_eq!(refused, 3, "share mode {share_mode}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn an_index_that_cannot_be_read_does_not_count_as_empty() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("unreadable-index");
+        let mut cache = DiskCache::open(&dir, 10);
+        cache.put(&key("a"), "s", "d", "x");
+        let mut options = fs::OpenOptions::new();
+        options.read(true).share_mode(0);
+        let held = options.open(dir.join("index.json")).unwrap();
+        cache.refresh();
+        assert_eq!(cache.len(), 1);
+
+        drop(held);
+        cache.block(&key("b"), "s", "d", "x");
+        assert_eq!(DiskCache::open(&dir, 10).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_cannot_be_written_holds_for_this_run() {
+        let dir = temp_dir("unwritable");
+        // Nothing can be written to a file when there is a folder in its place.
+        let in_the_way = dir.join("index.tmp");
+        fs::create_dir(&in_the_way).unwrap();
+        let mut cache = DiskCache::open(&dir, 10);
+        cache.block(&key("a"), "s", "d", "x");
+        assert!(!dir.join("index.json").exists());
+        cache.refresh();
+        assert!(cache.is_blocked(&key("a"), "s", "d", "x"));
+
+        // The next look at the folder writes it, without another change.
+        fs::remove_dir(&in_the_way).unwrap();
+        cache.refresh();
+        let cache = DiskCache::open(&dir, 10);
+        assert!(cache.is_blocked(&key("a"), "s", "d", "x"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_running_program_sees_what_happened_to_the_index() {
+        let dir = temp_dir("index");
+        let mut cache = DiskCache::open(&dir, 10);
+        cache.block(&key("a"), "s", "d", "x");
+
+        // Damaged, or written by a version to come: what it knew is better.
+        for text in ["{", r#"{"version":2,"clock":0,"entries":[]}"#] {
+            fs::write(dir.join("index.json"), text).unwrap();
+            cache.refresh();
+            assert!(cache.is_blocked(&key("a"), "s", "d", "x"), "{text}");
+        }
+
+        // Somebody emptied the folder to start again.
+        fs::remove_file(dir.join("index.json")).unwrap();
+        cache.refresh();
+        assert!(!cache.is_blocked(&key("a"), "s", "d", "x"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn looking_into_a_folder_does_not_create_it() {
+        let dir = temp_dir("absent-folder").join("typo");
+        let mut cache = DiskCache::open(&dir, 10);
+        assert!(cache.get(&key("a")).is_none());
+        assert!(cache.remove_matching("a").is_empty());
+        assert!(!dir.exists());
+        cache.put(&key("a"), "s", "d", "[00:01.00]a\n");
+        #[cfg(windows)]
+        assert!(dir.join("index.lock").exists(), "stored without the lock");
+        cache.block(&key("a"), "s", "d", "x");
+        cache.block(&key("a"), "s", "d", "x");
+        let cache = DiskCache::open(&dir, 10);
+        assert_eq!((cache.len(), cache.rejected().len()), (1, 1));
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     #[test]
     fn forgetting_something_absent_changes_nothing() {
         let dir = temp_dir("absent");

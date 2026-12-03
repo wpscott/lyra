@@ -14,7 +14,9 @@ use crate::TrackKey;
 const MAX_DEPTH: u32 = 3;
 const MAX_FILES: usize = 5_000;
 
-const EXTENSIONS: [&str; 5] = ["lrc", "syl", "lines", "ttml", "txt"];
+/// What a lyric file is called, best first: word timing beats a time per line, and
+/// a text file may be anything.
+const EXTENSIONS: [&str; 8] = ["ttml", "qrc", "krc", "yrc", "syl", "lrc", "lines", "txt"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
@@ -22,25 +24,32 @@ pub struct Hit {
     pub score: f32,
 }
 
-/// Best matching file in `dir`, if one scores above `min_score`.
-pub fn find(dir: &Path, key: &TrackKey, min_score: f32) -> Option<Hit> {
+/// The files in `dir` that score at least `min_score`, best first.
+pub fn find(dir: &Path, key: &TrackKey, min_score: f32) -> Vec<Hit> {
     let mut files = Vec::new();
     walk(dir, 0, &mut files);
-    let mut best: Option<Hit> = None;
-    for path in files {
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let score = matcher::score_file(stem, &key.title, &key.artist, key.duration_ms);
-        if score < min_score {
-            continue;
-        }
-        match &best {
-            Some(current) if current.score >= score => {}
-            _ => best = Some(Hit { path, score }),
-        }
-    }
-    best
+    let mut hits: Vec<Hit> = files
+        .into_iter()
+        .filter_map(|path| {
+            let score = matcher::score_file(path.file_stem()?.to_str()?, key);
+            (score >= min_score).then_some(Hit { path, score })
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| rank(&a.path).cmp(&rank(&b.path)))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    hits
+}
+
+/// The place of a file's extension in [`EXTENSIONS`], or `None` when it is no lyric.
+fn rank(path: &Path) -> Option<usize> {
+    let extension = path.extension()?.to_str()?;
+    EXTENSIONS
+        .iter()
+        .position(|known| known.eq_ignore_ascii_case(extension))
 }
 
 fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -60,19 +69,8 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         };
         if kind.is_dir() {
             walk(&path, depth + 1, out);
-        } else if kind.is_file() {
-            let is_lyric = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| {
-                    EXTENSIONS
-                        .iter()
-                        .any(|allowed| allowed.eq_ignore_ascii_case(e))
-                })
-                .unwrap_or(false);
-            if is_lyric {
-                out.push(path);
-            }
+        } else if kind.is_file() && rank(&path).is_some() {
+            out.push(path);
         }
     }
 }
@@ -112,7 +110,8 @@ mod tests {
     #[test]
     fn finds_the_matching_file() {
         let dir = setup("find");
-        let hit = find(&dir, &key(), 0.6).expect("expected a match");
+        let hits = find(&dir, &key(), 0.6);
+        let hit = hits.first().expect("expected a match");
         assert!(hit.path.to_string_lossy().contains("Cruel Summer"));
         assert!(hit.score > 0.8, "{}", hit.score);
         let _ = fs::remove_dir_all(&dir);
@@ -122,16 +121,42 @@ mod tests {
     fn walks_subdirectories() {
         let dir = setup("nested");
         let only_nested = dir.join("nested");
-        let hit = find(&dir, &key(), 0.6).unwrap();
-        assert!(hit.path.starts_with(only_nested) || hit.path.starts_with(&dir));
+        let hits = find(&dir, &key(), 0.6);
+        assert!(hits.iter().any(|hit| hit.path.starts_with(&only_nested)));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn ignores_non_lyric_files() {
         let dir = setup("ext");
-        let hit = find(&dir, &key(), 0.6).unwrap();
-        assert!(hit.path.extension().unwrap() == "lrc");
+        let hits = find(&dir, &key(), 0.0);
+        assert!(!hits.is_empty());
+        assert!(hits
+            .iter()
+            .all(|hit| hit.path.extension().unwrap() == "lrc"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn of_two_files_for_one_song_the_one_with_word_timing_comes_first() {
+        let dir = setup("rank");
+        for extension in ["txt", "KRC", "ttml"] {
+            let name = format!("Taylor Swift - Cruel Summer.{extension}");
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        let hits = find(&dir, &key(), 0.6);
+        let extensions: Vec<_> = hits
+            .iter()
+            .map(|hit| hit.path.extension().unwrap().to_str().unwrap())
+            .collect();
+        // The live version is the second one called "lrc": brackets do not count.
+        assert_eq!(extensions, ["ttml", "KRC", "lrc", "lrc", "txt"]);
+
+        // The name still matters most, and this one leaves out the artist.
+        fs::write(dir.join("Cruel Summer.ttml"), "x").unwrap();
+        let hits = find(&dir, &key(), 0.6);
+        assert_eq!(hits.len(), 6);
+        assert_eq!(hits[5].path, dir.join("Cruel Summer.ttml"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -144,12 +169,12 @@ mod tests {
             album: String::new(),
             duration_ms: None,
         };
-        assert!(find(&dir, &other, 0.6).is_none());
+        assert!(find(&dir, &other, 0.6).is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn missing_directory_is_not_a_crash() {
-        assert!(find(Path::new("Z:\\definitely-not-here"), &key(), 0.6).is_none());
+        assert!(find(Path::new("Z:\\definitely-not-here"), &key(), 0.6).is_empty());
     }
 }

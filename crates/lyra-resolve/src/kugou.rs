@@ -11,8 +11,9 @@
 //!
 //! Matching is deliberately loose. KuGou's `song` and `singer` fields are
 //! unreliable — a search for 稻香 returns entries whose singer is also 稻香 —
-//! so a candidate is accepted when its duration agrees and its names are not
-//! contradicted.
+//! so the duration decides between namesakes. Loose is not unconditional: the
+//! title still has to match, or the first unrelated song of about the right
+//! length would be taken.
 
 use serde::Deserialize;
 
@@ -89,30 +90,23 @@ impl<'a> Client<'a> {
         lyra_parse::krc::decrypt(&content).map(Some)
     }
 
-    /// The best candidate: duration first, names only to break ties.
+    /// The best candidate above a threshold: duration first, then names, and then
+    /// the order KuGou sends them in.
     pub fn best_match(
         &self,
         title: &str,
         artist: &str,
         duration_ms: Option<i64>,
+        min_score: f32,
     ) -> Result<Option<Candidate>, String> {
-        // KuGou matches "title artist" poorly, so try the title alone too.
-        let mut candidates = self.search(&format!("{title} {artist}"), duration_ms)?;
-        if candidates.is_empty() {
-            candidates = self.search(title, duration_ms)?;
-        }
-        if candidates.is_empty() {
-            return Ok(None);
-        }
-
-        let scored = candidates
-            .into_iter()
-            .map(|candidate| {
-                let score = match (duration_ms, candidate.duration_ms) {
-                    (Some(a), Some(b)) if (a - b).abs() <= 2_000 => 1.0,
-                    (Some(_), Some(_)) => 0.0,
-                    _ => 0.5,
-                };
+        let mut best: Option<(f32, Candidate)> = None;
+        for words in spellings(title, artist) {
+            let candidates = match self.search(&words, duration_ms) {
+                // What an earlier search led to still counts.
+                Err(_) if best.is_some() => break,
+                answer => answer?,
+            };
+            for candidate in candidates {
                 let names = matcher::score_candidate(
                     title,
                     artist,
@@ -121,11 +115,55 @@ impl<'a> Client<'a> {
                     &candidate.singer,
                     candidate.duration_ms,
                 );
-                (score + names, candidate)
-            })
-            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        Ok(scored.map(|(_, candidate)| candidate))
+                if names < min_score {
+                    continue;
+                }
+                let length = match same_length(duration_ms, candidate.duration_ms) {
+                    Some(true) => 1.0,
+                    Some(false) => 0.0,
+                    None => 0.5,
+                };
+                let score = length + names;
+                if best.as_ref().map_or(true, |(most, _)| score > *most) {
+                    best = Some((score, candidate));
+                }
+            }
+            // A song of another length may be another recording, so it only counts
+            // when no other words lead to a better one.
+            let settled = best.as_ref().map_or(false, |(_, found)| {
+                duration_ms.is_none() || same_length(duration_ms, found.duration_ms) == Some(true)
+            });
+            if settled {
+                break;
+            }
+        }
+        Ok(best.map(|(_, candidate)| candidate))
     }
+}
+
+/// Whether two lengths belong to one recording, when both are known.
+fn same_length(a: Option<i64>, b: Option<i64>) -> Option<bool> {
+    Some((a? - b?).abs() <= 2_000)
+}
+
+/// What to search for, the most promising words first.
+///
+/// KuGou compares them as they are, down to upper and lower case, and knows best what
+/// its own programs ask for: "artist - title", with `、` between two artists. "AC/DC"
+/// only looks like two. The other words find fewer songs, but which of them find one
+/// has changed before.
+fn spellings(title: &str, artist: &str) -> Vec<String> {
+    let (title, artist) = (title.trim(), artist.trim());
+    let mut spellings = Vec::new();
+    if !artist.is_empty() {
+        let joined = matcher::components(artist).join("、");
+        spellings.push(format!("{joined} - {title}"));
+        spellings.push(format!("{artist} - {title}"));
+        spellings.push(format!("{title} {artist}"));
+    }
+    spellings.push(title.to_string());
+    spellings.dedup();
+    spellings
 }
 
 #[derive(Deserialize)]
@@ -196,6 +234,8 @@ fn parse_download(body: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::Response;
+    use std::sync::Mutex;
 
     #[test]
     fn reads_candidates_with_numeric_and_text_ids() {
@@ -232,36 +272,184 @@ mod tests {
         );
     }
 
+    struct Fake(&'static str);
+
+    impl HttpGet for Fake {
+        fn get(&self, _url: &str) -> Result<Response, String> {
+            Ok(Response {
+                status: 200,
+                body: self.0.to_string(),
+            })
+        }
+    }
+
+    fn best(body: &'static str, duration_ms: Option<i64>) -> Option<Candidate> {
+        Client::new(&Fake(body))
+            .best_match("稻香", "周杰伦", duration_ms, 0.55)
+            .expect("an answer")
+    }
+
     #[test]
     fn duration_decides_a_tie_between_namesakes() {
         // Two entries for the same title; only one is the right length.
-        let candidates = vec![
-            Candidate {
-                id: "1".into(),
-                access_key: "a".into(),
-                song: "稻香".into(),
-                singer: "稻香".into(),
-                duration_ms: Some(180_000),
-            },
-            Candidate {
-                id: "2".into(),
-                access_key: "b".into(),
-                song: "稻香".into(),
-                singer: "周杰伦".into(),
-                duration_ms: Some(223_000),
-            },
-        ];
-        let best = candidates
-            .into_iter()
-            .max_by(|a, b| {
-                let score = |c: &Candidate| match (223_000i64, c.duration_ms) {
-                    (a, Some(b)) if (a - b).abs() <= 2_000 => 1.0,
-                    _ => 0.0,
-                };
-                score(a).partial_cmp(&score(b)).unwrap()
-            })
-            .expect("a best");
-        assert_eq!(best.id, "2");
+        let body = r#"{"candidates":[
+            {"id":1,"accesskey":"a","song":"稻香","singer":"周杰伦","duration":228000},
+            {"id":2,"accesskey":"b","song":"稻香","singer":"稻香","duration":223000}
+        ]}"#;
+        assert_eq!(best(body, Some(223_000)).expect("a best").id, "2");
+
+        // Of two with the right length it is the one by the right singer.
+        let body = r#"{"candidates":[
+            {"id":1,"accesskey":"a","song":"稻香","singer":"稻香","duration":223000},
+            {"id":2,"accesskey":"b","song":"稻香","singer":"周杰伦","duration":223503}
+        ]}"#;
+        assert_eq!(best(body, Some(223_000)).expect("a best").id, "2");
+    }
+
+    #[test]
+    fn the_first_of_equal_candidates_is_taken() {
+        // KuGou sorts them: what users uploaded comes last.
+        let body = r#"{"candidates":[
+            {"id":1,"accesskey":"a","song":"稻香","singer":"周杰伦","duration":223000},
+            {"id":2,"accesskey":"b","song":"稻香","singer":"周杰伦","duration":223503},
+            {"id":3,"accesskey":"c","song":"稻香","singer":"周杰伦","duration":223817}
+        ]}"#;
+        assert_eq!(best(body, Some(223_000)).expect("a best").id, "1");
+        assert_eq!(best(body, None).expect("a best").id, "1");
+    }
+
+    /// A KuGou that has an answer to some words only, exactly as they are here.
+    struct Exact<'a> {
+        answers: &'a [(&'a str, &'a str)],
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl HttpGet for Exact<'_> {
+        fn get(&self, url: &str) -> Result<Response, String> {
+            let asked = url.split("keyword=").nth(1).expect("a search");
+            let asked = asked.split('&').next().unwrap_or_default().to_string();
+            let mut answers = self.answers.iter();
+            let answer = answers.find(|(words, _)| encode_component(words) == asked);
+            self.asked.lock().unwrap().push(asked);
+            match answer.map_or(r#"{"candidates":[]}"#, |(_, body)| body) {
+                "no route" => Err("no route".to_string()),
+                body => Ok(Response {
+                    status: 200,
+                    body: body.to_string(),
+                }),
+            }
+        }
+    }
+
+    /// Whether a song is found, and how many searches that takes.
+    fn searches(title: &str, artist: &str, answers: &[(&str, &str)]) -> (bool, usize) {
+        let net = Exact {
+            answers,
+            asked: Mutex::default(),
+        };
+        let found = Client::new(&net).best_match(title, artist, None, 0.55);
+        let asked = net.asked.lock().unwrap().len();
+        (found.expect("an answer").is_some(), asked)
+    }
+
+    #[test]
+    fn the_first_search_uses_the_words_of_kugous_own_programs() {
+        for (title, artist, singer, words) in [
+            ("稻香", "周杰伦", "周杰伦", "周杰伦 - 稻香"),
+            ("Time", "Pink Floyd", "Pink Floyd", "Pink Floyd - Time"),
+            (
+                "Shallow",
+                "Lady Gaga & Bradley Cooper",
+                "Lady Gaga、Bradley Cooper",
+                "Lady Gaga、Bradley Cooper - Shallow",
+            ),
+            (
+                "千里之外",
+                "周杰伦/费玉清",
+                "周杰伦、费玉清",
+                "周杰伦、费玉清 - 千里之外",
+            ),
+            ("稻香", " ", "周杰伦", "稻香"),
+        ] {
+            let body = format!(
+                r#"{{"candidates":[{{"id":1,"accesskey":"a","song":"{title}","singer":"{singer}"}}]}}"#
+            );
+            let found = searches(title, artist, &[(words, &body)]);
+            assert_eq!(found, (true, 1), "{artist}: {title}");
+        }
+    }
+
+    #[test]
+    fn the_search_goes_on_until_the_song_turns_up() {
+        let song = r#"{"candidates":[
+            {"id":1,"accesskey":"a","song":"Thunderstruck","singer":"AC/DC"}
+        ]}"#;
+        let another = r#"{"candidates":[
+            {"id":2,"accesskey":"b","song":"Back in Black","singer":"AC/DC"}
+        ]}"#;
+        let first = ("AC、DC - Thunderstruck", another);
+        for (count, words) in [
+            (2, "AC/DC - Thunderstruck"),
+            (3, "Thunderstruck AC/DC"),
+            (4, "Thunderstruck"),
+        ] {
+            let found = searches("Thunderstruck", "AC/DC", &[first, (words, song)]);
+            assert_eq!(found, (true, count), "{words}");
+        }
+        assert_eq!(searches("Thunderstruck", "AC/DC", &[first]), (false, 4));
+        assert_eq!(searches("稻香", "周杰伦", &[]), (false, 3));
+        assert_eq!(searches("稻香", "", &[]), (false, 1));
+    }
+
+    #[test]
+    fn a_song_of_another_length_is_only_a_second_choice() {
+        let other = r#"{"candidates":[
+            {"id":1,"accesskey":"a","song":"The Sound of Silence","singer":"Simon、Garfunkel","duration":181565}
+        ]}"#;
+        let right = r#"{"candidates":[
+            {"id":2,"accesskey":"b","song":"The Sound of Silence","singer":"Simon & Garfunkel","duration":185000}
+        ]}"#;
+        let ask = |answers: &[(&str, &str)]| {
+            let net = Exact {
+                answers,
+                asked: Mutex::default(),
+            };
+            let (title, artist) = ("The Sound of Silence", "Simon & Garfunkel");
+            let found = Client::new(&net).best_match(title, artist, Some(185_000), 0.55);
+            let asked = net.asked.lock().unwrap().len();
+            let id = found.map(|found| found.map_or(String::new(), |found| found.id));
+            (id.unwrap_or_else(|error| error), asked)
+        };
+        let joined = ("Simon、Garfunkel - The Sound of Silence", other);
+        let given = "Simon & Garfunkel - The Sound of Silence";
+        assert_eq!(ask(&[joined, (given, right)]), ("2".to_string(), 2));
+        // A length that KuGou does not know is not the right one either.
+        let unknown = other.replace("181565", "0");
+        let found = ask(&[(joined.0, &unknown), (given, right)]);
+        assert_eq!(found, ("2".to_string(), 2));
+        // When there is nothing better, it has to do.
+        assert_eq!(ask(&[joined]), ("1".to_string(), 4));
+        // It is not lost either when one of the later searches fails.
+        assert_eq!(ask(&[joined, (given, "no route")]), ("1".to_string(), 2));
+        assert_eq!(ask(&[(given, "no route")]), ("no route".to_string(), 2));
+    }
+
+    #[test]
+    fn an_unreliable_singer_does_not_reject_the_right_title() {
+        let body = r#"{"candidates":[
+            {"id":1,"accesskey":"a","song":"稻香","singer":"稻香","duration":0}
+        ]}"#;
+        assert!(best(body, Some(223_000)).is_some());
+    }
+
+    #[test]
+    fn an_unrelated_song_is_not_a_match() {
+        // The only candidate, at exactly the right length, and still wrong.
+        let body = r#"{"candidates":[
+            {"id":1,"accesskey":"a","song":"Totally Unrelated","singer":"Nobody","duration":223000}
+        ]}"#;
+        assert_eq!(best(body, Some(223_000)), None);
+        assert_eq!(best(body, None), None);
     }
 }
 
@@ -274,36 +462,41 @@ mod live {
     #[ignore = "hits lyrics.kugou.com"]
     fn a_kugou_track_yields_syllable_lyrics() {
         let client = Client::new(&WinHttp);
-        let candidates = client.search("稻香", Some(223_000)).expect("search");
-        eprintln!("candidates: {}", candidates.len());
-        assert!(!candidates.is_empty(), "KuGou returned no candidates");
+        for (title, artist, duration_ms) in [
+            ("稻香", "周杰伦", 223_000),
+            // Found only with `、` between the two, and only without it.
+            ("Shallow", "Lady Gaga & Bradley Cooper", 215_733),
+            ("The Sound of Silence", "Simon & Garfunkel", 185_000),
+        ] {
+            let candidate = client
+                .best_match(title, artist, Some(duration_ms), 0.55)
+                .expect("match")
+                .expect("a candidate");
+            eprintln!(
+                "picked: id={} {} - {} {:?}",
+                candidate.id, candidate.singer, candidate.song, candidate.duration_ms
+            );
+            let length = same_length(Some(duration_ms), candidate.duration_ms);
+            assert_eq!(length, Some(true), "{title}");
 
-        let candidate = client
-            .best_match("稻香", "周杰伦", Some(223_000))
-            .expect("match")
-            .expect("a candidate");
-        eprintln!(
-            "picked: id={} {} - {} {:?}",
-            candidate.id, candidate.singer, candidate.song, candidate.duration_ms
-        );
-
-        let text = client
-            .krc(&candidate)
-            .expect("download")
-            .expect("a payload");
-        let lyrics = lyra_parse::krc::parse_with(&text, lyra_parse::ParseOptions::default())
-            .expect("parses");
-        let with_syllables = lyrics
-            .lines
-            .iter()
-            .filter(|l| !l.syllables.is_empty())
-            .count();
-        eprintln!(
-            "{} lines, sync={:?}, per-character lines={with_syllables}",
-            lyrics.lines.len(),
-            lyrics.sync
-        );
-        assert_eq!(lyrics.sync, lyra_parse::SyncKind::Syllable);
-        assert!(with_syllables > 5);
+            let text = client
+                .krc(&candidate)
+                .expect("download")
+                .expect("a payload");
+            let lyrics = lyra_parse::krc::parse_with(&text, lyra_parse::ParseOptions::default())
+                .expect("parses");
+            let with_syllables = lyrics
+                .lines
+                .iter()
+                .filter(|l| !l.syllables.is_empty())
+                .count();
+            eprintln!(
+                "{} lines, sync={:?}, per-character lines={with_syllables}",
+                lyrics.lines.len(),
+                lyrics.sync
+            );
+            assert_eq!(lyrics.sync, lyra_parse::SyncKind::Syllable);
+            assert!(with_syllables > 5);
+        }
     }
 }
