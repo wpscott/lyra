@@ -9,7 +9,8 @@
 //! key — which is why the format appears in so many tools. The decode follows
 //! Lyricify-Lyrics-Helper's `Decrypter/Krc` (Apache-2.0).
 
-use crate::{Line, Lyrics, Meta, ParseError, ParseOptions, Result, Role, Syllable, SyncKind};
+use crate::{timing, Line, Lyrics, Meta, ParseError, ParseOptions, Result, Role};
+use crate::{Syllable, SyncKind};
 
 /// The XOR key, as published by the same tools.
 const KEY: [u8; 16] = [
@@ -27,10 +28,16 @@ pub fn is_encrypted(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
 }
 
-/// Decode the transport form: base64, drop the header, XOR, inflate.
+/// Decode the transport form, which is a `.krc` file as base64.
 pub fn decrypt(encoded: &str) -> std::result::Result<String, String> {
-    let mut data =
+    let data =
         base64_decode(encoded.trim()).ok_or_else(|| "the payload is not base64".to_string())?;
+    decode(&data)
+}
+
+/// Decode a `.krc` file: drop the header, XOR, inflate.
+pub fn decode(file: &[u8]) -> std::result::Result<String, String> {
+    let mut data = file.to_vec();
     if data.len() <= 4 {
         return Err("the payload is too short to be KRC".to_string());
     }
@@ -39,10 +46,7 @@ pub fn decrypt(encoded: &str) -> std::result::Result<String, String> {
         *byte ^= KEY[index % KEY.len()];
     }
 
-    let mut reader = flate2::read::ZlibDecoder::new(&data[..]);
-    let mut out = Vec::new();
-    std::io::Read::read_to_end(&mut reader, &mut out)
-        .map_err(|e| format!("the payload is not zlib data: {e}"))?;
+    let out = crate::inflate(&data)?;
     let text = String::from_utf8(out).map_err(|e| format!("the payload is not UTF-8: {e}"))?;
     // Some payloads start with a marker byte and some do not; only drop it when
     // what follows is not already the document.
@@ -52,8 +56,18 @@ pub fn decrypt(encoded: &str) -> std::result::Result<String, String> {
     Ok(text.chars().skip(1).collect())
 }
 
+/// Whether a line opens the way only KRC does: `[start,duration]<offset,duration,0>`.
+pub(crate) fn is_timed_line(line: &str) -> bool {
+    timing::opens_with_a_timed_word(line, ('<', '>'))
+}
+
 /// Parse plaintext KRC.
 pub fn parse_with(text: &str, _options: ParseOptions) -> Result<Lyrics> {
+    read(text).map(|lyrics| crate::apply_offset(lyrics, None))
+}
+
+/// The document as it stands, with its `[offset:]` tag still to be applied.
+pub(crate) fn read(text: &str) -> Result<Lyrics> {
     let mut lyrics = Lyrics {
         meta: Meta::default(),
         lines: Vec::new(),
@@ -101,50 +115,22 @@ fn apply_info(meta: &mut Meta, inner: &str) {
         "ar" => meta.artist = Some(value.to_string()),
         "al" => meta.album = Some(value.to_string()),
         "by" => meta.by = Some(value.to_string()),
-        "offset" => meta.offset_ms = value.parse().unwrap_or(0),
+        "offset" => meta.offset_ms = timing::parse_ms(value).unwrap_or(0),
         _ => {}
     }
 }
 
 /// `[start,duration]` followed by `<offset,duration,0>text` groups.
 fn parse_line(line: &str) -> Option<Line> {
-    let rest = line.strip_prefix('[')?;
-    let close = rest.find(']')?;
-    let header = &rest[..close];
-    let (start, _duration) = parse_pair(header)?;
-    let body = &rest[close + 1..];
-
-    let mut syllables = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(open_rel) = body[cursor..].find('<') {
-        let open = cursor + open_rel;
-        let Some(close_rel) = body[open..].find('>') else {
-            break;
-        };
-        let close = open + close_rel;
-        let Some((offset, duration)) = parse_offset(&body[open + 1..close]) else {
-            cursor = close + 1;
-            continue;
-        };
-        // The text runs to the next group.
-        let text_start = close + 1;
-        let text_end = body[text_start..]
-            .find('<')
-            .map(|rel| text_start + rel)
-            .unwrap_or(body.len());
-        syllables.push(Syllable {
-            start_ms: start + offset,
-            dur_ms: duration.min(u32::MAX as i64) as u32,
-            text: body[text_start..text_end].to_string(),
-        });
-        cursor = text_end;
-    }
+    let (header, body) = line.strip_prefix('[')?.split_once(']')?;
+    let (start, _duration) = timing::parse_pair(header)?;
+    let syllables: Vec<Syllable> = timing::words_after(body, ('<', '>'), timing::parse_word_triple)
+        .into_iter()
+        .map(|((offset, duration), text)| Syllable::new(text, start + offset, duration))
+        .collect();
 
     let text: String = syllables.iter().map(|s| s.text.as_str()).collect();
-    let end_ms = syllables
-        .last()
-        .map(|s| s.start_ms + s.dur_ms as i64)
-        .unwrap_or(start);
+    let end_ms = syllables.last().map(|s| s.end_ms()).unwrap_or(start);
     Some(Line {
         start_ms: start,
         end_ms,
@@ -155,22 +141,6 @@ fn parse_line(line: &str) -> Option<Line> {
         role: Role::Lead,
         ruby: Vec::new(),
     })
-}
-
-fn parse_pair(input: &str) -> Option<(i64, i64)> {
-    let (a, b) = input.split_once(',')?;
-    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
-}
-
-/// `<offset,duration,0>` — the third field is a marker.
-fn parse_offset(input: &str) -> Option<(i64, i64)> {
-    let mut parts = input.split(',');
-    let offset: i64 = parts.next()?.trim().parse().ok()?;
-    let duration: i64 = parts.next()?.trim().parse().ok()?;
-    if duration < 0 {
-        return None;
-    }
-    Some((offset, duration))
 }
 
 /// Standard base64, which is how KuGou ships the payload.
@@ -233,6 +203,15 @@ mod tests {
     }
 
     #[test]
+    fn an_angle_bracket_in_the_words_stays_in_the_line() {
+        let line = "[0,1000]<0,300,0>I <300,300,0><3 <600,400,0>you";
+        let lyrics = parse_with(line, ParseOptions::default()).expect("parses");
+        let syllables = &lyrics.lines[0].syllables;
+        let words: Vec<&str> = syllables.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(words, ["I ", "<3 ", "you"]);
+    }
+
+    #[test]
     fn metadata_stays_out_of_the_timeline() {
         let lyrics = parse_with(SAMPLE, ParseOptions::default()).expect("parses");
         assert_eq!(lyrics.meta.title.as_deref(), Some("Test"));
@@ -269,6 +248,7 @@ mod tests {
         let encoded = base64_encode(&payload);
 
         let decoded = decrypt(&encoded).expect("decrypts");
+        assert_eq!(decode(&payload), Ok(decoded.clone()), "the file itself");
         assert!(
             decoded.contains("[ti:Test]"),
             "the document survives: {decoded:.40}"
@@ -283,6 +263,8 @@ mod tests {
     fn junk_is_refused() {
         assert!(decrypt("not base64 at all").is_err());
         assert!(decrypt("aGVsbG8=").is_err(), "too short after the header");
+        assert!(decode(b"").is_err());
+        assert!(decode(b"krc1").is_err());
     }
 
     fn base64_encode(input: &[u8]) -> String {

@@ -15,7 +15,7 @@
 
 use lyra_model::{Line, Lyrics, Meta, Role, Syllable, SyncKind};
 
-use crate::{ParseError, Result};
+use crate::{timing, ParseError, Result};
 
 const DEFAULT_LINE_MS: i64 = 3_000;
 
@@ -56,6 +56,11 @@ pub fn parse_syllable(text: &str) -> Result<Lyrics> {
 
 /// Parse with explicit options.
 pub fn parse_syllable_with(text: &str, options: crate::ParseOptions) -> Result<Lyrics> {
+    read_syllable(text, options).map(|lyrics| crate::apply_offset(lyrics, None))
+}
+
+/// The document as it stands, with its `[offset:]` tag still to be applied.
+pub(crate) fn read_syllable(text: &str, options: crate::ParseOptions) -> Result<Lyrics> {
     let mut parsed: Vec<ParsedLine> = Vec::new();
     let mut meta = Meta::default();
 
@@ -81,32 +86,33 @@ pub fn parse_syllable_with(text: &str, options: crate::ParseOptions) -> Result<L
     }
 
     let mut lines: Vec<Line> = Vec::with_capacity(parsed.len());
-    // A text-only line is a translation of the timed line above it, which is
-    // how a bilingual document is written in this format.
-    let mut last_timed: Option<usize> = None;
-    for p in parsed.iter() {
-        if p.syllables.is_empty() && p.header.is_none() {
-            let text = p.text.trim();
-            if options.merge_translations && !text.is_empty() {
-                if let Some(index) = last_timed {
-                    if lines[index].translation.is_none() && !lines[index].text.trim().is_empty() {
-                        lines[index].translation = Some(text.to_string());
-                        continue;
-                    }
-                }
+    // Text-only lines belong to the timed line above them, which is how a
+    // bilingual document is written in this format.
+    let mut followers: Vec<Vec<String>> = Vec::with_capacity(parsed.len());
+    for p in parsed {
+        if p.is_empty() {
+            if let Some(followers) = followers.last_mut() {
+                followers.push(p.text);
             }
             continue;
         }
         let role = p.preset.map(role_from_preset).unwrap_or(Role::Lead);
         let line = if !p.syllables.is_empty() {
-            Line::from_syllables(p.syllables.clone(), role)
+            Line::from_syllables(p.syllables, role)
         } else {
             let (start, dur) = p.header.unwrap_or((0, DEFAULT_LINE_MS));
             let end = start + dur.max(1);
             Line::plain(String::new(), start, end)
         };
-        last_timed = Some(lines.len());
         lines.push(line);
+        followers.push(Vec::new());
+    }
+    if options.merge_translations {
+        for (line, followers) in lines.iter_mut().zip(&followers) {
+            if !line.text.trim().is_empty() {
+                (line.translation, line.romanization) = crate::split_followers(followers);
+            }
+        }
     }
     lines.sort_by_key(|l| l.start_ms);
     for line in &mut lines {
@@ -134,6 +140,11 @@ pub fn parse_lines(text: &str) -> Result<Lyrics> {
 
 /// Parse with explicit options.
 pub fn parse_lines_with(text: &str, options: crate::ParseOptions) -> Result<Lyrics> {
+    read_lines(text, options).map(|lyrics| crate::apply_offset(lyrics, None))
+}
+
+/// The document as it stands, with its `[offset:]` tag still to be applied.
+pub(crate) fn read_lines(text: &str, options: crate::ParseOptions) -> Result<Lyrics> {
     let mut lines = Vec::new();
     let mut meta = Meta::default();
 
@@ -168,7 +179,7 @@ pub fn parse_lines_with(text: &str, options: crate::ParseOptions) -> Result<Lyri
     }
     lines.sort_by_key(|l| l.start_ms);
     if options.merge_translations {
-        merge_translations(&mut lines);
+        lines = merge_translations(lines);
     }
     let mut lyrics = Lyrics {
         meta,
@@ -179,28 +190,27 @@ pub fn parse_lines_with(text: &str, options: crate::ParseOptions) -> Result<Lyri
     Ok(lyrics)
 }
 
-/// Attach a line that repeats the start time as the translation of the one
-/// before it, and drop it from the timeline.
-fn merge_translations(lines: &mut Vec<Line>) {
-    let mut merged: Vec<Line> = Vec::with_capacity(lines.len());
-    for line in lines.drain(..) {
-        let attach = match merged.last() {
-            Some(last) => {
-                last.start_ms == line.start_ms
-                    && line.syllables.is_empty()
-                    && !last.text.trim().is_empty()
-                    && !line.text.trim().is_empty()
-                    && last.translation.is_none()
+/// Attach the lines that repeat a start time to the first one there, and drop
+/// them from the timeline.
+fn merge_translations(lines: Vec<Line>) -> Vec<Line> {
+    let mut merged: Vec<(Line, Vec<String>)> = Vec::with_capacity(lines.len());
+    for line in lines {
+        match merged.last_mut() {
+            Some((first, followers))
+                if first.start_ms == line.start_ms && !first.text.trim().is_empty() =>
+            {
+                followers.push(line.text);
             }
-            None => false,
-        };
-        if attach {
-            merged.last_mut().unwrap().translation = Some(line.text.trim().to_string());
-        } else {
-            merged.push(line);
+            _ => merged.push((line, Vec::new())),
         }
     }
-    *lines = merged;
+    merged
+        .into_iter()
+        .map(|(mut line, followers)| {
+            (line.translation, line.romanization) = crate::split_followers(&followers);
+            line
+        })
+        .collect()
 }
 
 /// Parse a single Lyricify Syllable line.
@@ -232,39 +242,16 @@ pub fn parse_line(line: &str) -> ParsedLine {
         text,
     }
 }
-/// Scan `(start,dur)text` groups out of a line body.
+
+/// Scan `text(start,dur)` groups out of a line body.
 ///
 /// Text is everything between the previous group and the opening parenthesis, so
 /// parentheses that are not timing pairs survive untouched.
 pub fn parse_syllables(body: &str) -> Vec<Syllable> {
-    let mut out = Vec::new();
-    let mut cursor = 0usize;
-    let mut text_start = 0usize;
-
-    while cursor < body.len() {
-        let Some(open_rel) = body[cursor..].find('(') else {
-            break;
-        };
-        let open = cursor + open_rel;
-        let Some(close_rel) = body[open..].find(')') else {
-            break;
-        };
-        let close = open + close_rel;
-        let inner = &body[open + 1..close];
-        match parse_pair(inner) {
-            Some((start, dur)) if dur >= 0 => {
-                let text = &body[text_start..open];
-                out.push(Syllable::new(text, start, dur as u32));
-                text_start = close + 1;
-                cursor = close + 1;
-            }
-            _ => {
-                cursor = open + 1;
-            }
-        }
-    }
-
-    out
+    timing::words_before(body, ('(', ')'), timing::parse_word_pair)
+        .into_iter()
+        .map(|((start, duration), text)| Syllable::new(text, start, duration))
+        .collect()
 }
 
 fn attr(line: &str) -> Option<&str> {
@@ -293,11 +280,7 @@ fn apply_meta(meta: &mut Meta, inner: &str) {
         "ar" => meta.artist = Some(value.trim().to_string()),
         "al" => meta.album = Some(value.trim().to_string()),
         "by" | "au" => meta.by = Some(value.trim().to_string()),
-        "offset" => {
-            if let Ok(v) = value.trim().parse::<i64>() {
-                meta.offset_ms = v;
-            }
-        }
+        "offset" => meta.offset_ms = timing::parse_ms(value).unwrap_or(0),
         _ => {}
     }
 }
@@ -312,21 +295,7 @@ fn parse_preset(inner: &str) -> Option<u32> {
 
 /// Parse `a,b` with both sides signed decimal integers.
 pub fn parse_pair(inner: &str) -> Option<(i64, i64)> {
-    let (a, b) = inner.split_once(',')?;
-    let a = a.trim();
-    let b = b.trim();
-    if a.is_empty() || b.is_empty() {
-        return None;
-    }
-    if !is_int(a) || !is_int(b) {
-        return None;
-    }
-    Some((a.parse().ok()?, b.parse().ok()?))
-}
-
-fn is_int(s: &str) -> bool {
-    let body = s.strip_prefix('-').unwrap_or(s);
-    !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit())
+    timing::parse_pair(inner)
 }
 
 #[cfg(test)]
@@ -392,6 +361,23 @@ mod tests {
         assert_eq!(lyrics.lines[0].end_ms, 8298);
         assert_eq!(lyrics.lines[1].text, "You know");
         assert_eq!(lyrics.sync, SyncKind::Line);
+    }
+
+    #[test]
+    fn several_lines_at_once_stay_one_line() {
+        let lines = "[type:LyricifyLines]\n\
+                     [1000,4000]星の夜\n[1000,4000]星夜里\n[1000,4000]hoshi no yoru\n\
+                     [5000,6000]next\n";
+        let syllables = "[4]星(1000,400)の夜(1400,600)\n星夜里\nhoshi no yoru\n\
+                         [4]next(5000,500)\n";
+        for lyrics in [parse_lines(lines), parse_syllable(syllables)] {
+            let lyrics = lyrics.unwrap();
+            assert_eq!(lyrics.len(), 2);
+            let line = &lyrics.lines[0];
+            assert_eq!(line.text, "星の夜");
+            assert_eq!(line.translation.as_deref(), Some("星夜里"));
+            assert_eq!(line.romanization.as_deref(), Some("hoshi no yoru"));
+        }
     }
 
     #[test]
