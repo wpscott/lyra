@@ -63,6 +63,15 @@ pub struct Query {
     pub duration_ms: Option<i64>,
 }
 
+/// Why an exact lookup failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// Nothing answered, so every further request would only wait again.
+    Unreachable(String),
+    /// The server answered, but not with a track. Its search may still work.
+    Refused(String),
+}
+
 pub struct Client<'a> {
     http: &'a dyn HttpGet,
     base: String,
@@ -84,7 +93,7 @@ impl<'a> Client<'a> {
     }
 
     /// Exact lookup. `Ok(None)` means the API has no record for this track.
-    pub fn get(&self, query: &Query) -> Result<Option<Track>, String> {
+    pub fn get(&self, query: &Query) -> Result<Option<Track>, Failure> {
         let mut url = format!(
             "{}/api/get?artist_name={}&track_name={}",
             self.base,
@@ -98,13 +107,13 @@ impl<'a> Client<'a> {
             url.push_str(&format!("&duration={}", duration / 1000));
         }
 
-        let response = self.http.get(&url)?;
+        let response = self.http.get(&url).map_err(Failure::Unreachable)?;
         match response.status {
             200 => serde_json::from_str::<Track>(&response.body)
                 .map(Some)
-                .map_err(|e| format!("cannot parse LRCLIB response: {e}")),
+                .map_err(|e| Failure::Refused(format!("cannot parse LRCLIB response: {e}"))),
             404 => Ok(None),
-            other => Err(format!("LRCLIB returned {other}")),
+            other => Err(Failure::Refused(format!("LRCLIB returned {other}"))),
         }
     }
 
@@ -209,8 +218,12 @@ mod tests {
             status: 500,
             body: String::new(),
         }));
-        let client = Client::new(&fake);
-        assert!(client.get(&query()).is_err());
+        let failure = Client::new(&fake).get(&query()).unwrap_err();
+        assert_eq!(failure, Failure::Refused("LRCLIB returned 500".into()));
+
+        let silent = Fake(Err("timeout".into()));
+        let failure = Client::new(&silent).get(&query()).unwrap_err();
+        assert_eq!(failure, Failure::Unreachable("timeout".into()));
     }
 
     #[test]

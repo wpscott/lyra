@@ -12,6 +12,9 @@
 //! per-character timing this project has been missing. When that route has
 //! nothing, the older `fcg_query_lyric_new.fcg` endpoint returns base64 LRC.
 
+use std::time::Duration;
+
+use lyra_parse::qrc::extract_lyric_content;
 use serde::Deserialize;
 
 use crate::http::{encode_component, HttpGet};
@@ -37,6 +40,9 @@ const HEADERS: &[(&str, &str)] = &[
 
 const SEARCH_MODULE: &str = "music.search.SearchCgiService";
 
+/// How long to leave QQ alone when it has had enough requests for the moment.
+const PAUSE: Duration = Duration::from_millis(1500);
+
 /// One search result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Song {
@@ -59,11 +65,16 @@ pub struct Client<'a> {
     /// A logged-in session. QRC is not served without one, so the encrypted
     /// route is skipped entirely when this is absent.
     cookie: Option<String>,
+    pause: Duration,
 }
 
 impl<'a> Client<'a> {
     pub fn new(http: &'a dyn HttpGet) -> Self {
-        Self { http, cookie: None }
+        Self {
+            http,
+            cookie: None,
+            pause: PAUSE,
+        }
     }
 
     /// Use a logged-in session, which is what QRC needs.
@@ -102,12 +113,13 @@ impl<'a> Client<'a> {
             }
             let songs = parse_search(&response.body)?;
             // QQ answers with an empty list when requests arrive too close
-            // together, so one retry after a breath.
-            if !songs.is_empty() || attempt >= 1 {
+            // together, so one retry after a breath. A song it does not have
+            // needs none: every source would be waiting for nothing.
+            if !songs.is_empty() || attempt >= 1 || is_complete(&response.body) {
                 return Ok(songs);
             }
             attempt += 1;
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::thread::sleep(self.pause);
         }
     }
 
@@ -315,6 +327,22 @@ fn parse_search(body: &str) -> Result<Vec<Song>, String> {
     Ok(songs)
 }
 
+/// Whether QQ itself says that nothing went wrong, so that an empty list means that
+/// there is nothing to find. The list it sends to somebody who asks too often is empty
+/// as well. Its code is 2001, going by the QQMusicApi project.
+fn is_complete(body: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let service = value.get(SEARCH_MODULE);
+    let data = service.and_then(|service| service.get("data"));
+    let mut codes = [Some(&value), service, data]
+        .into_iter()
+        .filter_map(|part| part?.get("code"))
+        .peekable();
+    codes.peek().is_some() && codes.all(|code| code.as_i64() == Some(0))
+}
+
 /// QQ marks matched text with `<em>`; that is not part of the title.
 fn unhighlight(text: &str) -> String {
     text.replace("<em>", "")
@@ -344,15 +372,6 @@ fn element_text(xml: &str, tag: &str) -> Option<String> {
         text = inner;
     }
     Some(decode_entities(text.trim()))
-}
-
-/// The `LyricContent="..."` attribute of a decrypted QRC document.
-fn extract_lyric_content(text: &str) -> Option<String> {
-    let key = "LyricContent=\"";
-    let start = text.find(key)? + key.len();
-    let rest = &text[start..];
-    let end = rest.find('"')?;
-    Some(decode_entities(&rest[..end]))
 }
 
 fn decode_entities(input: &str) -> String {
@@ -427,6 +446,95 @@ mod tests {
         assert_eq!(songs[1].duration_ms, None, "zero is not a duration");
     }
 
+    /// Gives one answer after the other, and the last one for good.
+    struct Answers {
+        bodies: Vec<String>,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Answers {
+        fn new(bodies: &[&str]) -> Self {
+            Self {
+                bodies: bodies.iter().map(|body| body.to_string()).collect(),
+                asked: Default::default(),
+            }
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl HttpGet for Answers {
+        fn get(&self, _url: &str) -> Result<crate::http::Response, String> {
+            let turn = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::http::Response {
+                status: 200,
+                body: self.bodies[turn.min(self.bodies.len() - 1)].clone(),
+            })
+        }
+
+        fn post_form(&self, url: &str, _body: &str) -> Result<crate::http::Response, String> {
+            self.get(url)
+        }
+    }
+
+    /// The answer to a search, with the codes of its three layers.
+    fn answer(codes: [Option<i64>; 3], list: &str) -> String {
+        let [all, service, data] =
+            codes.map(|code| code.map_or(String::new(), |code| format!(r#""code":{code},"#)));
+        format!(
+            r#"{{{all}"{SEARCH_MODULE}":{{{service}"data":{{{data}"body":{{"song":{{"list":[{list}]}}}}}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_song_qq_does_not_have_costs_no_pause() {
+        let nothing = [
+            answer([Some(0), Some(0), Some(0)], ""),
+            answer([None, Some(0), None], ""),
+        ];
+        for body in &nothing {
+            let network = Answers::new(&[body]);
+            let client = Client::new(&network);
+            let begun = std::time::Instant::now();
+            assert_eq!(client.best_match("t", "a", None, 0.5), Ok(None));
+            assert!(begun.elapsed() < PAUSE, "{:?}", begun.elapsed());
+            assert_eq!(network.asked(), 2, "with the artist, and without");
+        }
+    }
+
+    #[test]
+    fn a_busy_qq_is_asked_again_after_a_pause() {
+        let song = r#"{"mid":"m","name":"t","singer":[{"name":"a"}]}"#;
+        let found = answer([Some(0), Some(0), Some(0)], song);
+        for codes in [
+            [Some(0), Some(2001), None],
+            [Some(0), Some(0), Some(2001)],
+            [Some(2001), Some(0), None],
+            // Nothing to go by.
+            [None, None, None],
+        ] {
+            let network = Answers::new(&[&answer(codes, ""), &found]);
+            let mut client = Client::new(&network);
+            client.pause = Duration::from_millis(30);
+            let begun = std::time::Instant::now();
+            let songs = client.search("t a").expect("an answer");
+            assert_eq!(songs.len(), 1, "{codes:?}");
+            assert!(begun.elapsed() >= client.pause, "{codes:?}");
+        }
+    }
+
+    #[test]
+    fn a_qq_that_stays_busy_is_asked_four_times() {
+        // Twice for each of the two searches.
+        let network = Answers::new(&[&answer([Some(0), Some(2001), None], "")]);
+        let mut client = Client::new(&network);
+        client.pause = Duration::ZERO;
+        assert_eq!(client.best_match("t", "a", None, 0.5), Ok(None));
+        assert_eq!(network.asked(), 4);
+    }
+
     #[test]
     fn a_response_without_a_list_is_an_error() {
         assert!(parse_search("{}").is_err());
@@ -455,6 +563,13 @@ mod tests {
             Some("[0,100]a(0,100)")
         );
         assert_eq!(extract_lyric_content("<x/>"), None);
+
+        // QQ does not always escape a quote in the words.
+        let doc = doc.replace("]a(", "]\"a\" b(");
+        assert_eq!(
+            extract_lyric_content(&doc).as_deref(),
+            Some("[0,100]\"a\" b(0,100)")
+        );
     }
 
     #[test]
