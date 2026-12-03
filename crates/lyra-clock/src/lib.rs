@@ -13,11 +13,13 @@
 //! correction(t) = corr_us * (1 - clamp((t - corr_set) / SLEW, 0, 1))
 //! ```
 //!
-//! When a sample arrives, the residual error is folded into `anchor_pos` and the
-//! same amount is subtracted from `correction`, so the displayed position is
-//! continuous at the sample instant and converges to the reported timeline over
-//! `SLEW`. A discontinuity larger than `SEEK_THRESHOLD` is treated as a seek and
-//! applied immediately.
+//! When a sample arrives, the clock anchors on it and keeps the difference to
+//! what it was showing as `correction`, so the displayed position is continuous
+//! at the sample instant and converges to the reported timeline over `SLEW`. A
+//! sample that arrives before then starts a new window with whatever is left, so
+//! frequent reports settle more gently but never swing past the timeline. A
+//! discontinuity larger than `SEEK_THRESHOLD` is treated as a seek and applied
+//! immediately.
 
 #![forbid(unsafe_code)]
 
@@ -289,17 +291,6 @@ impl MediaClock {
         let actual_us = self.raw_us(&inner, wall);
         let err_ms = (expected_us - actual_us) / 1000;
 
-        // A rate change has to re-anchor. `raw_us` scales the whole segment by
-        // the current rate, so swapping the rate in place would rewrite the
-        // time already elapsed at the old one.
-        if (rate - inner.rate).abs() > f64::EPSILON {
-            let corr_now = inner.corr_us * fade(wall, inner.corr_set_us);
-            inner.base_pos_us = actual_us;
-            inner.base_wall_us = wall;
-            inner.corr_us = corr_now;
-            inner.corr_set_us = wall;
-        }
-
         // Resuming after a pause: the paused interval must not be counted as
         // playback, so re-anchor at the current instant instead of letting the
         // time since the pause accumulate into the position.
@@ -328,14 +319,17 @@ impl MediaClock {
             return Observed::Resynced { err_ms };
         }
 
-        // Keep the displayed position continuous: move the anchor forward by the
-        // error and subtract the same amount from the correction, which then
-        // decays to zero and leaves the anchor in place.
-        let corr_now = inner.corr_us * fade(wall, inner.corr_set_us);
-        inner.base_pos_us += err_ms * 1000;
+        // Keep the displayed position continuous: anchor on the report and carry
+        // the difference to what was on screen as the correction, which then
+        // decays to zero. Moving the old anchor by the error instead would count
+        // what is left of the previous correction twice, and swing past the
+        // player. Anchoring here also starts a new segment, so a new rate never
+        // rewrites the time already elapsed at the old one.
+        inner.base_pos_us = expected_us;
+        inner.base_wall_us = wall;
         inner.rate = rate;
         inner.playing = true;
-        inner.corr_us = corr_now - (err_ms * 1000) as f64;
+        inner.corr_us = (actual_us - expected_us) as f64;
         inner.corr_set_us = wall;
         Observed::Adjusted { err_ms }
     }
@@ -604,6 +598,63 @@ mod tests {
             worst = worst.max(err);
         }
         assert!(worst <= 60, "worst error {worst} ms");
+    }
+
+    /// A first report that is off, then exact ones. However often they come, the
+    /// error only ever shrinks: it never swings past the player's timeline.
+    #[test]
+    fn frequent_reports_do_not_overshoot() {
+        for every_ms in [200, 500, 1000, 2000] {
+            for first_error in [300, -300] {
+                let (clock, time) = clock();
+                clock.observe(Sample::playing(10_000 + first_error, 0));
+
+                let mut left = first_error.abs();
+                for elapsed in (50..=6000).step_by(50) {
+                    time.advance_ms(50);
+                    let truth = 10_000 + elapsed;
+                    if elapsed % every_ms == 0 {
+                        clock.observe(Sample::playing(truth, time.now_us()));
+                    }
+                    // Counted from the side the error started on, so a negative
+                    // number is an overshoot.
+                    let now = (clock.position_ms() - truth) * first_error.signum();
+                    assert!(
+                        (-1..=left + 1).contains(&now),
+                        "{first_error} ms off, a report every {every_ms} ms: \
+                         {left} ms became {now} ms after {elapsed} ms"
+                    );
+                    left = now;
+                }
+                assert!(left <= 10, "still {left} ms off, every {every_ms} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rate_change_during_a_correction_does_not_jump() {
+        let (clock, time) = clock();
+        clock.observe(Sample::playing(0, 0));
+        time.advance_ms(1000);
+        clock.observe(Sample::playing(1300, time.now_us()));
+        time.advance_ms(100);
+
+        // The player is at 1400 by now, and the listener speeds it up.
+        let before = clock.position_ms();
+        clock.observe_age(1400, 0, true, 1.25);
+        let after = clock.position_ms();
+        assert!(
+            (after - before).abs() <= 1,
+            "jumped from {before} to {after}"
+        );
+
+        // The correction still finishes, at the new speed.
+        time.advance_ms(1600);
+        assert!(
+            (clock.position_ms() - 3400).abs() <= 1,
+            "got {}",
+            clock.position_ms()
+        );
     }
 
     #[test]
