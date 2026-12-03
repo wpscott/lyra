@@ -20,7 +20,7 @@ lyra-resolve = { path = "../lyra-resolve" }
 lyra-smtc = { path = "../lyra-smtc" }
 serde_json = "1"
 
-[dev-dependencies]
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",

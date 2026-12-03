@@ -11,18 +11,22 @@
 //! - Strings are UTF-8, borrowed for the duration of the call only.
 //! - `lyra_last_error` returns a pointer owned by the calling thread, valid until
 //!   the next call on that thread.
-//! - The event callback runs on the runtime thread. It may take locks, but it
-//!   must not call back into this library.
+//! - The event callback runs on the runtime thread, except for the warnings of a
+//!   style package, which arrive before `lyra_set_style` returns. It may take
+//!   locks, but it must not call back into this library.
 //! - The engine handle is not a reference-counted object: one `lyra_create`, one
 //!   `lyra_destroy`.
 
 #![allow(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use lyra_clock::MediaClock;
 use lyra_model::Cursor;
@@ -95,7 +99,8 @@ pub struct LyraOptions {
     pub idle: u32,
     /// Style bits: 1 bold, 2 italic.
     pub font_style: u32,
-    /// Optional artwork file, UTF-8, `NULL` to use the session thumbnail.
+    /// Optional artwork file, UTF-8, `NULL` to use the session thumbnail. A file
+    /// that cannot be read or decoded is reported, and the thumbnail used.
     pub art_path: *const c_char,
     /// Monitor index for the overlay window; `0` is the primary.
     pub monitor: u32,
@@ -152,6 +157,49 @@ impl Default for Options {
     }
 }
 
+/// What the host chose for the picture: a style package, and the pictures for its
+/// decorations.
+///
+/// It outlives a run of the engine, so a start after a stop looks the same, and
+/// what a host uploads before the first start is not lost.
+#[derive(Default)]
+struct Look {
+    /// Counts the changes. The style and every sprite carry the number of the
+    /// change they came with, so the engine can tell what it has not drawn yet.
+    version: u64,
+    style: Option<(u64, Arc<lyra_style::Style>)>,
+    style_path: Option<String>,
+    sprites: BTreeMap<usize, (u64, Arc<[u8]>)>,
+}
+
+/// What is new in a [`Look`]. A new style comes with all its sprites, because
+/// loading one empties the table.
+struct LookChange {
+    version: u64,
+    style: Option<Arc<lyra_style::Style>>,
+    sprites: Vec<(usize, Arc<[u8]>)>,
+}
+
+impl Look {
+    fn since(&self, drawn: u64) -> LookChange {
+        let style = self.style.as_ref().filter(|(since, _)| *since > drawn);
+        let sprites = self.sprites.iter().filter(|(_, (since, _))| *since > drawn);
+        LookChange {
+            version: self.version,
+            style: style.map(|(_, style)| Arc::clone(style)),
+            sprites: sprites
+                .map(|(index, (_, bytes))| (*index, Arc::clone(bytes)))
+                .collect(),
+        }
+    }
+}
+
+/// Lock what a panic elsewhere may have left locked: nothing here is ever left
+/// half changed.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 struct Shared {
     opts: Options,
     stop: AtomicBool,
@@ -159,29 +207,19 @@ struct Shared {
     offset_ms: AtomicI64,
     lyrics: Mutex<Option<Arc<Lyrics>>>,
     callback: Mutex<Option<(usize, LyraEventFn)>>,
-    /// The loaded style package and a generation the runtime loop watches. The
-    /// caller's `lyra_set_style` bumps the generation, so the loop never has to
-    /// lock while rendering.
-    style: Mutex<Option<(u64, lyra_style::Style)>>,
-    style_path: Mutex<Option<String>>,
-    style_generation: AtomicU64,
+    look: Mutex<Look>,
+    /// [`Look::version`], so the runtime loop only locks when there is news.
+    look_version: AtomicU64,
     /// The most recent frame, premultiplied BGRA, top-down.
     frame: Mutex<Option<FrameSlot>>,
-    /// Sprites the caller uploaded, waiting for the runtime thread to decode
-    /// them; the renderer lives on that thread.
-    pending_sprites: Mutex<Vec<(usize, Vec<u8>)>>,
 }
 
 /// One rendered frame, kept so a host can copy it without touching the scene.
 ///
-/// `time_ms` is the clock position the frame was drawn at. It is recorded so a
-/// caller can judge staleness; the copy path itself does not need it.
 #[derive(Clone)]
-#[allow(dead_code)]
 struct FrameSlot {
     width: u32,
     height: u32,
-    time_ms: i64,
     pixels: Vec<u8>,
 }
 
@@ -199,35 +237,53 @@ impl Shared {
             offset_ms: AtomicI64::new(0),
             lyrics: Mutex::new(None),
             callback: Mutex::new(None),
-            style: Mutex::new(None),
-            style_path: Mutex::new(None),
-            style_generation: AtomicU64::new(0),
+            look: Mutex::new(Look::default()),
+            look_version: AtomicU64::new(0),
             frame: Mutex::new(None),
-            pending_sprites: Mutex::new(Vec::new()),
         }
     }
 
-    /// Load `path` as a style package and publish it to the runtime loop.
+    /// Change the look. `change` gets the number this change has.
+    fn change_look(&self, change: impl FnOnce(&mut Look, u64)) {
+        let mut look = lock(&self.look);
+        look.version += 1;
+        let version = look.version;
+        change(&mut look, version);
+        self.look_version.store(version, Ordering::SeqCst);
+    }
+
+    /// Load `path` as a style package, report its warnings and publish it to the
+    /// runtime loop.
     ///
     /// Parsing happens on the caller's thread: a package is a few kilobytes, and
     /// a bad one should fail to the caller rather than become a log line in the
     /// loop.
-    fn load_style(&self, path: &str) -> Result<lyra_style::Style, String> {
+    fn load_style(&self, path: &str) -> Result<(), String> {
         let style = lyra_style::Style::from_path(path).map_err(|err| err.message)?;
-        let generation = self.style_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        *self.style.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, style.clone()));
-        *self.style_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_string());
-        Ok(style)
+        let style = Arc::new(style);
+        self.change_look(|look, version| {
+            look.style = Some((version, Arc::clone(&style)));
+            look.style_path = Some(path.to_string());
+            // They were for the decorations of the package before.
+            look.sprites.clear();
+        });
+        for warning in &style.warnings {
+            self.error(warning);
+        }
+        Ok(())
     }
 
     fn emit(&self, kind: i32, payload: serde_json::Value) {
-        let Some((user, Some(callback))) = *self.callback.lock().unwrap_or_else(|e| e.into_inner())
-        else {
+        let Some((user, Some(callback))) = *lock(&self.callback) else {
             return;
         };
         let json = payload.to_string();
         let Ok(text) = CString::new(json) else { return };
         unsafe { callback(user as *mut c_void, kind, text.as_ptr()) };
+    }
+
+    fn error(&self, message: &str) {
+        self.emit(LYRA_EVENT_ERROR, serde_json::json!({ "message": message }));
     }
 }
 
@@ -281,9 +337,48 @@ fn line_payload(index: usize, line: &lyra_model::Line) -> serde_json::Value {
         "ruby": ruby,
     })
 }
+
 fn set_last_error(message: &str) {
     let text = CString::new(message).unwrap_or_else(|_| CString::new("error").unwrap());
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(text));
+    // A thread that is ending has no slot any more, and nobody to read it.
+    let _ = LAST_ERROR.try_with(|slot| *slot.borrow_mut() = Some(text));
+}
+
+/// Run the body of an entry point. A panic in it becomes `failed` and a message,
+/// never an unwind into the host.
+fn guarded<T>(what: &str, failed: T, body: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| {
+        set_last_error(&format!("panic while {what}"));
+        failed
+    })
+}
+
+/// [`guarded`], for the entry points that work on an engine.
+unsafe fn on_engine(
+    engine: *mut LyraEngine,
+    what: &str,
+    body: impl FnOnce(&LyraEngine) -> i32,
+) -> i32 {
+    guarded(what, LYRA_E_INTERNAL, || match engine.as_ref() {
+        Some(engine) => body(engine),
+        None => {
+            set_last_error("engine is null");
+            LYRA_E_INVALID
+        }
+    })
+}
+
+/// A string the caller passed, or `None` after saying what is wrong with it.
+unsafe fn text_argument<'a>(text: *const c_char, what: &str) -> Option<&'a str> {
+    if text.is_null() {
+        set_last_error(&format!("{what} is null"));
+        return None;
+    }
+    let text = CStr::from_ptr(text).to_str();
+    if text.is_err() {
+        set_last_error(&format!("{what} is not UTF-8"));
+    }
+    text.ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -302,44 +397,36 @@ pub extern "C" fn lyra_abi_version() -> u32 {
 /// `options` must point to a valid `LyraOptions` for the duration of the call.
 #[no_mangle]
 pub unsafe extern "C" fn lyra_create(options: *const LyraOptions) -> *mut LyraEngine {
-    let result = catch_unwind(AssertUnwindSafe(|| create_impl(options)));
-    match result {
-        Ok(engine) => engine,
-        Err(_) => {
-            set_last_error("panic while creating the engine");
-            std::ptr::null_mut()
-        }
-    }
+    let failed = std::ptr::null_mut();
+    guarded("creating the engine", failed, || create_impl(options))
 }
 
 /// Destroy an engine, stopping the runtime thread first.
+///
+/// The library may be unloaded afterwards. It stays in the process when a lookup
+/// is still waiting for a server then, until the process ends.
 ///
 /// # Safety
 /// `engine` must be a pointer returned by [`lyra_create`] and not used afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn lyra_destroy(engine: *mut LyraEngine) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if engine.is_null() {
-            return;
+    guarded("destroying the engine", (), || {
+        if !engine.is_null() {
+            Box::from_raw(engine).stop_runtime();
         }
-        let mut engine = Box::from_raw(engine);
-        engine.stop_runtime();
-    }));
+    })
 }
 
 /// Start the runtime thread.
+///
+/// An engine that ended by itself, which [`LYRA_EVENT_STOPPED`] reports, can be
+/// started again like one that was stopped.
 ///
 /// # Safety
 /// `engine` must be a valid handle.
 #[no_mangle]
 pub unsafe extern "C" fn lyra_start(engine: *mut LyraEngine) -> i32 {
-    match catch_unwind(AssertUnwindSafe(|| start_impl(engine))) {
-        Ok(code) => code,
-        Err(_) => {
-            set_last_error("panic while starting");
-            LYRA_E_INTERNAL
-        }
-    }
+    on_engine(engine, "starting", LyraEngine::start)
 }
 
 /// Stop the runtime thread and wait for it.
@@ -348,13 +435,13 @@ pub unsafe extern "C" fn lyra_start(engine: *mut LyraEngine) -> i32 {
 /// `engine` must be a valid handle.
 #[no_mangle]
 pub unsafe extern "C" fn lyra_stop(engine: *mut LyraEngine) -> i32 {
-    match catch_unwind(AssertUnwindSafe(|| stop_impl(engine))) {
-        Ok(code) => code,
-        Err(_) => {
-            set_last_error("panic while stopping");
-            LYRA_E_INTERNAL
+    on_engine(engine, "stopping", |engine| {
+        if engine.stop_runtime() {
+            return LYRA_OK;
         }
-    }
+        set_last_error("engine is not running");
+        LYRA_E_STATE
+    })
 }
 
 /// Install the event callback. Passing a null callback removes it.
@@ -367,24 +454,10 @@ pub unsafe extern "C" fn lyra_set_event_callback(
     user: *mut c_void,
     callback: LyraEventFn,
 ) -> i32 {
-    match catch_unwind(AssertUnwindSafe(|| {
-        let Some(engine) = engine.as_ref() else {
-            return LYRA_E_INVALID;
-        };
-        let mut slot = engine
-            .shared
-            .callback
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *slot = callback.map(|f| (user as usize, Some(f)));
+    on_engine(engine, "setting the callback", |engine| {
+        *lock(&engine.shared.callback) = callback.map(|f| (user as usize, Some(f)));
         LYRA_OK
-    })) {
-        Ok(code) => code,
-        Err(_) => {
-            set_last_error("panic while setting the callback");
-            LYRA_E_INTERNAL
-        }
-    }
+    })
 }
 
 /// Replace the lyric document from text.
@@ -399,36 +472,22 @@ pub unsafe extern "C" fn lyra_set_lyrics_text(
     text: *const c_char,
     format: i32,
 ) -> i32 {
-    match catch_unwind(AssertUnwindSafe(|| {
-        let Some(engine) = engine.as_ref() else {
-            return LYRA_E_INVALID;
-        };
-        if text.is_null() {
-            set_last_error("lyrics text is null");
-            return LYRA_E_INVALID;
-        }
-        let Ok(text) = CStr::from_ptr(text).to_str() else {
-            set_last_error("lyrics text is not UTF-8");
+    on_engine(engine, "setting lyrics", |engine| {
+        let Some(text) = text_argument(text, "lyrics text") else {
             return LYRA_E_INVALID;
         };
         let options = lyra_parse::ParseOptions {
             merge_translations: engine.shared.opts.merge_translations,
         };
-        let parsed = match format {
-            1 => lyra_parse::parse_with_options(text, lyra_parse::Format::Lrc, options),
-            2 => {
-                lyra_parse::parse_with_options(text, lyra_parse::Format::LyricifySyllable, options)
-            }
-            3 => lyra_parse::parse_with_options(text, lyra_parse::Format::LyricifyLines, options),
-            _ => lyra_parse::parse_with_options(text, lyra_parse::detect(text), options),
+        let format = match format {
+            1 => lyra_parse::Format::Lrc,
+            2 => lyra_parse::Format::LyricifySyllable,
+            3 => lyra_parse::Format::LyricifyLines,
+            _ => lyra_parse::detect(text),
         };
-        match parsed {
+        match lyra_parse::parse_with_options(text, format, options) {
             Ok(lyrics) => {
-                *engine
-                    .shared
-                    .lyrics
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(lyrics));
+                *lock(&engine.shared.lyrics) = Some(Arc::new(lyrics));
                 LYRA_OK
             }
             Err(err) => {
@@ -436,13 +495,7 @@ pub unsafe extern "C" fn lyra_set_lyrics_text(
                 LYRA_E_INVALID
             }
         }
-    })) {
-        Ok(code) => code,
-        Err(_) => {
-            set_last_error("panic while setting lyrics");
-            LYRA_E_INTERNAL
-        }
-    }
+    })
 }
 
 /// Manual offset, the equivalent of `[offset:]`, in milliseconds.
@@ -451,11 +504,10 @@ pub unsafe extern "C" fn lyra_set_lyrics_text(
 /// `engine` must be a valid handle.
 #[no_mangle]
 pub unsafe extern "C" fn lyra_set_offset_ms(engine: *mut LyraEngine, offset_ms: i64) -> i32 {
-    let Some(engine) = engine.as_ref() else {
-        return LYRA_E_INVALID;
-    };
-    engine.shared.offset_ms.store(offset_ms, Ordering::SeqCst);
-    LYRA_OK
+    on_engine(engine, "setting the offset", |engine| {
+        engine.shared.offset_ms.store(offset_ms, Ordering::SeqCst);
+        LYRA_OK
+    })
 }
 
 /// True while the runtime thread is alive.
@@ -464,53 +516,30 @@ pub unsafe extern "C" fn lyra_set_offset_ms(engine: *mut LyraEngine, offset_ms: 
 /// `engine` must be a valid handle.
 #[no_mangle]
 pub unsafe extern "C" fn lyra_is_running(engine: *mut LyraEngine) -> i32 {
-    let Some(engine) = engine.as_ref() else {
-        return 0;
-    };
-    if engine.shared.running.load(Ordering::SeqCst) {
-        1
-    } else {
-        0
-    }
+    guarded("reading the state", 0, || match engine.as_ref() {
+        Some(engine) => engine.shared.running.load(Ordering::SeqCst).into(),
+        None => 0,
+    })
 }
 
-/// Load a style package from a `style.json` path.
+/// Load a style package from its folder or its `style.json`.
 ///
 /// Returns `LYRA_OK`, or `LYRA_E_INVALID` with the reason in `lyra_last_error`.
-/// The package is parsed on the calling thread; the runtime thread picks it up
-/// on its next frame.
+/// The package is parsed on the calling thread, which also gets its warnings as
+/// [`LYRA_EVENT_ERROR`] events. The runtime thread picks the package up on its
+/// next frame, or when the engine starts.
 ///
 /// # Safety
 /// `engine` must be a handle from `lyra_create`, and `path` must be a
 /// NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn lyra_set_style(engine: *mut LyraEngine, path: *const c_char) -> i32 {
-    let Some(engine) = (unsafe { engine.as_ref() }) else {
-        set_last_error("engine is null");
-        return LYRA_E_INVALID;
-    };
-    if path.is_null() {
-        set_last_error("style path is null");
-        return LYRA_E_INVALID;
-    }
-    let Ok(path) = (unsafe { CStr::from_ptr(path) }).to_str() else {
-        set_last_error("style path is not UTF-8");
-        return LYRA_E_INVALID;
-    };
-    match engine.shared.load_style(path) {
-        Ok(style) => {
-            for warning in &style.warnings {
-                engine
-                    .shared
-                    .emit(LYRA_EVENT_ERROR, serde_json::json!({ "message": warning }));
-            }
-            LYRA_OK
+    on_engine(engine, "setting the style", |engine| {
+        match text_argument(path, "style path") {
+            Some(path) => engine.load_style(path),
+            None => LYRA_E_INVALID,
         }
-        Err(message) => {
-            set_last_error(&message);
-            LYRA_E_INVALID
-        }
-    }
+    })
 }
 
 /// Re-read the package last passed to `lyra_set_style`.
@@ -519,32 +548,19 @@ pub unsafe extern "C" fn lyra_set_style(engine: *mut LyraEngine, path: *const c_
 /// `engine` must be a handle from `lyra_create`.
 #[no_mangle]
 pub unsafe extern "C" fn lyra_reload_style(engine: *mut LyraEngine) -> i32 {
-    let Some(engine) = (unsafe { engine.as_ref() }) else {
-        set_last_error("engine is null");
-        return LYRA_E_INVALID;
-    };
-    let path = engine
-        .shared
-        .style_path
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    match path {
-        Some(path) => match engine.shared.load_style(&path) {
-            Ok(_) => LYRA_OK,
-            Err(message) => {
-                set_last_error(&message);
-                LYRA_E_INVALID
+    on_engine(engine, "reloading the style", |engine| {
+        let path = lock(&engine.shared.look).style_path.clone();
+        match path {
+            Some(path) => engine.load_style(&path),
+            None => {
+                set_last_error("no style package is loaded");
+                LYRA_E_STATE
             }
-        },
-        None => {
-            set_last_error("no style package is loaded");
-            LYRA_E_STATE
         }
-    }
+    })
 }
 
-/// Describe the loaded package as JSON, or an empty object when none is loaded.
+/// Describe the loaded package as JSON: `{"name":"..","loaded":true}`.
 ///
 /// # Safety
 /// `engine` must be a handle from `lyra_create`; `buffer` must have room for
@@ -555,40 +571,32 @@ pub unsafe extern "C" fn lyra_style_json(
     buffer: *mut c_char,
     capacity: u32,
 ) -> i32 {
-    let Some(engine) = (unsafe { engine.as_ref() }) else {
-        set_last_error("engine is null");
-        return LYRA_E_INVALID;
-    };
-    if buffer.is_null() || capacity == 0 {
-        set_last_error("style buffer is null or empty");
-        return LYRA_E_INVALID;
-    }
-    let loaded = engine
-        .shared
-        .style
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|(_, style)| style.name.clone());
-    let name = loaded.clone().unwrap_or_default();
-    let is_loaded = loaded.is_some();
-    let text = serde_json::json!({ "name": name, "loaded": is_loaded }).to_string();
-    let bytes = text.as_bytes();
-    if bytes.len() + 1 > capacity as usize {
-        set_last_error("style buffer is too small");
-        return LYRA_E_INVALID;
-    }
-    unsafe {
+    on_engine(engine, "describing the style", |engine| {
+        if buffer.is_null() || capacity == 0 {
+            set_last_error("style buffer is null or empty");
+            return LYRA_E_INVALID;
+        }
+        let loaded = lock(&engine.shared.look).style.clone();
+        let name = loaded.as_ref().map_or("", |(_, style)| &style.name);
+        let text = serde_json::json!({ "name": name, "loaded": loaded.is_some() }).to_string();
+        let bytes = text.as_bytes();
+        if bytes.len() + 1 > capacity as usize {
+            set_last_error("style buffer is too small");
+            return LYRA_E_INVALID;
+        }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer as *mut u8, bytes.len());
         *buffer.add(bytes.len()) = 0;
-    }
-    LYRA_OK
+        LYRA_OK
+    })
 }
+
 /// Upload a sprite for a style package's decoration.
 ///
-/// `index` is the decoration's position in the package's `decorations` array.
-/// The bytes are decoded on the runtime thread; a style reload clears the table,
-/// so a host that reloads a package uploads its sprites again.
+/// `index` is the decoration's position in the package's `decorations` array,
+/// not counting the ones loading dropped with a warning, such as a picture named
+/// by a path outside the package folder. It works before the engine starts and
+/// lasts over a stop. The bytes are decoded on the runtime thread. Loading a style
+/// clears the table, so a host that reloads a package uploads its sprites again.
 ///
 /// # Safety
 /// `engine` must be a handle from `lyra_create`; `bytes` must point at `len`
@@ -600,30 +608,26 @@ pub unsafe extern "C" fn lyra_set_sprite(
     bytes: *const u8,
     len: u32,
 ) -> i32 {
-    let Some(engine) = (unsafe { engine.as_ref() }) else {
-        set_last_error("engine is null");
-        return LYRA_E_INVALID;
-    };
-    if bytes.is_null() || len == 0 {
-        set_last_error("sprite bytes are null or empty");
-        return LYRA_E_INVALID;
-    }
-    let data = unsafe { std::slice::from_raw_parts(bytes, len as usize) }.to_vec();
-    engine
-        .shared
-        .pending_sprites
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push((index as usize, data));
-    LYRA_OK
+    on_engine(engine, "setting a sprite", |engine| {
+        if bytes.is_null() || len == 0 {
+            set_last_error("sprite bytes are null or empty");
+            return LYRA_E_INVALID;
+        }
+        let data: Arc<[u8]> = std::slice::from_raw_parts(bytes, len as usize).into();
+        engine.shared.change_look(|look, version| {
+            look.sprites.insert(index as usize, (version, data));
+        });
+        LYRA_OK
+    })
 }
+
 /// Copy the most recent rendered frame into caller memory.
 ///
 /// The frame is premultiplied BGRA, top-down, `width * 4` bytes per row before
 /// `stride`. `width` and `height` must match the engine's, because the scene is
-/// laid out for one size. `time_ms` selects the nearest rendered frame: pass
-/// `-1` for "whatever is current". The engine renders on its own tick, so a
-/// caller at 60 Hz sees frames at most one tick old.
+/// laid out for one size. The engine renders on its own tick, so a caller at 60 Hz
+/// sees frames at most one tick old. `time_ms` is reserved for a caller that wants
+/// a certain moment: pass `-1`, it has no effect.
 ///
 /// # Safety
 /// `engine` must be a handle from `lyra_create`; `bgra` must have room for
@@ -633,65 +637,55 @@ pub unsafe extern "C" fn lyra_render_frame(
     engine: *mut LyraEngine,
     width: u32,
     height: u32,
-    time_ms: i64,
+    _time_ms: i64,
     bgra: *mut u8,
     stride: u32,
 ) -> i32 {
-    let Some(engine) = (unsafe { engine.as_ref() }) else {
-        set_last_error("engine is null");
-        return LYRA_E_INVALID;
-    };
-    // Reserved: a caller that renders its own timeline will pass the time it
-    // wants. The engine keeps its own tick, so the newest frame wins today.
-    let _ = time_ms;
-    if bgra.is_null() {
-        set_last_error("frame buffer is null");
-        return LYRA_E_INVALID;
-    }
-    let opts = engine.shared.opts.clone();
-    if width != opts.width || height != opts.height {
-        set_last_error(&format!(
-            "the engine renders {}x{}, not {width}x{height}",
-            opts.width, opts.height
-        ));
-        return LYRA_E_INVALID;
-    }
-    if stride < width * 4 {
-        set_last_error("stride is smaller than one row of pixels");
-        return LYRA_E_INVALID;
-    }
-    if !opts.offscreen {
-        set_last_error("the engine was created without LYRA_FLAG_OFFSCREEN");
-        return LYRA_E_STATE;
-    }
-    let frame = engine
-        .shared
-        .frame
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let Some(frame) = frame else {
-        set_last_error("no frame has been rendered yet");
-        return LYRA_E_STATE;
-    };
-    // The newest frame is always the one copied: the engine renders on its own
-    // tick, and `time_ms` only tells a caller how old the frame it got is.
-    let row = frame.width as usize * 4;
-    for y in 0..frame.height as usize {
-        let src = &frame.pixels[y * row..(y + 1) * row];
-        let dst = bgra.add(y * stride as usize);
-        unsafe {
+    on_engine(engine, "copying a frame", |engine| {
+        if bgra.is_null() {
+            set_last_error("frame buffer is null");
+            return LYRA_E_INVALID;
+        }
+        let opts = &engine.shared.opts;
+        if width != opts.width || height != opts.height {
+            set_last_error(&format!(
+                "the engine renders {}x{}, not {width}x{height}",
+                opts.width, opts.height
+            ));
+            return LYRA_E_INVALID;
+        }
+        if stride < width * 4 {
+            set_last_error("stride is smaller than one row of pixels");
+            return LYRA_E_INVALID;
+        }
+        if !opts.offscreen {
+            set_last_error("the engine was created without LYRA_FLAG_OFFSCREEN");
+            return LYRA_E_STATE;
+        }
+        let frame = lock(&engine.shared.frame).clone();
+        let Some(frame) = frame else {
+            set_last_error("no frame has been rendered yet");
+            return LYRA_E_STATE;
+        };
+        let row = frame.width as usize * 4;
+        for y in 0..frame.height as usize {
+            let src = &frame.pixels[y * row..(y + 1) * row];
+            let dst = bgra.add(y * stride as usize);
             std::ptr::copy_nonoverlapping(src.as_ptr(), dst, row);
         }
-    }
-    LYRA_OK
+        LYRA_OK
+    })
 }
+
 /// Last error on the calling thread, or `NULL`.
 #[no_mangle]
 pub extern "C" fn lyra_last_error() -> *const c_char {
-    LAST_ERROR.with(|slot| match slot.borrow().as_ref() {
-        Some(text) => text.as_ptr(),
-        None => std::ptr::null(),
+    let none = std::ptr::null();
+    guarded("reading the last error", none, || {
+        let text = |slot: &std::cell::RefCell<Option<CString>>| {
+            slot.borrow().as_ref().map_or(none, |text| text.as_ptr())
+        };
+        LAST_ERROR.try_with(text).unwrap_or(none)
     })
 }
 
@@ -770,9 +764,10 @@ unsafe fn create_impl(options: *const LyraOptions) -> *mut LyraEngine {
         set_last_error("options is null");
         return std::ptr::null_mut();
     }
-    let raw = &*options;
+    // Only single fields are read. The caller's struct may be a shorter one, and a
+    // reference would claim all of this one.
     let offsets = appended_offsets();
-    let size = raw.struct_size;
+    let size = (*options).struct_size;
     if (size as usize) < offsets.required {
         set_last_error(&format!(
             "struct_size {size} is smaller than the {} bytes this build needs",
@@ -781,22 +776,23 @@ unsafe fn create_impl(options: *const LyraOptions) -> *mut LyraEngine {
         return std::ptr::null_mut();
     }
 
+    let (flags, top_fraction) = ((*options).flags, (*options).top_fraction);
     let opts = Options {
-        width: raw.width.clamp(64, 8192),
-        height: raw.height.clamp(64, 8192),
-        top_fraction: if raw.top_fraction > 0.0 && raw.top_fraction < 1.0 {
-            raw.top_fraction
+        width: (*options).width.clamp(64, 8192),
+        height: (*options).height.clamp(64, 8192),
+        top_fraction: if top_fraction > 0.0 && top_fraction < 1.0 {
+            top_fraction
         } else {
             0.55
         },
-        follow: raw.flags & LYRA_FLAG_FOLLOW != 0,
-        resolve: raw.flags & LYRA_FLAG_RESOLVE != 0,
-        window: raw.flags & LYRA_FLAG_WINDOW != 0,
-        offscreen: raw.flags & LYRA_FLAG_OFFSCREEN != 0 || raw.flags & LYRA_FLAG_WINDOW == 0,
-        merge_translations: raw.flags & LYRA_FLAG_KEEP_TRANSLATION_LINES == 0,
-        font_path: read_string(raw.font_path),
-        cache_dir: read_string(raw.cache_dir),
-        library_dir: read_string(raw.library_dir),
+        follow: flags & LYRA_FLAG_FOLLOW != 0,
+        resolve: flags & LYRA_FLAG_RESOLVE != 0,
+        window: flags & LYRA_FLAG_WINDOW != 0,
+        offscreen: flags & LYRA_FLAG_OFFSCREEN != 0 || flags & LYRA_FLAG_WINDOW == 0,
+        merge_translations: flags & LYRA_FLAG_KEEP_TRANSLATION_LINES == 0,
+        font_path: read_string((*options).font_path),
+        cache_dir: read_string((*options).cache_dir),
+        library_dir: read_string((*options).library_dir),
         font_family: read_string(read_appended(
             options,
             offsets.font_family,
@@ -849,72 +845,81 @@ unsafe fn read_string(ptr: *const c_char) -> Option<String> {
     CStr::from_ptr(ptr).to_str().ok().map(|s| s.to_string())
 }
 
-unsafe fn start_impl(engine: *mut LyraEngine) -> i32 {
-    let Some(engine) = engine.as_mut() else {
-        set_last_error("engine is null");
-        return LYRA_E_INVALID;
-    };
-    let mut slot = engine.thread.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_some() {
-        set_last_error("engine is already running");
-        return LYRA_E_STATE;
-    }
-
-    engine.shared.stop.store(false, Ordering::SeqCst);
-    engine.shared.running.store(true, Ordering::SeqCst);
-    let shared = Arc::clone(&engine.shared);
-    match std::thread::Builder::new()
-        .name("lyra-engine".into())
-        .spawn(move || runtime(shared))
-    {
-        Ok(handle) => {
-            *slot = Some(handle);
-            LYRA_OK
-        }
-        Err(err) => {
-            engine.shared.running.store(false, Ordering::SeqCst);
-            set_last_error(&format!("cannot start runtime thread: {err}"));
-            LYRA_E_INTERNAL
-        }
-    }
-}
-
-unsafe fn stop_impl(engine: *mut LyraEngine) -> i32 {
-    let Some(engine) = engine.as_mut() else {
-        set_last_error("engine is null");
-        return LYRA_E_INVALID;
-    };
-    let mut slot = engine.thread.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(handle) = slot.take() else {
-        return LYRA_E_STATE;
-    };
-    engine.shared.stop.store(true, Ordering::SeqCst);
-    let _ = handle.join();
-    LYRA_OK
-}
-
 impl LyraEngine {
-    fn stop_runtime(&mut self) {
-        let mut slot = self.thread.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(handle) = slot.take() {
-            self.shared.stop.store(true, Ordering::SeqCst);
-            let _ = handle.join();
+    fn start(&self) -> i32 {
+        let mut slot = lock(&self.thread);
+        if let Some(thread) = slot.take() {
+            // From its own callback, the thread would wait for itself.
+            let own_thread = thread.thread().id() == std::thread::current().id();
+            if self.shared.running.load(Ordering::SeqCst) || own_thread {
+                *slot = Some(thread);
+                set_last_error("engine is already running");
+                return LYRA_E_STATE;
+            }
+            // The last run ended by itself, so nobody has waited for its thread.
+            let _ = thread.join();
+        }
+
+        self.shared.stop.store(false, Ordering::SeqCst);
+        self.shared.running.store(true, Ordering::SeqCst);
+        let shared = Arc::clone(&self.shared);
+        match std::thread::Builder::new()
+            .name("lyra-engine".into())
+            .spawn(move || runtime(&shared, run))
+        {
+            Ok(handle) => {
+                *slot = Some(handle);
+                LYRA_OK
+            }
+            Err(err) => {
+                self.shared.running.store(false, Ordering::SeqCst);
+                set_last_error(&format!("cannot start runtime thread: {err}"));
+                LYRA_E_INTERNAL
+            }
+        }
+    }
+
+    /// Stop the runtime thread and wait for it. Returns whether there was one.
+    fn stop_runtime(&self) -> bool {
+        let mut slot = lock(&self.thread);
+        let Some(thread) = slot.take() else {
+            return false;
+        };
+        self.shared.stop.store(true, Ordering::SeqCst);
+        let _ = thread.join();
+        true
+    }
+
+    fn load_style(&self, path: &str) -> i32 {
+        match self.shared.load_style(path) {
+            Ok(()) => LYRA_OK,
+            Err(message) => {
+                set_last_error(&message);
+                LYRA_E_INVALID
+            }
         }
     }
 }
 
-/// The runtime thread.
-fn runtime(shared: Arc<Shared>) {
-    if let Err(message) = run(&shared) {
-        shared.emit(LYRA_EVENT_ERROR, serde_json::json!({ "message": message }));
+/// The runtime thread. Whatever ends it, the host hears of it and can start again.
+fn runtime(shared: &Shared, run: impl FnOnce(&Shared) -> Result<(), String>) {
+    let ended = catch_unwind(AssertUnwindSafe(|| run(shared))).unwrap_or_else(|panic| {
+        let text = panic.downcast_ref::<String>().map(String::as_str);
+        let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+        let text = text.unwrap_or("no message");
+        Err(format!("panic in the runtime thread: {text}"))
+    });
+    if let Err(message) = ended {
+        shared.error(&message);
     }
     shared.running.store(false, Ordering::SeqCst);
     shared.emit(LYRA_EVENT_STOPPED, serde_json::json!({}));
 }
 
 /// What the overlay should say while it has nothing to show.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 enum Lookup {
+    #[default]
     Idle,
     Looking,
     Missing,
@@ -932,25 +937,370 @@ impl Lookup {
     }
 }
 
-fn run(shared: &Arc<Shared>) -> Result<(), String> {
-    use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::Duration;
+/// A finished lookup, and the track it was for.
+type LookupResult = (lyra_resolve::TrackKey, Option<lyra_resolve::Resolved>);
 
-    let opts = shared.opts.clone();
-    let clock = MediaClock::new();
+/// The song the engine follows, and how far the search for its words is.
+#[derive(Default)]
+struct Following {
+    key: Option<lyra_resolve::TrackKey>,
+    lookup: Lookup,
+    /// The words a lookup put on screen. Words the host set itself are not a
+    /// lookup's to take away.
+    looked_up: Option<Arc<Lyrics>>,
+}
 
-    let watcher = if opts.follow {
-        let (watcher, events) = lyra_smtc::Watcher::start().map_err(|e| e.to_string())?;
-        Some((watcher, events))
-    } else {
-        clock.seek_to(0);
-        clock.set_paused(false);
-        None
+impl Following {
+    /// The player published its track. Returns the one to look up, if it is news.
+    ///
+    /// Players publish the album or the length of a song late. That starts another
+    /// lookup, which knows more, but what is on screen stays until it has ended.
+    fn on_session(
+        &mut self,
+        shared: &Shared,
+        info: lyra_smtc::MediaInfo,
+    ) -> Option<lyra_resolve::TrackKey> {
+        let track = serde_json::json!({
+            "title": info.title,
+            "artist": info.artist,
+            "album": info.album,
+            "duration_ms": info.duration_ms,
+            "app": info.app,
+        });
+        let key = lyra_resolve::TrackKey {
+            title: info.title,
+            artist: info.artist,
+            album: info.album,
+            duration_ms: info.duration_ms,
+        };
+        let same_song = self.is_song(&key);
+        if !same_song {
+            // Nothing from the previous song survives the switch, so a host never
+            // shows the wrong words while the new track is being looked up. They go
+            // before the event: a host may answer it with words of its own.
+            self.looked_up = None;
+            *lock(&shared.lyrics) = None;
+        }
+        shared.emit(LYRA_EVENT_TRACK, track);
+        if self.key.as_ref() == Some(&key) {
+            return None;
+        }
+        if !same_song {
+            shared.emit(
+                LYRA_EVENT_LYRICS,
+                serde_json::json!({ "source": "", "lines": 0, "detail": "new track" }),
+            );
+        }
+        self.key = Some(key.clone());
+        self.lookup = if key.is_usable() {
+            Lookup::Looking
+        } else {
+            Lookup::Idle
+        };
+        key.is_usable().then_some(key)
+    }
+
+    /// Whether the song that plays is this one.
+    fn is_song(&self, key: &lyra_resolve::TrackKey) -> bool {
+        self.key
+            .as_ref()
+            .map_or(false, |playing| playing.same_song(key))
+    }
+
+    /// The player is gone, and its song with it.
+    fn on_closed(&mut self, shared: &Shared) {
+        *self = Self::default();
+        *lock(&shared.lyrics) = None;
+        shared.emit(LYRA_EVENT_CLOSED, serde_json::json!({}));
+    }
+
+    /// Use a finished lookup, unless the player has moved on since.
+    ///
+    /// When a second lookup for the same song finds nothing, the first one's words
+    /// were for another recording.
+    fn take_result(&mut self, shared: &Shared, (key, found): LookupResult) {
+        if !key.still_answers(self.key.as_ref(), found.is_some()) {
+            return;
+        }
+        match found {
+            Some(found) => {
+                shared.emit(
+                    LYRA_EVENT_LYRICS,
+                    serde_json::json!({
+                        "source": found.source.as_str(),
+                        "lines": found.lyrics.len(),
+                        "detail": found.detail,
+                    }),
+                );
+                let lyrics = Arc::new(found.lyrics);
+                self.looked_up = Some(Arc::clone(&lyrics));
+                *lock(&shared.lyrics) = Some(lyrics);
+                self.lookup = Lookup::Found;
+            }
+            None => {
+                shared.emit(
+                    LYRA_EVENT_LYRICS,
+                    serde_json::json!({ "source": null, "lines": 0 }),
+                );
+                let mut shown = lock(&shared.lyrics);
+                if matches!((&*shown, &self.looked_up), (Some(a), Some(b)) if Arc::ptr_eq(a, b)) {
+                    *shown = None;
+                }
+                self.lookup = Lookup::Missing;
+            }
+        }
+    }
+}
+
+/// The thread that looks songs up. Dropping this ends it.
+struct Lookups {
+    /// Taken away to tell the thread that there is nothing more to come.
+    requests: Option<Sender<lyra_resolve::TrackKey>>,
+    results: Receiver<LookupResult>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Lookups {
+    fn start(
+        resolve: impl Fn(&lyra_resolve::TrackKey) -> Option<lyra_resolve::Resolved> + Send + 'static,
+    ) -> Result<Self, String> {
+        let (requests, request_rx) = mpsc::channel::<lyra_resolve::TrackKey>();
+        let (result_tx, results) = mpsc::channel::<LookupResult>();
+        let thread = std::thread::Builder::new()
+            .name("lyra-resolve".into())
+            .spawn(move || {
+                while let Ok(mut key) = request_rx.recv() {
+                    // Skipping through a playlist queues a request per song, and
+                    // only the last one is still wanted.
+                    while let Ok(newer) = request_rx.try_recv() {
+                        key = newer;
+                    }
+                    // A document that breaks the lookup must not be the end of all
+                    // others.
+                    let found = guarded("looking up lyrics", None, || resolve(&key));
+                    if result_tx.send((key, found)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            requests: Some(requests),
+            results,
+            thread: Some(thread),
+        })
+    }
+
+    fn request(&self, key: lyra_resolve::TrackKey) {
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(key);
+        }
+    }
+}
+
+/// How long a stop waits for a lookup that is under way.
+const LOOKUP_PATIENCE: Duration = Duration::from_millis(200);
+
+impl Drop for Lookups {
+    /// A request to a server cannot be taken back and may last for many seconds,
+    /// which is too long to hold up a host that stops the engine. The thread is
+    /// left to itself then, but it runs code of this library, so the library has
+    /// to stay where it is even when the host unloads it.
+    fn drop(&mut self) {
+        self.requests = None;
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let deadline = Instant::now() + LOOKUP_PATIENCE;
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                stay_loaded();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = thread.join();
+    }
+}
+
+/// Keep this library in the process until it ends. Returns whether that worked.
+#[cfg(windows)]
+fn stay_loaded() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
     };
 
-    let (request_tx, result_rx) = if opts.resolve {
-        let (request_tx, request_rx) = mpsc::channel::<lyra_resolve::TrackKey>();
-        let (result_tx, result_rx) = mpsc::channel::<Option<lyra_resolve::Resolved>>();
+    let mut module = HMODULE::default();
+    let here = PCWSTR(stay_loaded as *const u16);
+    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN;
+    unsafe { GetModuleHandleExW(flags, here, &mut module) }.is_ok()
+}
+
+#[cfg(not(windows))]
+fn stay_loaded() -> bool {
+    false
+}
+
+/// The player's cover, as the picture behind the words.
+#[derive(Default)]
+struct Cover {
+    /// One that the renderer does not have yet.
+    fresh: Option<Vec<u8>>,
+    /// When the cover of the song before goes, should no new one come.
+    expires: Option<Instant>,
+}
+
+impl Cover {
+    /// Another song plays, or none.
+    fn outdated(&mut self, now: Instant) {
+        // A picture that came earlier belongs to the song before.
+        self.fresh = None;
+        self.expires = Some(now + lyra_smtc::COVER_WAIT);
+    }
+
+    /// Hand the renderer what changed. Returns whether all of it could be drawn.
+    fn update(&mut self, renderer: &mut Renderer, now: Instant) -> bool {
+        let expired = self.expires.map_or(false, |at| now >= at);
+        if self.fresh.is_none() && !expired {
+            return true;
+        }
+        self.expires = None;
+        let fresh = self.fresh.take();
+        renderer.set_artwork(fresh.as_deref()) || fresh.is_none()
+    }
+}
+
+/// Draw the host's own picture behind the words. Returns whether there is one to
+/// draw, which the player's covers do not replace then.
+fn show_own_artwork(shared: &Shared, renderer: &mut Renderer) -> bool {
+    let Some(path) = &shared.opts.art_path else {
+        return false;
+    };
+    let problem = match std::fs::read(path) {
+        Ok(bytes) if renderer.set_artwork(Some(&bytes)) => return true,
+        Ok(_) => format!("cannot decode artwork {path}"),
+        Err(err) => format!("cannot read artwork {path}: {err}"),
+    };
+    shared.error(&problem);
+    false
+}
+
+/// The font to draw with: the one the options name, else the one of the package,
+/// else the system's.
+///
+/// The host knows this machine, so a font of its own that is missing is an error.
+/// A package was made on another one. What it names and this machine lacks comes
+/// back as the second value, and the system font stands in.
+fn font_source(
+    opts: &Options,
+    style: Option<&lyra_style::Style>,
+) -> Result<(FontSource, Option<String>), String> {
+    let text = style.map(|style| &style.text);
+    let bold = opts.font_bold || text.map_or(false, |text| text.bold);
+    let italic = opts.font_italic || text.map_or(false, |text| text.italic);
+    let missing = |family: &str| format!("no font family {family:?} on this machine");
+    let mut lacking = None;
+    let source = if let Some(path) = &opts.font_path {
+        // The file is what it is, whatever the package would like.
+        FontSource {
+            bold: opts.font_bold,
+            italic: opts.font_italic,
+            ..FontSource::new(path.clone())
+        }
+    } else if let Some(family) = &opts.font_family {
+        FontSource::styled(family, bold, italic).ok_or_else(|| missing(family))?
+    } else {
+        let family = text.and_then(|text| text.family.as_deref());
+        let named = family.and_then(|family| FontSource::styled(family, bold, italic));
+        if named.is_none() {
+            lacking = family.map(missing);
+        }
+        named
+            .or_else(|| FontSource::system_styled(bold, italic))
+            .ok_or("no system font found")?
+    };
+    let fallback = text.and_then(|text| text.fallback_family.as_deref());
+    Ok((source.with_fallback(fallback), lacking))
+}
+
+/// The look the options ask for.
+fn option_theme(opts: &Options) -> Theme {
+    let font_px = if opts.font_px > 0.0 {
+        opts.font_px.clamp(8.0, 400.0)
+    } else {
+        (opts.height as f32 * 0.11).clamp(20.0, 120.0)
+    };
+    let mut theme = Theme {
+        backdrop: None,
+        ..Theme::sized(font_px)
+    };
+    if let Some(rgb) = opts.sung {
+        theme.sung = color_from_rgb(rgb);
+    }
+    if let Some(rgb) = opts.unsung {
+        theme.unsung = color_from_rgb(rgb);
+    }
+    if let Some(rgb) = opts.idle {
+        theme.idle = color_from_rgb(rgb).with_alpha(theme.idle.a);
+    }
+    theme
+}
+
+/// A package on top of the options' look. What an option names explicitly is the
+/// host's last word, and the package wins over the rest.
+fn styled_theme(opts: &Options, base: &Theme, style: &lyra_style::Style) -> Theme {
+    let mut theme = style.to_theme(base.font_px);
+    if opts.font_px > 0.0 {
+        theme.resize_text(base.font_px);
+    }
+    if opts.sung.is_some() {
+        theme.sung = base.sung;
+        // A gradient is drawn instead of the sung colour.
+        theme.gradient = None;
+    }
+    if opts.unsung.is_some() {
+        theme.unsung = base.unsung;
+    }
+    if opts.idle.is_some() {
+        theme.idle = base.idle;
+    }
+    theme
+}
+
+/// Follow the media session, when the options ask for it, and draw.
+fn run(shared: &Shared) -> Result<(), String> {
+    if !shared.opts.follow {
+        return drive(shared, None);
+    }
+    /// Ends with the function below, in whatever way that ends.
+    struct Player(lyra_smtc::Watcher);
+    impl Drop for Player {
+        fn drop(&mut self) {
+            // A player that hangs holds the thread up, and the thread runs code of
+            // this library.
+            if !self.0.stop() {
+                stay_loaded();
+            }
+        }
+    }
+    let (watcher, events) = lyra_smtc::Watcher::start().map_err(|e| e.to_string())?;
+    let _player = Player(watcher);
+    drive(shared, Some(events))
+}
+
+/// Draw until the host stops the engine or closes its window. `events` come from
+/// the media session to follow, if there is one.
+fn drive(shared: &Shared, events: Option<Receiver<lyra_smtc::Event>>) -> Result<(), String> {
+    let opts = &shared.opts;
+    let clock = MediaClock::new();
+    if events.is_none() {
+        clock.seek_to(0);
+        clock.set_paused(false);
+    }
+
+    let lookups = if opts.resolve {
         let mut resolver = lyra_resolve::Resolver::new().with_network();
         if let Some(dir) = &opts.cache_dir {
             resolver = resolver.with_cache_dir(dir);
@@ -958,51 +1308,20 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
         if let Some(dir) = &opts.library_dir {
             resolver = resolver.with_local_dir(dir);
         }
-        std::thread::Builder::new()
-            .name("lyra-resolve".into())
-            .spawn(move || {
-                while let Ok(key) = request_rx.recv() {
-                    let found = resolver.resolve(&key).ok().flatten();
-                    if result_tx.send(found).is_err() {
-                        break;
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        (Some(request_tx), Some(result_rx))
+        Some(Lookups::start(move |key| {
+            resolver.resolve(key).ok().flatten()
+        })?)
     } else {
-        (None, None)
+        None
     };
 
     // A renderer exists in every mode: the window is one consumer of its
     // canvas, `lyra_render_frame` is the other.
-    let source = match (&opts.font_path, &opts.font_family) {
-        (Some(path), _) => Some(FontSource::new(path.clone())),
-        (None, Some(family)) => FontSource::styled(family, opts.font_bold, opts.font_italic),
-        (None, None) => FontSource::system(),
-    }
-    .ok_or_else(|| match (&opts.font_path, &opts.font_family) {
-        (Some(path), _) => format!("cannot open font {path}"),
-        (_, Some(family)) => format!("no font family {family:?} on this machine"),
-        _ => "no system font found".to_string(),
-    })?;
-    let mut renderer = Renderer::new(opts.width, opts.height, &source)?;
-    if let Some(path) = &opts.art_path {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                if !renderer.set_artwork(Some(&bytes)) {
-                    shared.emit(
-                        LYRA_EVENT_ERROR,
-                        serde_json::json!({ "message": format!("cannot decode artwork {path}") }),
-                    );
-                }
-            }
-            Err(err) => shared.emit(
-                LYRA_EVENT_ERROR,
-                serde_json::json!({ "message": format!("cannot read artwork {path}: {err}") }),
-            ),
-        }
-    }
+    let style = lock(&shared.look).style.clone();
+    let (mut font, _) = font_source(opts, style.as_ref().map(|(_, style)| &**style))?;
+    let mut renderer = Renderer::new(opts.width, opts.height, &font)?;
+    let own_artwork = show_own_artwork(shared, &mut renderer);
+    let mut cover = Cover::default();
     let mut overlay = if opts.window {
         Some(lyra_render::window::Overlay::on_monitor(
             opts.width,
@@ -1014,29 +1333,9 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
         None
     };
 
-    let mut theme = Theme {
-        font_px: (opts.height as f32 * 0.11).clamp(20.0, 120.0),
-        backdrop: None,
-        ..Theme::default()
-    };
-
-    if opts.font_px > 0.0 {
-        theme.font_px = opts.font_px.clamp(8.0, 400.0);
-    }
-    if let Some(rgb) = opts.sung {
-        theme.sung = color_from_rgb(rgb);
-    }
-    if let Some(rgb) = opts.unsung {
-        theme.unsung = color_from_rgb(rgb);
-    }
-    if let Some(rgb) = opts.idle {
-        theme.idle = color_from_rgb(rgb).with_alpha(theme.idle.a);
-    }
-    // A style package is applied on top of the option-derived base, so an
-    // explicit `LyraOptions` colour still wins over the package, and the package
-    // wins over the built-in look.
-    let option_theme = theme.clone();
-    let mut applied_generation = 0u64;
+    let base_theme = option_theme(opts);
+    let mut theme = base_theme.clone();
+    let mut drawn_look = 0u64;
 
     shared.emit(
         LYRA_EVENT_READY,
@@ -1046,112 +1345,48 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
     let mut cursor = Cursor::new();
     let mut current: Option<Arc<Lyrics>> = None;
     let mut last_line: Option<usize> = None;
-    let mut last_key: Option<lyra_resolve::TrackKey> = None;
-    let mut lookup = Lookup::Idle;
+    let mut following = Following::default();
     let mut applied_offset = i64::MIN;
-    let mut pending_art: Option<Vec<u8>> = None;
 
     while !shared.stop.load(Ordering::SeqCst) {
-        if let Some((_, events)) = &watcher {
-            loop {
-                match events.recv_timeout(Duration::from_millis(0)) {
-                    Ok(lyra_smtc::Event::Session(info)) => {
-                        shared.emit(
-                            LYRA_EVENT_TRACK,
-                            serde_json::json!({
-                                "title": info.title,
-                                "artist": info.artist,
-                                "album": info.album,
-                                "duration_ms": info.duration_ms,
-                                "app": info.app,
-                            }),
-                        );
-                        let key = lyra_resolve::TrackKey {
-                            title: info.title.clone(),
-                            artist: info.artist.clone(),
-                            album: info.album.clone(),
-                            duration_ms: info.duration_ms,
-                        };
-                        if last_key.as_ref() != Some(&key) {
-                            last_key = Some(key.clone());
-                            // Nothing from the previous song survives the
-                            // switch, so a host never shows the wrong words
-                            // while the new track is being looked up.
-                            current = None;
-                            cursor = Cursor::new();
-                            last_line = None;
-                            *shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                            lookup = if key.is_usable() {
-                                Lookup::Looking
-                            } else {
-                                Lookup::Idle
-                            };
-                            shared.emit(
-                                LYRA_EVENT_LYRICS,
-                                serde_json::json!({ "source": "", "lines": 0, "detail": "new track" }),
-                            );
-                            if key.is_usable() {
-                                if let Some(request_tx) = &request_tx {
-                                    let _ = request_tx.send(key);
-                                }
-                            }
-                        }
+        while let Some(Ok(event)) = events.as_ref().map(Receiver::try_recv) {
+            match event {
+                lyra_smtc::Event::Session(info) => {
+                    let before = following.key.clone();
+                    let wanted = following.on_session(shared, info);
+                    if !before.map_or(false, |before| following.is_song(&before)) {
+                        cover.outdated(Instant::now());
                     }
-                    Ok(lyra_smtc::Event::Position {
-                        position_ms,
-                        updated_filetime,
-                        playing,
-                        rate,
-                    }) => {
-                        let age_us =
-                            lyra_smtc::age_us_from(updated_filetime, lyra_smtc::filetime_now());
-                        clock.observe_age(position_ms, age_us, playing, rate);
+                    if let (Some(lookups), Some(key)) = (&lookups, wanted) {
+                        lookups.request(key);
                     }
-                    Ok(lyra_smtc::Event::Artwork { bytes, .. }) => pending_art = Some(bytes),
-                    Ok(lyra_smtc::Event::Closed) => {
-                        lookup = Lookup::Idle;
-                        shared.emit(LYRA_EVENT_CLOSED, serde_json::json!({}));
-                    }
-                    Ok(lyra_smtc::Event::Error(message)) => {
-                        shared.emit(LYRA_EVENT_ERROR, serde_json::json!({ "message": message }))
-                    }
-                    Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
                 }
+                lyra_smtc::Event::Position {
+                    position_ms,
+                    updated_filetime,
+                    playing,
+                    rate,
+                } => {
+                    let age_us =
+                        lyra_smtc::age_us_from(updated_filetime, lyra_smtc::filetime_now());
+                    clock.observe_age(position_ms, age_us, playing, rate);
+                }
+                lyra_smtc::Event::Artwork { bytes, .. } => cover.fresh = Some(bytes),
+                lyra_smtc::Event::Closed => {
+                    following.on_closed(shared);
+                    cover.outdated(Instant::now());
+                }
+                lyra_smtc::Event::Error(message) => shared.error(&message),
             }
         }
 
-        if let Some(results) = &result_rx {
-            while let Ok(found) = results.try_recv() {
-                match found {
-                    Some(found) => {
-                        shared.emit(
-                            LYRA_EVENT_LYRICS,
-                            serde_json::json!({
-                                "source": found.source.as_str(),
-                                "lines": found.lyrics.len(),
-                                "detail": found.detail,
-                            }),
-                        );
-                        *shared.lyrics.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(Arc::new(found.lyrics));
-                        lookup = Lookup::Found;
-                    }
-                    None => {
-                        shared.emit(
-                            LYRA_EVENT_LYRICS,
-                            serde_json::json!({ "source": null, "lines": 0 }),
-                        );
-                        lookup = Lookup::Missing;
-                    }
-                }
+        if let Some(lookups) = &lookups {
+            while let Ok(result) = lookups.results.try_recv() {
+                following.take_result(shared, result);
             }
         }
 
-        let snapshot = shared
-            .lyrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let snapshot = lock(&shared.lyrics).clone();
         let changed = match (&current, &snapshot) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
             (None, None) => false,
@@ -1181,101 +1416,74 @@ fn run(shared: &Arc<Shared>) -> Result<(), String> {
             }
         }
 
-        {
-            if let Some(window) = &mut overlay {
-                if !window.pump() {
-                    break;
-                }
-            }
-
-            let sprites: Vec<(usize, Vec<u8>)> = {
-                let mut queue = shared
-                    .pending_sprites
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                std::mem::take(&mut *queue)
-            };
-            for (index, bytes) in sprites {
-                if !renderer.set_sprite(index, &bytes) {
-                    shared.emit(
-                        LYRA_EVENT_ERROR,
-                        serde_json::json!({ "message": format!("sprite {index} did not decode") }),
-                    );
-                }
-            }
-            if let Some(bytes) = pending_art.take() {
-                if !renderer.set_artwork(Some(&bytes)) {
-                    shared.emit(
-                        LYRA_EVENT_ERROR,
-                        serde_json::json!({ "message": "artwork did not decode" }),
-                    );
-                }
-            }
-            let generation = shared.style_generation.load(Ordering::SeqCst);
-            if generation != applied_generation {
-                applied_generation = generation;
-                let loaded = shared
-                    .style
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                theme = match loaded {
-                    Some((_, style)) => {
-                        let mut styled = style.to_theme(option_theme.font_px);
-                        // Explicit options are the host's last word.
-                        if opts.font_px > 0.0 {
-                            styled.font_px = option_theme.font_px;
-                        }
-                        if opts.sung.is_some() {
-                            styled.sung = option_theme.sung;
-                        }
-                        if opts.unsung.is_some() {
-                            styled.unsung = option_theme.unsung;
-                        }
-                        if opts.idle.is_some() {
-                            styled.idle = option_theme.idle;
-                        }
-                        renderer.clear_sprites();
-                        styled
-                    }
-                    None => option_theme.clone(),
-                };
-            }
-            let scene = {
-                // Bind the fallback first: unwrap_or_else with a static-lifetime
-                // function would otherwise force the borrow to be static too.
-                let empty = empty_lyrics();
-                let document = current.as_deref().unwrap_or(empty);
-                let metrics = renderer.metrics();
-                let notice = if current.is_some() {
-                    None
-                } else {
-                    lookup.notice()
-                };
-                let builder = Builder::new(document, &theme, &metrics, opts.width, opts.height)
-                    .with_notice(notice);
-                builder.build(now, &mut cursor)
-            };
-            renderer.render(&scene);
-            if opts.offscreen {
-                let pixels = renderer.canvas().pixels.clone();
-                *shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(FrameSlot {
-                    width: opts.width,
-                    height: opts.height,
-                    time_ms: now,
-                    pixels,
-                });
-            }
-            if let Some(window) = &mut overlay {
-                window.update(&renderer.canvas().pixels)?;
+        if let Some(window) = &mut overlay {
+            if !window.pump() {
+                break;
             }
         }
 
-        std::thread::sleep(Duration::from_millis(16));
-    }
+        if shared.look_version.load(Ordering::SeqCst) != drawn_look {
+            let change = lock(&shared.look).since(drawn_look);
+            drawn_look = change.version;
+            // The style first: it empties the sprite table, and what is in the
+            // change was uploaded after it.
+            if let Some(style) = change.style {
+                theme = styled_theme(opts, &base_theme, &style);
+                renderer.clear_sprites();
+                match font_source(opts, Some(&style)) {
+                    Ok((source, lacking)) => {
+                        if let Some(message) = lacking {
+                            shared.error(&message);
+                        }
+                        if source != font {
+                            match renderer.set_font(&source) {
+                                Ok(()) => font = source,
+                                Err(message) => shared.error(&message),
+                            }
+                        }
+                    }
+                    Err(message) => shared.error(&message),
+                }
+            }
+            for (index, bytes) in change.sprites {
+                if !renderer.set_sprite(index, &bytes) {
+                    shared.error(&format!("sprite {index} did not decode"));
+                }
+            }
+        }
+        if !own_artwork && !cover.update(&mut renderer, Instant::now()) {
+            shared.error("artwork did not decode");
+        }
 
-    if let Some((mut watcher, _)) = watcher {
-        watcher.stop();
+        let scene = {
+            // Bind the fallback first: unwrap_or_else with a static-lifetime
+            // function would otherwise force the borrow to be static too.
+            let empty = empty_lyrics();
+            let document = current.as_deref().unwrap_or(empty);
+            let metrics = renderer.metrics();
+            let notice = if current.is_some() {
+                None
+            } else {
+                following.lookup.notice()
+            };
+            let builder = Builder::new(document, &theme, &metrics, opts.width, opts.height)
+                .with_notice(notice);
+            builder.build(now, &mut cursor)
+        };
+        renderer.render(&scene);
+        if opts.offscreen {
+            let pixels = renderer.canvas().pixels.clone();
+            *lock(&shared.frame) = Some(FrameSlot {
+                width: opts.width,
+                height: opts.height,
+                pixels,
+            });
+        }
+        if let Some(window) = &mut overlay {
+            window.update(&renderer.canvas().pixels)?;
+        }
+
+        std::thread::sleep(Duration::from_millis(16));
     }
     Ok(())
 }
@@ -1310,6 +1518,1038 @@ mod tests {
             font_style: 0,
             art_path: std::ptr::null(),
             monitor: 0,
+        }
+    }
+
+    /// A package folder for one test, taken away again at the end.
+    struct Package(std::path::PathBuf);
+
+    impl Package {
+        fn new(label: &str, json: &str) -> Self {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/style-tests")
+                .join(format!("{label}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("style.json"), json).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> CString {
+            CString::new(self.0.join("style.json").to_str().unwrap()).unwrap()
+        }
+    }
+
+    impl Drop for Package {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 120;
+
+    /// No window, no session and no lookup. The only text is the notice then, and
+    /// one look gives the same picture on every tick.
+    fn offscreen() -> LyraOptions {
+        LyraOptions {
+            width: WIDTH,
+            height: HEIGHT,
+            flags: LYRA_FLAG_OFFSCREEN,
+            ..options()
+        }
+    }
+
+    fn frame(engine: *mut LyraEngine) -> Option<Vec<u8>> {
+        let mut pixels = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
+        let out = pixels.as_mut_ptr();
+        let code = unsafe { lyra_render_frame(engine, WIDTH, HEIGHT, -1, out, WIDTH * 4) };
+        (code == LYRA_OK).then_some(pixels)
+    }
+
+    fn within_two_seconds(mut done: impl FnMut() -> bool) -> bool {
+        (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            done()
+        })
+    }
+
+    /// Whether the engine draws a frame that passes `wanted`.
+    fn draws(engine: *mut LyraEngine, wanted: impl Fn(&[u8]) -> bool) -> bool {
+        within_two_seconds(|| frame(engine).map_or(false, |pixels| wanted(&pixels)))
+    }
+
+    fn last_error() -> String {
+        let text = lyra_last_error();
+        assert!(!text.is_null());
+        unsafe { CStr::from_ptr(text) }
+            .to_str()
+            .unwrap()
+            .to_string()
+    }
+
+    type Events = Mutex<Vec<(i32, String)>>;
+
+    unsafe extern "C" fn collect(user: *mut c_void, kind: i32, json: *const c_char) {
+        let events = &*(user as *const Events);
+        let json = CStr::from_ptr(json).to_string_lossy().into_owned();
+        events.lock().unwrap().push((kind, json));
+    }
+
+    #[test]
+    fn a_sprite_is_drawn_whenever_it_was_uploaded() {
+        let package = Package::new(
+            "sprite",
+            r#"{"version":1,"decorations":[
+                {"image":"a.png","anchor":"frame.top-left","size_px":[16,16]}]}"#,
+        );
+        let path = package.path();
+        let engine = unsafe { lyra_create(&offscreen()) };
+        let upload = |rgba: [u8; 4]| {
+            let png = lyra_render::png::encode(8, 8, &rgba.repeat(64));
+            let code = unsafe { lyra_set_sprite(engine, 0, png.as_ptr(), png.len() as u32) };
+            assert_eq!(code, LYRA_OK);
+        };
+        // The middle of the sprite, which is drawn over an empty frame.
+        let shows = |bgra: [u8; 4]| {
+            let at = ((8 * WIDTH + 8) * 4) as usize;
+            draws(engine, |pixels| pixels[at..at + 4] == bgra)
+        };
+        let (red, blue, nothing) = ([0, 0, 255, 255], [255, 0, 0, 255], [0; 4]);
+
+        assert_eq!(unsafe { lyra_set_style(engine, path.as_ptr()) }, LYRA_OK);
+        upload([255, 0, 0, 255]);
+        assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
+        assert!(shows(red), "uploaded before the start");
+
+        // Right behind a style, so the engine sees both at once.
+        assert_eq!(unsafe { lyra_set_style(engine, path.as_ptr()) }, LYRA_OK);
+        upload([0, 0, 255, 255]);
+        assert!(shows(blue), "uploaded right after a style");
+
+        // Loading takes the pictures of the package before away.
+        assert_eq!(unsafe { lyra_reload_style(engine) }, LYRA_OK);
+        assert!(shows(nothing), "a reload clears the table");
+        upload([255, 0, 0, 255]);
+        assert!(shows(red), "uploaded alone");
+
+        // The next run of the same engine looks like this one.
+        assert_eq!(unsafe { lyra_stop(engine) }, LYRA_OK);
+        unsafe { *(*engine).shared.frame.lock().unwrap() = None };
+        assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
+        assert!(shows(red), "kept for the next start");
+
+        // Without the ones of a package that has been loaded again since.
+        assert_eq!(unsafe { lyra_stop(engine) }, LYRA_OK);
+        assert_eq!(unsafe { lyra_reload_style(engine) }, LYRA_OK);
+        unsafe { *(*engine).shared.frame.lock().unwrap() = None };
+        assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
+        assert!(draws(engine, |_| true));
+        assert!(shows(nothing), "not brought back by a start");
+        unsafe { lyra_destroy(engine) };
+    }
+
+    #[test]
+    fn what_an_engine_cannot_use_is_reported_once() {
+        let package = Package::new(
+            "unusable",
+            r#"{"version":1,"text":{"family":"Definitely Not A Font 12345"}}"#,
+        );
+        let path = package.path();
+        let events = Events::default();
+        let user = &events as *const Events as *mut c_void;
+        let engine = unsafe { lyra_create(&offscreen()) };
+        unsafe { lyra_set_event_callback(engine, user, Some(collect)) };
+        let reported = |what: &str| {
+            let events = lock(&events);
+            let errors = events.iter().filter(|(kind, _)| *kind == LYRA_EVENT_ERROR);
+            errors.filter(|(_, json)| json.contains(what)).count()
+        };
+        // One that is loaded before the start, and one while the engine runs.
+        for times in 1..=2 {
+            assert_eq!(unsafe { lyra_set_style(engine, path.as_ptr()) }, LYRA_OK);
+            let broken = b"not a picture";
+            let code = unsafe { lyra_set_sprite(engine, 3, broken.as_ptr(), broken.len() as u32) };
+            assert_eq!(code, LYRA_OK, "it is decoded later");
+            if times == 1 {
+                assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
+            }
+            assert!(within_two_seconds(
+                || reported("sprite 3 did not decode") == times
+            ));
+            // Nor does it come again with the frames that follow.
+            for _ in 0..3 {
+                unsafe { *(*engine).shared.frame.lock().unwrap() = None };
+                assert!(draws(engine, |_| true));
+            }
+            assert_eq!(reported("Definitely Not A Font 12345"), times);
+            assert_eq!(reported("sprite 3 did not decode"), times);
+        }
+        unsafe { lyra_destroy(engine) };
+        let last = lock(&events).last().map(|(kind, _)| *kind);
+        assert_eq!(last, Some(LYRA_EVENT_STOPPED), "it ends before it is gone");
+    }
+
+    #[test]
+    fn every_refusal_says_why() {
+        let refused = |call: &mut dyn FnMut() -> i32, code: i32, message: &str| {
+            set_last_error("nothing");
+            assert_eq!((call(), last_error().as_str()), (code, message));
+        };
+        let windowed = LyraOptions {
+            flags: LYRA_FLAG_WINDOW,
+            ..offscreen()
+        };
+        let (engine, windowed) = unsafe { (lyra_create(&offscreen()), lyra_create(&windowed)) };
+        let nobody: *mut LyraEngine = std::ptr::null_mut();
+        let (invalid, state) = (LYRA_E_INVALID, LYRA_E_STATE);
+        let (no_text, no_bytes) = (std::ptr::null(), std::ptr::null::<u8>());
+        let some_text = CString::new("x").unwrap();
+        let some_text = some_text.as_ptr();
+        let not_utf8 = [0xFFu8, 0];
+        let not_utf8 = not_utf8.as_ptr() as *const c_char;
+        let mut json: [c_char; 64] = [0; 64];
+        let json = json.as_mut_ptr();
+        let no_json = std::ptr::null_mut();
+        let mut pixels = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
+        let pixels = pixels.as_mut_ptr();
+        let (w, h, row) = (WIDTH, HEIGHT, WIDTH * 4);
+        unsafe {
+            let none = "engine is null";
+            refused(&mut || lyra_start(nobody), invalid, none);
+            refused(&mut || lyra_stop(nobody), invalid, none);
+            refused(
+                &mut || lyra_set_event_callback(nobody, no_json as _, None),
+                invalid,
+                none,
+            );
+            refused(
+                &mut || lyra_set_lyrics_text(nobody, some_text, 0),
+                invalid,
+                none,
+            );
+            refused(&mut || lyra_set_offset_ms(nobody, 5), invalid, none);
+            refused(&mut || lyra_set_style(nobody, some_text), invalid, none);
+            refused(&mut || lyra_reload_style(nobody), invalid, none);
+            refused(&mut || lyra_style_json(nobody, json, 64), invalid, none);
+            refused(&mut || lyra_set_sprite(nobody, 0, pixels, 4), invalid, none);
+            refused(
+                &mut || lyra_render_frame(nobody, w, h, -1, pixels, row),
+                invalid,
+                none,
+            );
+
+            let what = "lyrics text is null";
+            refused(
+                &mut || lyra_set_lyrics_text(engine, no_text, 0),
+                invalid,
+                what,
+            );
+            let what = "lyrics text is not UTF-8";
+            refused(
+                &mut || lyra_set_lyrics_text(engine, not_utf8, 0),
+                invalid,
+                what,
+            );
+            refused(
+                &mut || lyra_set_style(engine, no_text),
+                invalid,
+                "style path is null",
+            );
+            let what = "style path is not UTF-8";
+            refused(&mut || lyra_set_style(engine, not_utf8), invalid, what);
+            let what = "no style package is loaded";
+            refused(&mut || lyra_reload_style(engine), state, what);
+            let what = "sprite bytes are null or empty";
+            refused(
+                &mut || lyra_set_sprite(engine, 0, no_bytes, 4),
+                invalid,
+                what,
+            );
+            refused(&mut || lyra_set_sprite(engine, 0, pixels, 0), invalid, what);
+            let what = "style buffer is null or empty";
+            refused(&mut || lyra_style_json(engine, no_json, 64), invalid, what);
+            refused(&mut || lyra_style_json(engine, json, 0), invalid, what);
+
+            let what = "frame buffer is null";
+            let no_pixels = std::ptr::null_mut();
+            refused(
+                &mut || lyra_render_frame(engine, w, h, -1, no_pixels, row),
+                invalid,
+                what,
+            );
+            for (w, h) in [(w + 1, h), (w, h + 1)] {
+                let what = format!("the engine renders {WIDTH}x{HEIGHT}, not {w}x{h}");
+                let mut call = || lyra_render_frame(engine, w, h, -1, pixels, (w + 1) * 4);
+                refused(&mut call, invalid, &what);
+            }
+            let what = "stride is smaller than one row of pixels";
+            refused(
+                &mut || lyra_render_frame(engine, w, h, -1, pixels, row - 1),
+                invalid,
+                what,
+            );
+            let what = "no frame has been rendered yet";
+            refused(
+                &mut || lyra_render_frame(engine, w, h, -1, pixels, row),
+                state,
+                what,
+            );
+            let what = "the engine was created without LYRA_FLAG_OFFSCREEN";
+            refused(
+                &mut || lyra_render_frame(windowed, w, h, -1, pixels, row),
+                state,
+                what,
+            );
+
+            assert_eq!(lyra_start(engine), LYRA_OK);
+            refused(
+                &mut || lyra_start(engine),
+                state,
+                "engine is already running",
+            );
+            lyra_destroy(engine);
+            lyra_destroy(windowed);
+        }
+        let mut panics = || guarded("testing this", 7, || panic!("on purpose"));
+        refused(&mut panics, 7, "panic while testing this");
+    }
+
+    #[test]
+    fn the_flags_and_the_place_are_taken_over() {
+        let taken = |flags: u32, top_fraction: f32| {
+            let options = LyraOptions {
+                flags,
+                top_fraction,
+                ..options()
+            };
+            let engine = unsafe { lyra_create(&options) };
+            let opts = unsafe { (*engine).shared.opts.clone() };
+            unsafe { lyra_destroy(engine) };
+            opts
+        };
+        // What follows, looks up, has a window, has frames to copy, and merges.
+        for (flags, wanted) in [
+            (0, [false, false, false, true, true]),
+            (LYRA_FLAG_FOLLOW, [true, false, false, true, true]),
+            (LYRA_FLAG_RESOLVE, [false, true, false, true, true]),
+            (LYRA_FLAG_WINDOW, [false, false, true, false, true]),
+            (LYRA_FLAG_OFFSCREEN, [false, false, false, true, true]),
+            (
+                LYRA_FLAG_WINDOW | LYRA_FLAG_OFFSCREEN,
+                [false, false, true, true, true],
+            ),
+            (
+                LYRA_FLAG_KEEP_TRANSLATION_LINES,
+                [false, false, false, true, false],
+            ),
+        ] {
+            let opts = taken(flags, 0.5);
+            let saw = [
+                opts.follow,
+                opts.resolve,
+                opts.window,
+                opts.offscreen,
+                opts.merge_translations,
+            ];
+            assert_eq!(saw, wanted, "flags {flags}");
+        }
+        for (asked, wanted) in [
+            (0.25, 0.25),
+            (0.0, 0.55),
+            (1.0, 0.55),
+            (-0.5, 0.55),
+            (1.5, 0.55),
+            (f32::NAN, 0.55),
+        ] {
+            assert_eq!(taken(0, asked).top_fraction, wanted, "{asked}");
+        }
+    }
+
+    #[test]
+    fn what_the_host_names_goes_before_the_package() {
+        let package = r##"{
+            "version": 1,
+            "text": { "size_px": 40 },
+            "palette": { "sung": ["#010203", "#040506"], "unsung": "#070809", "idle": "#0A0B0C80" }
+        }"##;
+        let style = lyra_style::Style::from_json(package).unwrap();
+        let theme = |opts: &Options| styled_theme(opts, &option_theme(opts), &style);
+        let colours = |theme: &Theme| (theme.sung, theme.gradient, theme.unsung, theme.idle);
+
+        let plain = theme(&Options::default());
+        let (sung, gradient, unsung, idle) = colours(&plain);
+        assert_eq!(plain.font_px, 40.0);
+        assert_eq!(unsung, color_from_rgb(0x070809));
+        assert!(gradient.is_some());
+
+        let named = |opts: Options| theme(&opts);
+        let white = color_from_rgb(0xFFFFFF);
+        let larger = named(Options {
+            font_px: 80.0,
+            ..Options::default()
+        });
+        assert_eq!((larger.font_px, colours(&larger)), (80.0, colours(&plain)));
+        assert_eq!(larger.translation_px, plain.translation_px * 2.0);
+        let by_sung = named(Options {
+            sung: Some(0xFFFFFF),
+            ..Options::default()
+        });
+        assert_eq!(colours(&by_sung), (white, None, unsung, idle));
+        let by_unsung = named(Options {
+            unsung: Some(0xFFFFFF),
+            ..Options::default()
+        });
+        assert_eq!(colours(&by_unsung), (sung, gradient, white, idle));
+        let by_idle = named(Options {
+            idle: Some(0xFFFFFF),
+            ..Options::default()
+        });
+        let faint = white.with_alpha(Theme::default().idle.a);
+        assert_eq!(colours(&by_idle), (sung, gradient, unsung, faint));
+    }
+
+    #[test]
+    fn an_engine_that_ended_by_itself_can_be_started_again() {
+        let font = CString::new("C:/no/such/font.ttf").unwrap();
+        let mut opts = offscreen();
+        opts.font_path = font.as_ptr();
+        let engine = unsafe { lyra_create(&opts) };
+        let ends = || within_two_seconds(|| unsafe { lyra_is_running(engine) } == 0);
+
+        assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
+        assert!(ends(), "it cannot draw without the font");
+        assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK, "started again");
+        assert!(ends());
+        assert_eq!(unsafe { lyra_stop(engine) }, LYRA_OK);
+
+        assert_eq!(unsafe { lyra_stop(engine) }, LYRA_E_STATE);
+        assert_eq!(last_error(), "engine is not running");
+        unsafe { lyra_destroy(engine) };
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_package_names_its_font() {
+        if FontSource::named("Georgia").is_none() {
+            eprintln!("Georgia is not installed, skipping");
+            return;
+        }
+        let plain = Package::new("font-plain", r#"{"version":1}"#);
+        let named = Package::new(
+            "font-named",
+            r#"{"version":1,"text":{"family":"Georgia","italic":true}}"#,
+        );
+        let start = |package: &Package, options: LyraOptions| {
+            let engine = unsafe { lyra_create(&options) };
+            let path = package.path();
+            assert_eq!(unsafe { lyra_set_style(engine, path.as_ptr()) }, LYRA_OK);
+            assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
+            assert!(draws(engine, |pixels| pixels.iter().any(|byte| *byte != 0)));
+            engine
+        };
+        let picture = |engine| {
+            let pixels = frame(engine).unwrap();
+            unsafe { lyra_destroy(engine) };
+            pixels
+        };
+        let family = CString::new("Georgia").unwrap();
+        let by_option = LyraOptions {
+            font_family: family.as_ptr(),
+            font_style: 2,
+            ..offscreen()
+        };
+        let georgia = picture(start(&plain, by_option));
+        let system = picture(start(&plain, offscreen()));
+        assert!(georgia != system);
+
+        // A package that was loaded before the start, and one loaded while the
+        // engine runs.
+        assert!(picture(start(&named, offscreen())) == georgia);
+        let engine = start(&plain, offscreen());
+        let path = named.path();
+        assert_eq!(unsafe { lyra_set_style(engine, path.as_ptr()) }, LYRA_OK);
+        assert!(draws(engine, |pixels| pixels == georgia));
+        let path = plain.path();
+        assert_eq!(unsafe { lyra_set_style(engine, path.as_ptr()) }, LYRA_OK);
+        assert!(draws(engine, |pixels| pixels == system));
+        unsafe { lyra_destroy(engine) };
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_font_comes_from_the_options_the_package_or_the_system() {
+        let style = |text: &str| {
+            let json = format!(r#"{{"version":1,"text":{text}}}"#);
+            lyra_style::Style::from_json(&json).unwrap()
+        };
+        let Some(system) = FontSource::system() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        let none = Options::default();
+        assert_eq!(font_source(&none, None), Ok((system, None)));
+
+        // A weight alone is enough, and the option and the package add up.
+        let bold_system = FontSource::system_styled(true, false).unwrap();
+        let bold = style(r#"{"bold":true}"#);
+        let expected = Ok((bold_system.clone(), None));
+        assert_eq!(font_source(&none, Some(&bold)), expected);
+        let bold_option = Options {
+            font_bold: true,
+            ..Options::default()
+        };
+        assert_eq!(font_source(&bold_option, None), expected);
+
+        // What the package names and this machine lacks is said once.
+        let missing = style(r#"{"family":"Definitely Not A Font 12345","bold":true}"#);
+        let (source, lacking) = font_source(&none, Some(&missing)).unwrap();
+        assert_eq!(source, bold_system);
+        assert!(lacking.unwrap().contains("Definitely Not A Font"));
+
+        let (Some(arial), Some(georgia)) = (
+            FontSource::styled("Arial", false, true),
+            FontSource::styled("Georgia", false, true),
+        ) else {
+            eprintln!("Arial or Georgia is not installed, skipping the rest");
+            return;
+        };
+        let package = style(r#"{"family":"Arial","italic":true,"fallback_family":"Yu Gothic"}"#);
+        let expected = arial.with_fallback(Some("Yu Gothic"));
+        assert_eq!(font_source(&none, Some(&package)), Ok((expected, None)));
+
+        // A family of the host wins, in the style the package asks for.
+        let family = |family: &str| Options {
+            font_family: Some(family.into()),
+            ..Options::default()
+        };
+        let expected = georgia.with_fallback(Some("Yu Gothic"));
+        let found = font_source(&family("Georgia"), Some(&package));
+        assert_eq!(found, Ok((expected, None)));
+        assert!(font_source(&family("Definitely Not A Font 12345"), None).is_err());
+
+        // A file of the host is what it is.
+        let file = Options {
+            font_path: Some("C:/some.ttf".into()),
+            ..family("Georgia")
+        };
+        let expected = FontSource::new("C:/some.ttf").with_fallback(Some("Yu Gothic"));
+        assert_eq!(font_source(&file, Some(&package)), Ok((expected, None)));
+    }
+
+    /// An engine's state without its threads, and what it tells the host.
+    fn watched(events: &Events) -> Shared {
+        let shared = Shared::new(Options {
+            width: WIDTH,
+            height: HEIGHT,
+            resolve: false,
+            window: false,
+            offscreen: true,
+            ..Options::default()
+        });
+        *lock(&shared.callback) = Some((events as *const Events as usize, Some(collect)));
+        shared
+    }
+
+    fn kinds(events: &Events) -> Vec<i32> {
+        lock(events).iter().map(|(kind, _)| *kind).collect()
+    }
+
+    #[test]
+    fn a_panic_in_the_runtime_thread_ends_the_run_and_is_reported() {
+        let events = Events::default();
+        let shared = watched(&events);
+        shared.running.store(true, Ordering::SeqCst);
+        runtime(&shared, |_| panic!("boom {}", 7));
+        assert!(!shared.running.load(Ordering::SeqCst));
+        assert_eq!(kinds(&events), [LYRA_EVENT_ERROR, LYRA_EVENT_STOPPED]);
+        assert!(lock(&events)[0].1.contains("boom 7"));
+
+        lock(&events).clear();
+        runtime(&shared, |_| panic!("plain"));
+        assert!(lock(&events)[0].1.contains("plain"));
+        lock(&events).clear();
+        runtime(&shared, |_| Ok(()));
+        assert_eq!(kinds(&events), [LYRA_EVENT_STOPPED]);
+    }
+
+    /// The contract forbids it, but it must not hang the host either.
+    #[test]
+    fn a_start_from_the_callback_is_refused() {
+        struct Host {
+            engine: std::sync::atomic::AtomicPtr<LyraEngine>,
+            answer: std::sync::atomic::AtomicI32,
+        }
+        unsafe extern "C" fn restart(user: *mut c_void, kind: i32, _json: *const c_char) {
+            let host = &*(user as *const Host);
+            if kind == LYRA_EVENT_STOPPED {
+                let answer = lyra_start(host.engine.load(Ordering::SeqCst));
+                host.answer.store(answer, Ordering::SeqCst);
+            }
+        }
+        let font = CString::new("C:/no/such/font.ttf").unwrap();
+        let mut opts = offscreen();
+        opts.font_path = font.as_ptr();
+        let engine = unsafe { lyra_create(&opts) };
+        let host = Host {
+            engine: engine.into(),
+            answer: 1.into(),
+        };
+        let user = &host as *const Host as *mut c_void;
+        unsafe { lyra_set_event_callback(engine, user, Some(restart)) };
+        assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
+        let answered = || host.answer.load(Ordering::SeqCst) == LYRA_E_STATE;
+        assert!(within_two_seconds(answered));
+        unsafe { lyra_destroy(engine) };
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_a_slow_lookup() {
+        let (begin, begun) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let lookups = Lookups::start(move |_| {
+            begin.send(()).unwrap();
+            let _ = released.recv();
+            None
+        });
+        let lookups = lookups.unwrap();
+        lookups.request(lyra_resolve::TrackKey::new("slow", ""));
+        begun.recv().unwrap();
+        let start = Instant::now();
+        drop(lookups);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        drop(release);
+        // What a library with such a thread in it relies on.
+        assert_eq!(stay_loaded(), cfg!(windows));
+    }
+
+    #[test]
+    fn a_lookup_that_panics_is_not_the_last_one() {
+        let lookups = Lookups::start(|key| {
+            assert_ne!(key.title, "broken", "on purpose");
+            found("words")
+        });
+        let lookups = lookups.unwrap();
+        for (title, known) in [("broken", false), ("known", true)] {
+            lookups.request(lyra_resolve::TrackKey::new(title, ""));
+            let answer = lookups.results.recv_timeout(Duration::from_secs(10));
+            let (key, found) = answer.unwrap();
+            assert_eq!((key.title.as_str(), found.is_some()), (title, known));
+        }
+    }
+
+    #[test]
+    fn only_the_last_of_the_songs_that_were_skipped_is_looked_up() {
+        let (begin, begun) = mpsc::channel();
+        let (go, gone) = mpsc::channel::<()>();
+        let lookups = Lookups::start(move |_| {
+            begin.send(()).unwrap();
+            gone.recv().unwrap();
+            None
+        });
+        let lookups = lookups.unwrap();
+        let request = |title: &str| lookups.request(lyra_resolve::TrackKey::new(title, ""));
+        let answered = || {
+            let answer = lookups.results.recv_timeout(Duration::from_secs(10));
+            answer.map(|(key, _)| key.title).ok()
+        };
+        request("first");
+        begun.recv().unwrap();
+        // While that is under way, the listener goes on.
+        request("second");
+        request("third");
+        request("fourth");
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(answered(), Some("first".into()));
+        assert_eq!(answered(), Some("fourth".into()));
+        assert!(lookups.results.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_lookup_thread_with_nothing_to_do_ends_with_the_run() {
+        let inside = Arc::new(());
+        let held = Arc::clone(&inside);
+        let lookups = Lookups::start(move |_| {
+            let _ = &held;
+            None
+        });
+        drop(lookups.unwrap());
+        assert_eq!(Arc::strong_count(&inside), 1, "the thread is gone");
+    }
+
+    fn found(text: &str) -> Option<lyra_resolve::Resolved> {
+        let raw = format!("[00:01.00]{text}\n");
+        Some(lyra_resolve::Resolved {
+            lyrics: lyra_parse::parse(&raw).unwrap(),
+            source: lyra_resolve::Source::LrclibExact,
+            detail: String::new(),
+            cache_error: None,
+            raw,
+        })
+    }
+
+    fn words(shared: &Shared) -> Option<String> {
+        let shown = lock(&shared.lyrics);
+        shown.as_ref().map(|lyrics| lyrics.lines[0].text.clone())
+    }
+
+    /// What a player publishes when it plays this.
+    fn published(key: &lyra_resolve::TrackKey) -> lyra_smtc::MediaInfo {
+        lyra_smtc::MediaInfo {
+            title: key.title.clone(),
+            artist: key.artist.clone(),
+            album: key.album.clone(),
+            duration_ms: key.duration_ms,
+            ..lyra_smtc::MediaInfo::default()
+        }
+    }
+
+    #[test]
+    fn a_length_published_late_keeps_what_is_on_screen() {
+        let events = Events::default();
+        let shared = watched(&events);
+        let mut following = Following::default();
+        let early = lyra_resolve::TrackKey::new("song", "artist");
+        let late = lyra_resolve::TrackKey {
+            album: "album".into(),
+            duration_ms: Some(200_000),
+            ..early.clone()
+        };
+        let wanted = following.on_session(&shared, published(&early));
+        assert_eq!(wanted, Some(early.clone()));
+        following.take_result(&shared, (early, found("first")));
+
+        // Looked up again, because more is known now.
+        lock(&events).clear();
+        let wanted = following.on_session(&shared, published(&late));
+        assert_eq!(wanted, Some(late.clone()));
+        assert_eq!(words(&shared), Some("first".into()));
+        assert_eq!(kinds(&events), [LYRA_EVENT_TRACK], "the words stay");
+        assert_eq!(following.on_session(&shared, published(&late)), None);
+        following.take_result(&shared, (late.clone(), found("better")));
+        assert_eq!(words(&shared), Some("better".into()));
+
+        // The next song starts with nothing.
+        let next = lyra_resolve::TrackKey::new("next song", "artist");
+        lock(&events).clear();
+        following.on_session(&shared, published(&next));
+        assert_eq!(words(&shared), None);
+        assert_eq!(following.lookup, Lookup::Looking);
+        assert_eq!(kinds(&events), [LYRA_EVENT_TRACK, LYRA_EVENT_LYRICS]);
+
+        // So does the time after the player has gone, and the same song is looked
+        // up when it comes back.
+        following.take_result(&shared, (next.clone(), found("next")));
+        following.on_closed(&shared);
+        assert_eq!(words(&shared), None);
+        assert_eq!(following.lookup, Lookup::Idle);
+        assert_eq!(kinds(&events).last(), Some(&LYRA_EVENT_CLOSED));
+        following.take_result(&shared, (next.clone(), found("too late")));
+        assert_eq!(words(&shared), None);
+        let wanted = following.on_session(&shared, published(&next));
+        assert_eq!(wanted, Some(next));
+    }
+
+    /// The words cannot be set from inside the callback by contract, but a thread of
+    /// the host may be as quick as that.
+    #[test]
+    fn words_set_in_answer_to_a_new_track_stay() {
+        struct Host {
+            shared: Shared,
+            heard: Mutex<Vec<i32>>,
+        }
+        unsafe extern "C" fn answer(user: *mut c_void, kind: i32, _json: *const c_char) {
+            let host = &*(user as *const Host);
+            lock(&host.heard).push(kind);
+            if kind == LYRA_EVENT_TRACK {
+                assert_eq!(words(&host.shared), None, "the old ones are gone");
+                let own = found("own words").map(|found| Arc::new(found.lyrics));
+                *lock(&host.shared.lyrics) = own;
+            }
+        }
+        let host = Host {
+            shared: watched(&Events::default()),
+            heard: Mutex::default(),
+        };
+        let user = &host as *const Host as usize;
+        *lock(&host.shared.callback) = Some((user, Some(answer)));
+        *lock(&host.shared.lyrics) = found("old words").map(|found| Arc::new(found.lyrics));
+        let song = lyra_resolve::TrackKey::new("song", "artist");
+        Following::default().on_session(&host.shared, published(&song));
+        assert_eq!(words(&host.shared), Some("own words".into()));
+        assert_eq!(*lock(&host.heard), [LYRA_EVENT_TRACK, LYRA_EVENT_LYRICS]);
+    }
+
+    #[test]
+    fn the_engine_follows_a_session_from_song_to_song() {
+        let events = Events::default();
+        let shared = watched(&events);
+        let (player, session) = mpsc::channel();
+        let publish = |title: &str, duration_ms| {
+            let info = lyra_smtc::MediaInfo {
+                title: title.into(),
+                artist: "artist".into(),
+                duration_ms,
+                ..lyra_smtc::MediaInfo::default()
+            };
+            player.send(lyra_smtc::Event::Session(info)).unwrap();
+        };
+        let saw = |kind: i32, count: usize| {
+            within_two_seconds(|| {
+                kinds(&events).iter().filter(|seen| **seen == kind).count() == count
+            })
+        };
+        let set =
+            |text: &str| *lock(&shared.lyrics) = found(text).map(|found| Arc::new(found.lyrics));
+        std::thread::scope(|scope| {
+            let engine = scope.spawn(|| drive(&shared, Some(session)));
+            publish("one", None);
+            assert!(saw(LYRA_EVENT_TRACK, 1));
+            set("own words");
+            publish("one", Some(200_000));
+            assert!(saw(LYRA_EVENT_TRACK, 2));
+            // The event before this one has been dealt with when it arrives.
+            player
+                .send(lyra_smtc::Event::Error("marker".into()))
+                .unwrap();
+            assert!(saw(LYRA_EVENT_ERROR, 1));
+            assert_eq!(words(&shared), Some("own words".into()));
+
+            publish("two", Some(200_000));
+            assert!(saw(LYRA_EVENT_LYRICS, 2));
+            assert_eq!(words(&shared), None);
+            set("own words");
+            player.send(lyra_smtc::Event::Closed).unwrap();
+            assert!(saw(LYRA_EVENT_CLOSED, 1));
+            assert_eq!(words(&shared), None);
+            shared.stop.store(true, Ordering::SeqCst);
+            assert_eq!(engine.join().unwrap(), Ok(()));
+        });
+    }
+
+    #[test]
+    fn the_cover_of_the_song_before_goes_after_a_moment() {
+        let Some(font) = FontSource::system() else {
+            eprintln!("no system font, skipping");
+            return;
+        };
+        let mut renderer = Renderer::new(64, 64, &font).unwrap();
+        let picture = |rgba: [u8; 4]| Some(lyra_render::png::encode(8, 8, &rgba.repeat(64)));
+        let (red, blue) = ([220, 30, 30, 255], [30, 30, 220, 255]);
+        let is_red = |renderer: &Renderer| renderer.accent().map(|accent| accent.r > accent.b);
+        let wait = lyra_smtc::COVER_WAIT;
+        let start = Instant::now();
+        let mut cover = Cover {
+            fresh: picture(red),
+            expires: None,
+        };
+        assert!(cover.update(&mut renderer, start));
+        assert_eq!(is_red(&renderer), Some(true));
+
+        // The next cover may be on its way, so nothing flashes.
+        cover.outdated(start);
+        assert!(cover.update(&mut renderer, start + wait / 2));
+        assert_eq!(is_red(&renderer), Some(true));
+        assert!(cover.update(&mut renderer, start + wait));
+        assert!(!renderer.has_artwork());
+
+        // A broken one is reported, and takes the cover before it away.
+        cover.fresh = picture(red);
+        assert!(cover.update(&mut renderer, start));
+        cover.fresh = Some(b"not a picture".to_vec());
+        assert!(!cover.update(&mut renderer, start));
+        assert!(!renderer.has_artwork());
+        // One that came before the change belongs to the song before.
+        cover.fresh = picture(blue);
+        assert!(cover.update(&mut renderer, start));
+        cover.fresh = picture(red);
+        cover.outdated(start);
+        assert!(cover.update(&mut renderer, start + wait / 2));
+        assert_eq!(is_red(&renderer), Some(false));
+        assert!(cover.update(&mut renderer, start + wait));
+        assert!(!renderer.has_artwork());
+        // One that comes in time stays.
+        cover.outdated(start);
+        cover.fresh = picture(blue);
+        assert!(cover.update(&mut renderer, start + wait / 2));
+        assert!(cover.update(&mut renderer, start + wait * 2));
+        assert_eq!(is_red(&renderer), Some(false));
+    }
+
+    #[test]
+    fn the_hosts_own_picture_is_not_replaced_by_a_cover() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("abi-art-{}.png", std::process::id()));
+        let picture = |rgba: [u8; 4]| lyra_render::png::encode(8, 8, &rgba.repeat(64));
+        // What is in the middle of the frame once the player's cover has come, the
+        // blue and the red of a pixel of the backdrop, and what the host is told.
+        let backdrop = |art_path: Option<&std::path::Path>, cover: &[u8]| {
+            let events = Events::default();
+            let mut shared = watched(&events);
+            shared.opts.art_path = art_path.map(|path| path.to_str().unwrap().to_string());
+            let (player, session) = mpsc::channel();
+            let pixel = || {
+                let frame = lock(&shared.frame).clone()?;
+                let at = (((HEIGHT - 8) * WIDTH + WIDTH / 2) * 4) as usize;
+                Some((frame.pixels[at], frame.pixels[at + 2]))
+            };
+            let mut seen = None;
+            std::thread::scope(|scope| {
+                let engine = scope.spawn(|| drive(&shared, Some(session)));
+                let bytes = cover.to_vec();
+                let id = "song|artist".to_string();
+                player
+                    .send(lyra_smtc::Event::Artwork { id, bytes })
+                    .unwrap();
+                // The second frame after the event has been dealt with.
+                player
+                    .send(lyra_smtc::Event::Error("marker".into()))
+                    .unwrap();
+                let marked = || {
+                    let events = lock(&events);
+                    events.iter().any(|(_, json)| json.contains("marker"))
+                };
+                assert!(within_two_seconds(marked));
+                *lock(&shared.frame) = None;
+                assert!(within_two_seconds(|| lock(&shared.frame).is_some()));
+                *lock(&shared.frame) = None;
+                assert!(within_two_seconds(|| {
+                    seen = pixel();
+                    seen.is_some()
+                }));
+                shared.stop.store(true, Ordering::SeqCst);
+                assert_eq!(engine.join().unwrap(), Ok(()));
+            });
+            let (blue, red) = seen.unwrap();
+            let told = lock(&events);
+            let told = told.iter().filter(|(_, json)| json.contains("artwork"));
+            let told: Vec<_> = told
+                .map(|(kind, json)| {
+                    assert_eq!(*kind, LYRA_EVENT_ERROR);
+                    let json: serde_json::Value = serde_json::from_str(json).unwrap();
+                    json["message"].as_str().unwrap().to_string()
+                })
+                .collect();
+            (blue, red, told)
+        };
+        let cover = picture([220, 30, 30, 255]);
+        std::fs::write(&file, picture([30, 30, 220, 255])).unwrap();
+        let (blue, red, told) = backdrop(Some(&file), &cover);
+        assert!(blue > red, "the host's picture: {blue} {red}");
+        assert!(told.is_empty(), "{told:?}");
+
+        // Without one that can be drawn, the player's it is.
+        let path = file.display();
+        std::fs::write(&file, "not a picture").unwrap();
+        let (blue, red, told) = backdrop(Some(&file), &cover);
+        assert!(red > blue, "it is broken: {blue} {red}");
+        assert_eq!(told, [format!("cannot decode artwork {path}")]);
+        let _ = std::fs::remove_file(&file);
+        let (blue, red, told) = backdrop(Some(&file), &cover);
+        assert!(red > blue, "there is no file: {blue} {red}");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with(&format!("cannot read artwork {path}: ")));
+        let (blue, red, told) = backdrop(None, &cover);
+        assert!(red > blue, "the cover: {blue} {red}");
+        assert!(told.is_empty(), "{told:?}");
+        let (_, _, told) = backdrop(None, b"not a picture");
+        assert_eq!(told, ["artwork did not decode"]);
+    }
+
+    #[test]
+    fn the_translation_goes_with_the_size_of_the_text() {
+        let default = Theme::default();
+        let proportion = default.translation_px / default.font_px;
+        let sizes = |font_px: f32, height: u32| {
+            let theme = option_theme(&Options {
+                font_px,
+                height,
+                ..Options::default()
+            });
+            assert!((theme.translation_px / theme.font_px - proportion).abs() < 0.001);
+            theme.font_px
+        };
+        assert_eq!(sizes(0.0, 300), 33.0);
+        assert_eq!(sizes(0.0, 2000), 120.0);
+        assert_eq!(sizes(100.0, 300), 100.0);
+        assert_eq!(sizes(2.0, 300), 8.0);
+    }
+
+    #[test]
+    fn a_package_reports_its_warnings_on_every_load() {
+        let package = Package::new("warnings", r#"{"version":1,"no-such-field":1}"#);
+        let events = Events::default();
+        let engine = unsafe { lyra_create(&offscreen()) };
+        let user = &events as *const Events as *mut c_void;
+        unsafe { lyra_set_event_callback(engine, user, Some(collect)) };
+        let warnings = || events.lock().unwrap().len();
+        let path = package.path();
+        assert_eq!(unsafe { lyra_set_style(engine, path.as_ptr()) }, LYRA_OK);
+        assert_eq!(warnings(), 1);
+        assert_eq!(unsafe { lyra_reload_style(engine) }, LYRA_OK);
+        assert_eq!(warnings(), 2);
+        assert!(events.lock().unwrap()[1].1.contains("no-such-field"));
+        unsafe { lyra_destroy(engine) };
+    }
+
+    #[test]
+    fn a_package_is_loaded_from_its_folder_as_well() {
+        let package = Package::new("folder", r#"{"version":1,"name":"By Folder"}"#);
+        let engine = unsafe { lyra_create(&offscreen()) };
+        let folder = CString::new(package.0.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { lyra_set_style(engine, folder.as_ptr()) }, LYRA_OK);
+        assert_eq!(unsafe { lyra_reload_style(engine) }, LYRA_OK);
+        unsafe { lyra_destroy(engine) };
+    }
+
+    /// The module docs promise it, and the C header does too.
+    #[test]
+    fn every_entry_point_catches_a_panic() {
+        let source = include_str!("lib.rs");
+        let exports = source.split("#[no_mangle]").skip(1);
+        let mut count = 0;
+        // This test names the attribute as well, so the last pieces are not exports.
+        for export in exports.filter(|text| text.trim_start().starts_with("pub ")) {
+            let body = export.split("\n}\n").next().unwrap();
+            let name = body.split('(').next().unwrap().trim();
+            let guarded = body.contains("guarded(") || body.contains("on_engine(");
+            // The one that only returns a number.
+            let trivial = body.contains("ABI_VERSION");
+            assert!(guarded || trivial, "{name} lets a panic out");
+            count += 1;
+        }
+        assert_eq!(count, 15);
+    }
+
+    #[test]
+    fn the_c_header_has_every_constant_and_every_function() {
+        let source = include_str!("lib.rs");
+        let header = include_str!("../include/lyra_overlay.h");
+        for line in source.lines() {
+            let Some(constant) = line.strip_prefix("pub const ") else {
+                continue;
+            };
+            let (name, rest) = constant.split_once(':').unwrap();
+            let value = rest.split_once('=').unwrap().1.trim_end_matches(';').trim();
+            let name = if name == "ABI_VERSION" {
+                "LYRA_ABI_VERSION"
+            } else {
+                name
+            };
+            let define = format!("#define {name} ");
+            let found = header.lines().find_map(|line| line.strip_prefix(&define));
+            let found = found.unwrap_or_else(|| panic!("the header lacks {name}"));
+            let found = found.split("/*").next().unwrap().trim();
+            let found = found.trim_matches(|c| matches!(c, '(' | ')' | 'u'));
+            assert_eq!(found, value, "{name}");
+        }
+        for export in source.split("#[no_mangle]").skip(1) {
+            let Some((_, name)) = export.split_once("extern \"C\" fn lyra_") else {
+                continue;
+            };
+            let name = format!("lyra_{}(", name.split('(').next().unwrap());
+            assert!(header.contains(&name), "the header lacks {name})");
         }
     }
 
@@ -1366,6 +2606,49 @@ mod tests {
     }
 
     #[test]
+    fn a_lookup_only_changes_the_words_of_its_own_song() {
+        let track = |title: &str, duration_ms| lyra_resolve::TrackKey {
+            title: title.into(),
+            artist: "someone".into(),
+            album: String::new(),
+            duration_ms,
+        };
+        let engine = unsafe { lyra_create(&options()) };
+        assert!(!engine.is_null());
+        let shared = unsafe { &(*engine).shared };
+        let words = || words(shared);
+        let mut following = Following {
+            lookup: Lookup::Looking,
+            ..Following::default()
+        };
+        let mut take = |playing: &lyra_resolve::TrackKey, result: LookupResult| {
+            following.key = Some(playing.clone());
+            following.take_result(shared, result);
+            following.lookup
+        };
+
+        // Song A's lookup ends while song B is playing.
+        let b = track("B", Some(200_000));
+        assert_eq!(take(&b, (track("A", None), found("a"))), Lookup::Looking);
+        assert_eq!(words(), None);
+        assert_eq!(take(&b, (track("A", None), None)), Lookup::Looking);
+
+        // B's first lookup was made before the player published the length. The
+        // second one knows it, and finds no such recording.
+        assert_eq!(take(&b, (track("B", None), found("b"))), Lookup::Found);
+        assert_eq!(words(), Some("b".into()));
+        assert_eq!(take(&b, (b.clone(), None)), Lookup::Missing);
+        assert_eq!(words(), None);
+
+        // The host's own words are not the lookup's to take away.
+        let own = CString::new("[00:01.00]own").unwrap();
+        unsafe { lyra_set_lyrics_text(engine, own.as_ptr(), 0) };
+        assert_eq!(take(&b, (b.clone(), None)), Lookup::Missing);
+        assert_eq!(words(), Some("own".into()));
+        unsafe { lyra_destroy(engine) };
+    }
+
+    #[test]
     fn lyrics_text_is_validated() {
         let opts = options();
         let engine = unsafe { lyra_create(&opts) };
@@ -1405,10 +2688,29 @@ mod tests {
     }
 
     #[test]
-    fn offset_is_accepted() {
-        let opts = options();
-        let engine = unsafe { lyra_create(&opts) };
-        assert_eq!(unsafe { lyra_set_offset_ms(engine, -250) }, LYRA_OK);
+    fn the_offset_moves_the_words_while_the_engine_runs() {
+        let events = Events::default();
+        let user = &events as *const Events as *mut c_void;
+        let engine = unsafe { lyra_create(&offscreen()) };
+        unsafe { lyra_set_event_callback(engine, user, Some(collect)) };
+        let words = CString::new("[00:00.00]at once\n[10:00.00]much later\n").unwrap();
+        let code = unsafe { lyra_set_lyrics_text(engine, words.as_ptr(), 1) };
+        assert_eq!(code, LYRA_OK);
+        let came = |count: usize, text: &str| {
+            within_two_seconds(|| {
+                let events = lock(&events);
+                let lines = events.iter().filter(|(kind, _)| *kind == LYRA_EVENT_LINE);
+                let lines: Vec<_> = lines.map(|(_, json)| json).collect();
+                lines.len() == count && lines[count - 1].contains(text)
+            })
+        };
+        assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
+        assert!(came(1, "at once"));
+        // Like [offset:] in LRC: a positive one brings the words earlier.
+        assert_eq!(unsafe { lyra_set_offset_ms(engine, 600_000) }, LYRA_OK);
+        assert!(came(2, "much later"));
+        assert_eq!(unsafe { lyra_set_offset_ms(engine, 0) }, LYRA_OK);
+        assert!(came(3, "at once"));
         unsafe { lyra_destroy(engine) };
     }
 
@@ -1540,7 +2842,33 @@ mod tests {
             .to_str()
             .unwrap()
             .to_string();
-        assert!(json.contains("Test Package"), "saw {json}");
+        assert_eq!(json, r#"{"loaded":true,"name":"Test Package"}"#);
+
+        // It takes a byte for the end as well.
+        let describe = |capacity: usize| {
+            let mut buffer = vec![1 as c_char; json.len() + 8];
+            let out = buffer.as_mut_ptr();
+            let code = unsafe { lyra_style_json(engine, out, capacity as u32) };
+            (code, buffer)
+        };
+        let (code, buffer) = describe(json.len());
+        assert_eq!((code, buffer), (LYRA_E_INVALID, vec![1; json.len() + 8]));
+        assert_eq!(last_error(), "style buffer is too small");
+        let (code, buffer) = describe(json.len() + 1);
+        assert_eq!(
+            (code, &buffer[json.len()..]),
+            (LYRA_OK, &[0, 1, 1, 1, 1, 1, 1, 1][..])
+        );
+        unsafe { lyra_destroy(engine) };
+
+        let engine = unsafe { lyra_create(&opts) };
+        let mut buffer = [0; 128];
+        let code = unsafe { lyra_style_json(engine, buffer.as_mut_ptr(), 128) };
+        let json = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) };
+        assert_eq!(
+            (code, json.to_str()),
+            (LYRA_OK, Ok(r#"{"loaded":false,"name":""}"#))
+        );
         unsafe { lyra_destroy(engine) };
         let _ = std::fs::remove_dir_all(&dir);
     }

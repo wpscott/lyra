@@ -1,16 +1,16 @@
 //! Loads the built `lyra_overlay.dll` and drives it exactly as a C host would.
 //!
 //! This is the only test that proves the exported symbol names, the calling
-//! convention and the struct layout across the DLL boundary. It is skipped when
-//! the DLL has not been built yet; run `cargo build -p lyra-abi` first.
+//! convention and the struct layout across the DLL boundary.
 
 #![cfg(windows)]
 
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use windows::core::{HSTRING, PCSTR, PCWSTR};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::Foundation::FreeLibrary;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 
 #[repr(C)]
 struct LyraOptions {
@@ -52,18 +52,14 @@ const EXPORTS: [&str; 15] = [
     "lyra_set_sprite",
 ];
 
-fn dll_path() -> Option<PathBuf> {
-    let profile = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("target")
-        .join(profile)
-        .join("lyra_overlay.dll");
-    path.exists().then_some(path)
+/// The DLL that Cargo built for this very run, next to the test program. One under
+/// the workspace's `target` may be left over from another profile or folder.
+fn dll_path() -> PathBuf {
+    let path = std::env::current_exe()
+        .unwrap()
+        .with_file_name("lyra_overlay.dll");
+    assert!(path.exists(), "{} was not built", path.display());
+    path
 }
 
 fn symbol(module: windows::Win32::Foundation::HMODULE, name: &str) -> *const c_void {
@@ -78,12 +74,7 @@ fn symbol(module: windows::Win32::Foundation::HMODULE, name: &str) -> *const c_v
 
 #[test]
 fn exports_resolve_and_the_engine_runs() {
-    let Some(path) = dll_path() else {
-        eprintln!("skipping: run `cargo build -p lyra-abi` to produce the dll");
-        return;
-    };
-
-    let wide = HSTRING::from(path.to_string_lossy().as_ref());
+    let wide = HSTRING::from(dll_path().as_os_str());
     let module = unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) }.expect("LoadLibraryW failed");
 
     for name in EXPORTS {
@@ -127,5 +118,11 @@ fn exports_resolve_and_the_engine_runs() {
         assert_eq!(stop(engine), LYRA_OK, "stop");
         assert_eq!(is_running(engine), 0, "stopped");
         destroy(engine);
+
+        // A host may unload the library now. No thread is left in it, and nothing
+        // else holds on to it.
+        FreeLibrary(module).expect("FreeLibrary failed");
+        let loaded = GetModuleHandleW(PCWSTR(wide.as_ptr()));
+        assert!(loaded.is_err(), "the library is still loaded");
     }
 }
