@@ -90,6 +90,14 @@ fn is_invisible(ch: char) -> bool {
     ) || (ch.is_control() && !ch.is_whitespace())
 }
 
+/// A font read from its file.
+pub(crate) struct Loaded {
+    pub font: FontVec,
+    /// The caller asked for bold and this face has none, so the renderer thickens
+    /// its strokes.
+    pub embolden: bool,
+}
+
 /// One character in the font that has it.
 pub(crate) struct Face<'a> {
     pub font: &'a FontVec,
@@ -100,15 +108,17 @@ pub(crate) struct Face<'a> {
     /// Gothic at the size of Microsoft YaHei would draw its characters a fifth
     /// larger. With this factor both have the same em.
     pub scale: f32,
+    /// Draw it bolder than the font does: see [`Loaded::embolden`].
+    pub embolden: bool,
 }
 
 /// The main font and its stand-ins.
 pub(crate) struct Faces {
-    main: FontVec,
+    main: Loaded,
     source: FontSource,
     /// The family the caller wants before the built-in ones.
-    wanted: OnceLock<Option<FontVec>>,
-    families: [OnceLock<Option<FontVec>>; FAMILIES.len()],
+    wanted: OnceLock<Option<Loaded>>,
+    families: [OnceLock<Option<Loaded>>; FAMILIES.len()],
 }
 
 impl Faces {
@@ -123,7 +133,7 @@ impl Faces {
 
     /// The font that decides the baseline and the height of a line.
     pub(crate) fn main(&self) -> &FontVec {
-        &self.main
+        &self.main.font
     }
 
     /// Where `ch` is drawn from, or `None` when there is nothing to draw and no
@@ -134,12 +144,13 @@ impl Faces {
         }
         let of_main = |id: GlyphId| {
             Some(Face {
-                font: &self.main,
+                font: &self.main.font,
                 id,
                 scale: 1.0,
+                embolden: self.main.embolden,
             })
         };
-        let id = self.main.glyph_id(ch);
+        let id = self.main.font.glyph_id(ch);
         if id.0 != 0 {
             return of_main(id);
         }
@@ -151,26 +162,33 @@ impl Faces {
             .iter()
             .map(|index| (&self.families[*index], FAMILIES[*index]));
         for (slot, family) in wanted.chain(shipped) {
-            let Some(font) = slot.get_or_init(|| self.stand_in(family)).as_ref() else {
+            let Some(loaded) = slot.get_or_init(|| self.stand_in(family)).as_ref() else {
                 continue;
             };
+            let font = &loaded.font;
             let id = font.glyph_id(ch);
             if id.0 != 0 {
-                let scale = line_per_em(font) / line_per_em(&self.main);
-                return Some(Face { font, id, scale });
+                let scale = line_per_em(font) / line_per_em(&self.main.font);
+                let embolden = loaded.embolden;
+                return Some(Face {
+                    font,
+                    id,
+                    scale,
+                    embolden,
+                });
             }
         }
         // Nobody has it. A space is still a space; for the rest the box the main
         // font draws says that something is missing.
         if ch.is_whitespace() {
-            return of_main(self.main.glyph_id(' '));
+            return of_main(self.main.font.glyph_id(' '));
         }
         of_main(id)
     }
 
     /// Load a family in the style of the main font. `None` when it is not
     /// installed, and for the main font itself, which has been asked already.
-    fn stand_in(&self, family: &str) -> Option<FontVec> {
+    fn stand_in(&self, family: &str) -> Option<Loaded> {
         let source = FontSource::styled(family, self.source.bold, self.source.italic)?;
         if source.is_same_face(&self.source) {
             return None;
@@ -312,6 +330,52 @@ mod tests {
         for ch in ['漢', '한', 'न'] {
             let (regular, bold) = (ink(&regular, ch), ink(&bold, ch));
             assert!(bold * 10 > regular * 11, "{ch}: {bold} against {regular}");
+        }
+    }
+
+    #[test]
+    fn a_family_without_a_bold_face_is_drawn_bold_all_the_same() {
+        let ink = |faces: &Faces| -> u64 {
+            let mask = mask(faces, '漢', 60.0).expect("it is drawn");
+            mask.iter().map(|value| u64::from(*value)).sum()
+        };
+        let advance = |faces: Faces| {
+            let metrics = FontMetrics {
+                faces: Arc::new(faces),
+            };
+            metrics.advance_px('漢', 60.0)
+        };
+        // SimHei and KaiTi ship one face each.
+        for family in ["SimHei", "KaiTi"] {
+            let (Some(regular), Some(bold)) = (faces(family, false), faces(family, true)) else {
+                continue;
+            };
+            assert!(!regular.main.embolden, "{family} as it is");
+            assert!(bold.main.embolden, "{family} has no bold face");
+            let (thin, thick) = (ink(&regular), ink(&bold));
+            assert!(thick * 10 > thin * 11, "{family}: {thick} against {thin}");
+            // The strokes reach 1.25 px further at 60 px, and so does the pen.
+            let (narrow, wide) = (advance(regular), advance(bold));
+            assert!(
+                (wide - narrow - 1.25).abs() < 0.01,
+                "{family}: {wide} against {narrow}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bold_face_is_not_thickened_again() {
+        for family in ["Arial", "Microsoft YaHei"] {
+            let Some(bold) = faces(family, true) else {
+                continue;
+            };
+            assert!(!bold.main.embolden, "{family} has a bold face");
+            let file = FontSource {
+                bold: false,
+                ..bold.source.clone()
+            };
+            let file = Faces::load(&file).expect("the same file");
+            assert!(mask(&bold, 'a', 60.0) == mask(&file, 'a', 60.0), "{family}");
         }
     }
 

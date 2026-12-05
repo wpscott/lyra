@@ -39,7 +39,8 @@ use sprite::Sprite;
 pub struct FontSource {
     pub path: String,
     pub index: u32,
-    /// The style the stand-ins should have as well.
+    /// The style the stand-ins should have as well. A face that is not bold is
+    /// drawn with thicker strokes when this asks for bold.
     pub bold: bool,
     pub italic: bool,
     /// A family to ask before the built-in stand-ins.
@@ -66,12 +67,16 @@ impl FontSource {
         self
     }
 
-    /// Read and parse the font.
-    fn load(&self) -> Result<FontVec, String> {
+    /// Read and parse the font, and tell whether the renderer must thicken its
+    /// strokes: the caller asked for bold and the family has no bold face, as
+    /// SimHei and KaiTi have none. Windows draws those bold the same way.
+    fn load(&self) -> Result<faces::Loaded, String> {
         let data = std::fs::read(&self.path)
             .map_err(|e| format!("cannot read font {}: {e}", self.path))?;
-        FontVec::try_from_vec_and_index(data, self.index)
-            .map_err(|e| format!("cannot parse font {}: {e}", self.path))
+        let embolden = self.bold && !fonts::is_bold_face(&data, self.index);
+        let font = FontVec::try_from_vec_and_index(data, self.index)
+            .map_err(|e| format!("cannot parse font {}: {e}", self.path))?;
+        Ok(faces::Loaded { font, embolden })
     }
 
     /// Windows spells its own folder in more than one way.
@@ -610,7 +615,14 @@ impl TextMetrics for FontMetrics {
         // font has needs some, whatever the font says.
         let known = face.id.0 != 0;
         if advance.is_finite() && (advance > 0.0 || known) {
-            advance.max(0.0)
+            // Thickened strokes reach out on both sides. The pen moves on by one
+            // side's worth, so neighbours come no closer than half of it.
+            let bolder = if face.embolden && advance > 0.0 {
+                embolden_reach(size_px)
+            } else {
+                0.0
+            };
+            advance.max(0.0) + bolder
         } else {
             size_px * 0.5
         }
@@ -992,6 +1004,53 @@ fn dilate(mask: &GlyphMask, radius: f32) -> GlyphMask {
     }
 }
 
+/// How far a bold made from a regular face reaches beyond its strokes: a pixel
+/// at 48 px, about what a family's own bold face adds.
+fn embolden_reach(size_px: f32) -> f32 {
+    (size_px / 48.0).clamp(0.0, MAX_STROKE_PX)
+}
+
+/// Thicken a glyph by `reach` pixels on every side, for a bold the family does
+/// not have.
+///
+/// A whole pixel is one more step of [`dilate`]. The fraction is a ring of that
+/// strength, so the weight grows with the size instead of a pixel at a time.
+fn embolden(mask: &GlyphMask, reach: f32) -> GlyphMask {
+    let rings = reach.ceil().clamp(1.0, MAX_STROKE_PX);
+    let mut grown = dilate(mask, rings);
+    let share = (reach - (rings - 1.0)).clamp(0.0, 1.0);
+    if share >= 1.0 {
+        return grown;
+    }
+    // One ring less, in the frame of the grown mask: a ring further in.
+    let inner = if rings > 1.0 {
+        dilate(mask, rings - 1.0)
+    } else {
+        mask.clone()
+    };
+    let (dx, dy) = (
+        (inner.left - grown.left) as usize,
+        (inner.top - grown.top) as usize,
+    );
+    let width = grown.width as usize;
+    for (y, row) in grown.coverage.chunks_exact_mut(width).enumerate() {
+        for (x, value) in row.iter_mut().enumerate() {
+            let within = x >= dx
+                && y >= dy
+                && x - dx < inner.width as usize
+                && y - dy < inner.height as usize;
+            let kept = if within {
+                f32::from(inner.coverage[(y - dy) * inner.width as usize + (x - dx)])
+            } else {
+                0.0
+            };
+            let full = f32::from(*value);
+            *value = (kept + (full - kept) * share).round() as u8;
+        }
+    }
+    grown
+}
+
 fn rasterise(faces: &Faces, ch: char, size_px: f32) -> Option<GlyphMask> {
     if ch.is_whitespace() {
         return None;
@@ -1019,12 +1078,18 @@ fn rasterise(faces: &Faces, ch: char, size_px: f32) -> Option<GlyphMask> {
     if coverage.iter().all(|c| *c == 0) {
         return None;
     }
-    Some(GlyphMask {
+    let mask = GlyphMask {
         width,
         height,
         left: bounds.min.x.floor() as i32,
         top: bounds.min.y.floor() as i32,
         coverage,
+    };
+    // A family without a bold face is made bold here.
+    Some(if face.embolden {
+        embolden(&mask, embolden_reach(size_px))
+    } else {
+        mask
     })
 }
 
