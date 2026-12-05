@@ -121,8 +121,12 @@ pub(crate) const PACKAGE: &[Key] = &[
             ("anchor", Number),
             ("margin_px", Number),
             ("align", Text),
+            ("frame_px", Pair(&Number)),
             ("max_width_pct", Unused("is not applied yet")),
-            ("overflow", Unused("is not applied yet; long lines clip")),
+            (
+                "overflow",
+                Unused("is not applied yet; a long line is drawn smaller to fit"),
+            ),
             ("fade_range_px", Unused("is not applied yet")),
         ]),
     ),

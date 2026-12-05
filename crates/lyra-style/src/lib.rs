@@ -104,6 +104,8 @@ pub struct LayoutStyle {
     pub align: Align,
     /// Not honoured yet: the builder wraps nothing.
     pub max_width_pct: f32,
+    /// The frame the decorations were sized for, if the package says.
+    pub frame_px: Option<(f32, f32)>,
 }
 
 impl Default for LayoutStyle {
@@ -114,6 +116,7 @@ impl Default for LayoutStyle {
             margin_px: 80.0,
             align: Align::Center,
             max_width_pct: 100.0,
+            frame_px: None,
         }
     }
 }
@@ -388,6 +391,7 @@ impl Style {
                 opacity: decoration.opacity,
             })
             .collect();
+        theme.decorations_frame_px = self.layout.frame_px;
         if let Some(fill) = self.panel.fill {
             theme.backdrop = Some(fill);
         }
@@ -758,6 +762,21 @@ fn parse_layout(
         .get("max_width_pct")
         .and_then(number)
         .unwrap_or(layout.max_width_pct);
+    if let Some(value) = object.get("frame_px").and_then(|v| v.as_array()) {
+        match (
+            value.first().and_then(number),
+            value.get(1).and_then(number),
+        ) {
+            (Some(width), Some(height)) if width > 0.0 && height > 0.0 => {
+                layout.frame_px = Some((width, height));
+            }
+            (Some(_), Some(_)) => {
+                warnings.push("layout.frame_px needs a width and a height above 0".into());
+            }
+            // The schema warns about every other shape.
+            _ => {}
+        }
+    }
     if let Some(text) = object.get("align").and_then(|v| v.as_str()) {
         layout.align = match text {
             "left" => Align::Left,
@@ -1340,6 +1359,31 @@ mod tests {
     }
 
     #[test]
+    fn a_package_can_say_which_frame_its_pictures_are_sized_for() {
+        let read = |layout: &str| {
+            let package = format!(r#"{{"version":1,"layout":{layout}}}"#);
+            let style = Style::from_json(&package).unwrap();
+            (style.to_theme(56.0).decorations_frame_px, style.warnings)
+        };
+        let none = Vec::<String>::new();
+        assert_eq!(
+            read(r#"{"frame_px":[1200,300]}"#),
+            (Some((1200.0, 300.0)), none.clone())
+        );
+        assert_eq!(read("{}"), (None, none));
+        let below = "layout.frame_px needs a width and a height above 0";
+        assert_eq!(
+            read(r#"{"frame_px":[1200,0]}"#),
+            (None, vec![below.to_string()])
+        );
+        let one = "layout.frame_px is not a list of two, each a number";
+        assert_eq!(
+            read(r#"{"frame_px":[1200]}"#),
+            (None, vec![one.to_string()])
+        );
+    }
+
+    #[test]
     fn a_future_schema_version_is_refused() {
         let err = Style::from_json(r#"{"version": 9}"#).unwrap_err();
         assert!(err.message.contains("schema version"));
@@ -1479,7 +1523,10 @@ mod tests {
             "panel": {
                 "fill": "#000000", "radius_px": 8, "border": { "px": 1, "color": "#FFFFFF" },
             },
-            "layout": { "lines_ahead": 1, "anchor": 0.5, "margin_px": 40, "align": "center" },
+            "layout": {
+                "lines_ahead": 1, "anchor": 0.5, "margin_px": 40, "align": "center",
+                "frame_px": [1200, 300],
+            },
             "parts": {
                 "translation": { "size_pct": 55, "opacity": 0.85 },
                 "romanization": { "size_pct": 45, "opacity": 0.6 },

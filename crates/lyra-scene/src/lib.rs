@@ -337,6 +337,9 @@ pub struct Theme {
     pub outline: Option<Outline>,
     /// Sprite decorations, positioned against the frame, panel or text boxes.
     pub decorations: Vec<Decoration>,
+    /// The frame the decorations were sized for. In a smaller one they shrink with
+    /// it, offsets included; in a larger one they keep their size.
+    pub decorations_frame_px: Option<(f32, f32)>,
     /// Two-stop ramp applied to every line's fill, left to right.
     pub gradient: Option<(Color, Color)>,
     /// Travelling emphasis on the active line.
@@ -400,6 +403,7 @@ impl Default for Theme {
             shadow: Some(Shadow::default()),
             outline: None,
             decorations: Vec::new(),
+            decorations_frame_px: None,
             gradient: None,
             emphasis: None,
             interlude: None,
@@ -688,6 +692,9 @@ struct Presence {
 /// How strong a backing vocal is drawn, against a line of the lead.
 const BACKING_STRENGTH: f32 = 0.6;
 
+/// The smallest size text is drawn at, however long the line.
+const SMALLEST_PX: f32 = 8.0;
+
 /// Whether there is anything to sing in this line.
 fn has_words(line: &Line) -> bool {
     !line.text.trim().is_empty()
@@ -928,7 +935,30 @@ impl<'a> Builder<'a> {
         self.line_style(index)
             .and_then(|style| style.font_px)
             .unwrap_or(self.theme.font_px)
-            .clamp(8.0, 400.0)
+            .clamp(SMALLEST_PX, 400.0)
+    }
+
+    /// The size `text` is drawn at: `size_px`, or less when it would be wider than
+    /// `max_width`, the room between the margins. The caller keeps the box of the
+    /// full size, so a long line moves nothing around it.
+    fn fitted_px(&self, text: &str, size_px: f32, max_width: f32) -> f32 {
+        let width = |size: f32| -> f32 {
+            text.chars()
+                .map(|ch| self.metrics.advance_px(ch, size))
+                .sum()
+        };
+        let natural = width(size_px);
+        if natural <= max_width || !natural.is_finite() {
+            return size_px;
+        }
+        let mut size = size_px * max_width / natural;
+        // An advance does not quite follow the size, since thickened strokes add a
+        // little to it. Scaling once more by the remaining ratio takes up the rest.
+        let fitted = width(size);
+        if fitted > max_width {
+            size *= max_width / fitted;
+        }
+        size.max(SMALLEST_PX.min(size_px))
     }
 
     /// Build the scene for `time_ms`, advancing `cursor` in place.
@@ -1142,6 +1172,7 @@ impl<'a> Builder<'a> {
     /// pictures of the frame stay as long as the frame does.
     fn decorate(&self, scene: &mut Scene, under_index: usize, text: Option<(Rect, Rect)>) {
         let frame = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        let shrink = self.decoration_scale();
         let mut under = Vec::new();
         for decoration in &self.theme.decorations {
             let place = match (decoration.place, text) {
@@ -1151,11 +1182,19 @@ impl<'a> Builder<'a> {
                 (PlaceBox::Line | PlaceBox::Block, None) => continue,
             };
             // Zero means the picture's own size. The backend, which knows it, then
-            // hangs the picture from the same point.
-            let width = decoration.size_px.0.max(0.0);
-            let height = decoration.size_px.1.max(0.0);
-            let x = place.x + (place.w - width) * decoration.at.0 + decoration.offset_px.0;
-            let y = place.y + (place.h - height) * decoration.at.1 + decoration.offset_px.1;
+            // hangs the picture from the same point. The backend copies such a
+            // picture pixel by pixel, so it keeps its size in a small frame, and
+            // its offset too.
+            let sized = decoration.size_px.0 > 0.0 || decoration.size_px.1 > 0.0;
+            let scale = if sized { shrink } else { 1.0 };
+            let width = decoration.size_px.0.max(0.0) * scale;
+            let height = decoration.size_px.1.max(0.0) * scale;
+            let (dx, dy) = (
+                decoration.offset_px.0 * scale,
+                decoration.offset_px.1 * scale,
+            );
+            let x = place.x + (place.w - width) * decoration.at.0 + dx;
+            let y = place.y + (place.h - height) * decoration.at.1 + dy;
             let cmd = Cmd::Sprite {
                 rect: Rect::new(x, y, width, height),
                 at: decoration.at,
@@ -1169,6 +1208,24 @@ impl<'a> Builder<'a> {
             }
         }
         scene.cmds.splice(under_index..under_index, under);
+    }
+
+    /// How large the decorations are drawn, against their `size_px`: as much smaller
+    /// as the frame is than the one they were sized for, by the tighter of its width
+    /// and its height, and never larger.
+    fn decoration_scale(&self) -> f32 {
+        let Some((width, height)) = self.theme.decorations_frame_px else {
+            return 1.0;
+        };
+        let ratio = |have: u32, meant: f32| {
+            if meant > 0.0 {
+                have as f32 / meant
+            } else {
+                1.0
+            }
+        };
+        let tighter = ratio(self.width, width).min(ratio(self.height, height));
+        tighter.clamp(0.0, 1.0)
     }
 
     fn push_line(&self, scene: &mut Scene, slot: LineSlot<'_>) {
@@ -1186,11 +1243,13 @@ impl<'a> Builder<'a> {
             return;
         }
         let style = self.line_style(index);
-        let size = self.line_px(index);
-        let h = self.metrics.line_height_px(size);
+        let full = self.line_px(index);
+        let h = self.metrics.line_height_px(full);
+        let size = self.fitted_px(&line.text, full, max_width);
         let top = top + presence.dy;
         // The travelling emphasis scales one character and fades its neighbours;
-        // the advances follow, so the line re-centres as the focus moves.
+        // the advances follow, so the line re-centres as the focus moves. The fit
+        // above leaves the emphasis out, or the line would change size with it.
         let scales = if karaoke {
             self.emphasis_scales(line, time_ms)
         } else {
@@ -1518,6 +1577,7 @@ impl<'a> Builder<'a> {
             alpha,
         } = plain;
         let h = self.metrics.line_height_px(size);
+        let size = self.fitted_px(text, size, max_width);
         let advances: Vec<f32> = text
             .chars()
             .map(|c| self.metrics.advance_px(c, size))
@@ -4019,5 +4079,177 @@ mod tests {
         assert!(half[0] > 0 && half[1] == 0, "{half:?}");
         let whole = halo(end_ms - 1);
         assert!(whole[0] > 0 && whole[1] > 0, "{whole:?}");
+    }
+
+    #[test]
+    fn a_line_too_wide_for_its_room_is_drawn_smaller_in_its_own_box() {
+        let (width, height) = (600u32, 300u32);
+        let metrics = ApproxMetrics::default();
+        let lyrics = |text: &str, translation: &str| {
+            let mut line = Line::plain(text, 1_000, 3_000);
+            line.translation = Some(translation.to_string());
+            Lyrics {
+                lines: vec![line, Line::plain(text, 3_000, 5_000)],
+                ..Lyrics::new()
+            }
+        };
+        // Each run of glyphs from the top: where it starts and ends, its size and
+        // the middle of its box.
+        let runs = |lyrics: &Lyrics, theme: &Theme| {
+            let scene = Builder::new(lyrics, theme, &metrics, width, height)
+                .build(1_500, &mut lyrics.cursor());
+            let mut runs: Vec<(f32, f32, f32, f32)> = Vec::new();
+            let text = scene.glyphs_in(Layer::Text);
+            for cmd in text.into_iter().chain(scene.glyphs_in(Layer::Translation)) {
+                let Cmd::Glyph { rect, size_px, .. } = cmd else {
+                    continue;
+                };
+                let middle = rect.y + rect.h / 2.0;
+                match runs.iter_mut().find(|run| (run.3 - middle).abs() < 0.01) {
+                    Some(run) => run.1 = run.1.max(rect.right()),
+                    None => runs.push((rect.x, rect.right(), *size_px, middle)),
+                }
+            }
+            runs.sort_by(|a, b| a.3.total_cmp(&b.3));
+            runs
+        };
+        let long = "一二三四五六七八九十一二三四五六七八九";
+        let translation = "a translation that is too long for the room";
+        for align in [Align::Center, Align::Left, Align::Right] {
+            let theme = Theme {
+                artwork: false,
+                shadow: None,
+                align,
+                ..Theme::default()
+            };
+            let room = width as f32 - theme.margin_px * 2.0;
+            let short = runs(&lyrics("一二三", "short"), &theme);
+            let sizes: Vec<f32> = short.iter().map(|run| run.2).collect();
+            let full = [theme.font_px, theme.translation_px, theme.font_px];
+            assert_eq!(sizes, full, "{align:?}: what fits keeps its size");
+
+            let fitted = runs(&lyrics(long, translation), &theme);
+            assert_eq!(fitted.len(), 3, "the line, its translation, the next line");
+            let natural = [
+                theme.font_px * 19.0,
+                theme.translation_px * 0.55 * translation.len() as f32,
+                theme.font_px * 19.0,
+            ];
+            for (index, (start, end, size, middle)) in fitted.into_iter().enumerate() {
+                let what = format!("{align:?}, run {index}");
+                assert!(
+                    (start - theme.margin_px).abs() < 0.01,
+                    "{what} starts at {start}"
+                );
+                assert!((end - start - room).abs() < 0.01, "{what} ends at {end}");
+                let expected = full[index] * room / natural[index];
+                assert!((size - expected).abs() < 0.01, "{what}: {size} px");
+                // It keeps the box of its full size, so nothing moves.
+                assert!((middle - short[index].3).abs() < 0.01, "{what} moved");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_line_keeps_its_size_while_the_emphasis_moves() {
+        let theme = Theme {
+            artwork: false,
+            shadow: None,
+            emphasis: Some(Emphasis {
+                scale: 2.0,
+                neighbour_scale: 0.55,
+                neighbour_opacity: 0.35,
+            }),
+            ..Theme::default()
+        };
+        let syllables = "一二三四五六七八九十一二三四五六七八九"
+            .chars()
+            .enumerate()
+            .map(|(index, ch)| Syllable::new(ch.to_string(), 1_000 + index as i64 * 200, 200))
+            .collect();
+        let lyrics = Lyrics {
+            lines: vec![Line::from_syllables(syllables, Role::Lead)],
+            ..Lyrics::new()
+        };
+        let metrics = ApproxMetrics::default();
+        // The size it fits at without the emphasis, which leaves it narrower.
+        let fitted = (600.0 - theme.margin_px * 2.0) / 19.0;
+        for (time, focus) in [(1_250, 1), (2_850, 9)] {
+            let scene =
+                Builder::new(&lyrics, &theme, &metrics, 600, 300).build(time, &mut lyrics.cursor());
+            let sizes: Vec<f32> = scene
+                .glyphs_in(Layer::Text)
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    Cmd::Glyph { size_px, .. } => Some(*size_px),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sizes.len(), 19);
+            for (index, size) in sizes.into_iter().enumerate() {
+                let scale = if index == focus { 2.0 } else { 0.55 };
+                let expected = fitted * scale;
+                assert!(
+                    (size - expected).abs() < 0.01,
+                    "at {time} ms character {index} is {size} px, not {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pictures_shrink_in_a_frame_smaller_than_the_one_they_were_sized_for() {
+        let corner = |size_px| Decoration {
+            place: PlaceBox::Panel,
+            at: (1.0, 1.0),
+            offset_px: (-8.0, -6.0),
+            size_px,
+            ..Decoration::default()
+        };
+        let theme = Theme {
+            artwork: false,
+            decorations: vec![corner((300.0, 200.0)), corner((0.0, 0.0))],
+            decorations_frame_px: Some((1200.0, 300.0)),
+            ..Theme::default()
+        };
+        let placed = |theme: &Theme, width: u32, height: u32| -> Vec<Rect> {
+            let metrics = ApproxMetrics::default();
+            let scene = Builder::new(&Lyrics::new(), theme, &metrics, width, height)
+                .build(0, &mut Cursor::new());
+            let sprites = scene.cmds.iter().filter_map(|cmd| match cmd {
+                Cmd::Sprite { rect, .. } => Some(*rect),
+                _ => None,
+            });
+            sprites.collect()
+        };
+        for (width, height, scale) in [
+            (1200, 300, 1.0),
+            (1920, 1080, 1.0),
+            (600, 300, 0.5),
+            // The builder scales by the tighter side: the width here, the height after.
+            (600, 200, 0.5),
+            (2400, 150, 0.5),
+        ] {
+            let (w, h) = (width as f32, height as f32);
+            let rects = placed(&theme, width, height);
+            let sized = Rect::new(
+                w - 308.0 * scale,
+                h - 206.0 * scale,
+                300.0 * scale,
+                200.0 * scale,
+            );
+            assert_eq!(rects[0], sized, "{width}x{height}");
+            // The backend copies a picture at its own size pixel by pixel, so it
+            // stays put.
+            let own = Rect::new(w - 8.0, h - 6.0, 0.0, 0.0);
+            assert_eq!(rects[1], own, "{width}x{height}");
+        }
+        // A package that does not say keeps its sizes.
+        let fixed = Theme {
+            decorations_frame_px: None,
+            ..theme
+        };
+        let rect = Rect::new(600.0 - 308.0, 300.0 - 206.0, 300.0, 200.0);
+        assert_eq!(placed(&fixed, 600, 300)[0], rect);
     }
 }
