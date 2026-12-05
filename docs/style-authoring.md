@@ -70,9 +70,10 @@ is a gradient.
 | `panel.border` | `{px, color}` |
 | `panel.padding` | parsed, not applied yet |
 | `layout.anchor` | vertical anchor, `0.0` top to `1.0` bottom |
-| `layout.margin_px` | horizontal margin |
+| `layout.margin_px` | horizontal margin. A line wider than the room between the margins is drawn smaller until it fits, and the lines around it stay where they were |
 | `layout.lines_ahead` | how many following lines to preview (`0..=8`) |
 | `layout.align` | `left`, `center` or `right` |
+| `layout.frame_px` | `[width, height]` of the frame the decorations were sized for; see below |
 | `layout.max_width_pct` / `layout.overflow` | parsed, not applied yet |
 | `parts.translation` | `{size_pct, opacity}`: size as a percentage of the text, 57 by default, and `0.0..=1.0` on top of `palette.translation`, 1 by default. Size 0 hides it |
 | `parts.romanization` | the same, 43 and 0.6 by default |
@@ -119,6 +120,17 @@ and go with the words.
 where it is copied pixel by pixel. Prepare a picture at the size it is drawn at, or
 larger: shrinking it keeps the thin lines, enlarging it makes it soft.
 `layer` is `under-text` or `over-text`.
+
+A sized picture keeps its size in every frame, and in a small one it can cover the
+words. Name the frame you sized the pictures for, and they shrink with a smaller one:
+
+```json
+"layout": { "frame_px": [1200, 300] }
+```
+
+The scale is the smaller of the two ratios, and the offsets follow it, so a source
+of 600 by 300 draws these pictures at half their `size_px`. A larger frame keeps
+them at their size, and a picture drawn at its own size never changes.
 
 `image` names a file inside the package folder; a subfolder is fine, as in
 `art/vine.png`. A package is something people download, so a picture named by a
@@ -184,14 +196,15 @@ The preview applies the same fields the overlay does, and it prints the same
 "not drawn yet" warnings the engine would, so a preview cannot promise more than
 the renderer delivers. Two things previews will not show: a gradient inside a
 stroke looks the same at 1200 px as at 4K, and a focus that doubles a glyph needs
-vertical room. Render at the height you intend to use.
+vertical room. Render at the size you intend to use; a new OBS source is 600 by 300.
 
 ## What is not there yet
 
 Stated plainly, because a style author will hit these:
 
 - nothing is shaped or reordered: Arabic, Hebrew and the Indic scripts come out wrong;
-- a long line is cut at the edges instead of wrapped;
+- the renderer does not wrap a long line: it draws it smaller to fit between the
+  margins, but not below 8 px;
 - `parts.bottom_line` and `parts.interlude` are parsed and not drawn;
 - `layout.max_width_pct`, `layout.overflow`, `layout.fade_range_px`,
   `text.letter_spacing_px` and `panel.padding` are parsed and not applied;

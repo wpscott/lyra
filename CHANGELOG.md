@@ -3,6 +3,27 @@
 ## Unreleased
 
 - The README in simplified Chinese, as `README.zh-CN.md`. Both archives carry it.
+- OBS: an outline around the text, as OBS's own text source has one: *Outline the
+  text*, its width and its colour. Over a style package a width or colour you
+  changed restyles the package's stroke, and the switch adds one or removes it.
+- Bold from OBS's font dialog takes effect. The plugin finds a family under the
+  name the dialog shows, which on a Chinese desktop is `微软雅黑` rather than
+  `Microsoft YaHei`. A family without a bold face, such as SimHei or KaiTi, is
+  drawn with thicker strokes, in the overlay and the demo as well.
+- OBS: the *Artwork file* field is gone. The artwork is the cover the player
+  publishes; a file path in older settings has no effect. *Take the sung colour
+  from the artwork* sits under *Sung colour*.
+- OBS: a new *Lyra Overlay* source is 600 pixels wide instead of 1280; the height
+  stays 300. OBS saves only the values that were changed, so a source left at the
+  default width is 600 wide too once this version is installed.
+- A line wider than the room between the margins is drawn smaller until it fits,
+  instead of running past the edges of the frame. It keeps the height of its full
+  size, so the lines around it stay where they were. Translations and the lines
+  ahead fit the same way.
+- Styles: `layout.frame_px` names the frame a package's pictures were sized for. In
+  a smaller frame they shrink with it, offsets included; a larger one keeps them at
+  their size. Rose Garden names 1200 by 300, so in a new 600 by 300 source its
+  garland and corsage are half as large and stay in the corners.
 
 ## 1.2.0
 
