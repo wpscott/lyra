@@ -36,7 +36,7 @@ The model, the clock, the scene and the spectrum analyser are pure `std`.
 ## Quick start
 
 ```powershell
-cargo test --workspace                            # 641 tests
+cargo test --workspace                            # 656 tests
 cargo build -p lyra-abi                            # produces lyra_overlay.dll
 cargo run -p lyra-host -- --seconds 30              # drives the DLL through the C ABI
 cargo run -p lyra-resolve --bin lyra-cache -- --help  # inspect or repair the lyric cache
@@ -208,7 +208,8 @@ still empty. Those two paths keep a 4K panel under six milliseconds.
 - Vertical CJK layout: specified in [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md),
   not built.
 - Apple Music needs `LYRA_APPLE_MEDIA_TOKEN`; nothing anonymous reaches its lyrics.
-- Long lines are cut at the edges instead of wrapped.
+- The renderer does not wrap a long line; it draws the line smaller to fit between
+  the margins.
 - Text is drawn character by character: nothing is shaped or reordered, so Arabic,
   Hebrew and the Indic scripts come out wrong.
 - The C ABI cannot forget a cache entry or refuse a document; `lyra-cache` can.
@@ -290,10 +291,13 @@ Contract details worth knowing:
 - A family name is resolved through the Windows font registry, so `font_family`
   takes `Segoe UI` rather than a path; `font_path` still wins when both are set.
   One registry value can name several families, as in `Microsoft YaHei &
-  Microsoft YaHei UI`, and either name reaches the same file.
+  Microsoft YaHei UI`, and either name reaches the same file. The resolver hands a
+  name the registry does not use, such as `微软雅黑`, to Windows, which knows a
+  family by its names in other languages too.
 - `font_style` is a bit set: 1 bold, 2 italic. A family without the requested
-  cut falls back to the closest one it ships. Lookup reads the per-user font key
-  first, then the machine key.
+  cut falls back to the closest one it ships, and one without a bold face is
+  drawn with thicker strokes. Lookup reads the per-user font key first, then the
+  machine key.
 - `art_path` points at a PNG or JPEG for the backdrop and takes the place of the
   media session's thumbnail.
 - `lyra_set_style` takes a package's folder or its `style.json`. The package brings
@@ -361,15 +365,21 @@ Five things had to be right, and each was wrong at least once:
   is 3. 0 is "invalid" in both enums, and libobs then drops every entry without a word,
   so the list just stays empty.
 
-Properties: width, height, a lyric offset in milliseconds, the font, the sung, unsung
-and idle colours (OBS colour values are `0xBBGGRR`), an artwork file used when the
-player publishes none, whether the artwork gives the sung colour and the background,
-a transparent background or its colour, and a style package. The offset goes straight
-to the clock, so it shifts the timeline rather than the text.
+Properties: width and height (600 by 300 pixels for a new source), a lyric offset in
+milliseconds, the font, the sung colour and whether the cover gives it instead, the
+unsung and idle colours (OBS colour values are `0xBBGGRR`), an outline with its width
+and colour, whether the cover shows as the background, a transparent background or its
+colour, and a style package. The offset goes straight to the clock, so it shifts the
+timeline rather than the text.
 
 The font is chosen with OBS's own font dialog rather than a text field. Its face,
 style and size count; its effects, strikeout and underline, do not. An empty face keeps
 the system font that covers CJK, and a size of zero derives one from the source height.
+The plugin finds the face under the name the dialog shows, which on a Chinese
+desktop is `微软雅黑` rather than `Microsoft YaHei`. A bold style takes the family's
+bold face, and
+a family without one, such as SimHei or KaiTi, is drawn with thicker strokes, as
+Windows draws it. Picking a font sets its size too, in pixels.
 
 The background is transparent by default: the canvas keeps zero alpha around the
 text, so the source composites over the scene instead of painting a panel. Turn
@@ -382,8 +392,10 @@ The Style list holds the folders under the plugin's `data/styles`, by the name o
 folder. A style package brings its own colours, sizes, face and panel, and the properties
 left alone do not paint over it. One you changed wins over the package: a font size
 takes the translation along, a sung colour replaces the package's gradient, and
-*Transparent background* switched on by hand hides its panel. The dialog's
-*Defaults* button clears every change, the chosen style included.
+*Transparent background* switched on by hand hides its panel. *Outline the text*
+worked by hand adds a stroke or removes the package's, and an outline width or
+colour you changed restyles the package's own stroke. The dialog's *Defaults*
+button clears every change, the chosen style included.
 
 Its cache lives at `%LOCALAPPDATA%\lyra\obs\lyrics`, apart from the
 standalone overlay's as the two are separate programs; the path needs no
