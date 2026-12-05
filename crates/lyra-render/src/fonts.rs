@@ -141,48 +141,223 @@ fn face_index(path: &std::path::Path, position: usize) -> u32 {
 }
 
 /// Resolve a family and style to a font file and the face inside it.
+///
+/// The registry names most families in English. A dialog shows them in the
+/// language of the desktop, so OBS stores "微软雅黑" where the registry says
+/// "Microsoft YaHei". The resolver hands a name the registry lacks to Windows,
+/// which answers with the names its font has in other languages.
 pub fn resolve_face(family: &str, bold: bool, italic: bool) -> Option<(PathBuf, u32)> {
-    let names = candidates(family, bold, italic);
-    if names.is_empty() {
+    if family.trim().is_empty() {
         return None;
     }
 
     #[cfg(windows)]
     {
-        let fonts_dir = std::env::var_os("WINDIR")
-            .map(|root| PathBuf::from(root).join("Fonts"))
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
-
         let entries = all_entries();
-        for wanted in &names {
-            for (display, file) in &entries {
-                // One registry value can name several families, as in
-                // "Microsoft YaHei & Microsoft YaHei UI".
-                let position = family_of_value_name(display)
-                    .split('&')
-                    .position(|part| part.trim().eq_ignore_ascii_case(wanted));
-                let Some(position) = position else {
-                    continue;
-                };
-                let path = if file.contains('\\') || file.contains(':') {
-                    PathBuf::from(file)
-                } else {
-                    fonts_dir.join(file)
-                };
-                if path.exists() {
-                    let index = face_index(&path, position);
-                    return Some((path, index));
-                }
-            }
-        }
-        None
+        find(&entries, family, bold, italic).or_else(|| {
+            other_names(family)
+                .iter()
+                .find_map(|name| find(&entries, name, bold, italic))
+        })
     }
 
     #[cfg(not(windows))]
     {
-        let _ = &names;
+        let _ = (bold, italic);
         None
     }
+}
+
+/// The registry value for a family and style, most specific first.
+#[cfg(windows)]
+fn find(
+    entries: &[(String, String)],
+    family: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<(PathBuf, u32)> {
+    let fonts_dir = std::env::var_os("WINDIR")
+        .map(|root| PathBuf::from(root).join("Fonts"))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
+
+    for wanted in &candidates(family, bold, italic) {
+        for (display, file) in entries {
+            // One registry value can name several families, as in
+            // "Microsoft YaHei & Microsoft YaHei UI".
+            let position = family_of_value_name(display)
+                .split('&')
+                .position(|part| part.trim().eq_ignore_ascii_case(wanted));
+            let Some(position) = position else {
+                continue;
+            };
+            let path = if file.contains('\\') || file.contains(':') {
+                PathBuf::from(file)
+            } else {
+                fonts_dir.join(file)
+            };
+            if path.exists() {
+                let index = face_index(&path, position);
+                return Some((path, index));
+            }
+        }
+    }
+    None
+}
+
+/// The other names of the family Windows knows as `family`, in every language its
+/// font names itself in.
+///
+/// Windows matches a family by its English name and by the one in the language
+/// of the desktop. An unknown family returns a substitute, which lacks the name
+/// the caller asked for: then there is none.
+#[cfg(windows)]
+fn other_names(family: &str) -> Vec<String> {
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateFontIndirectW, DeleteDC, DeleteObject, GetFontData, SelectObject,
+        DEFAULT_CHARSET, GDI_ERROR, LOGFONTW,
+    };
+
+    /// `GetFontData` takes a table's tag as the bytes of the file, read as a
+    /// little-endian number.
+    const NAME: u32 = u32::from_le_bytes(*b"name");
+
+    let family = family.trim();
+    let mut logfont = LOGFONTW {
+        lfCharSet: DEFAULT_CHARSET,
+        ..Default::default()
+    };
+    let wide: Vec<u16> = family.encode_utf16().collect();
+    // The face name has room for 31 units and its terminator.
+    if wide.is_empty() || wide.len() >= logfont.lfFaceName.len() {
+        return Vec::new();
+    }
+    logfont.lfFaceName[..wide.len()].copy_from_slice(&wide);
+
+    let mut table = Vec::new();
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return Vec::new();
+        }
+        let font = CreateFontIndirectW(&logfont);
+        if !font.is_invalid() {
+            let previous = SelectObject(dc, font);
+            let size = GetFontData(dc, NAME, 0, None, 0);
+            if size != GDI_ERROR as u32 && size > 0 && size < 1 << 24 {
+                table.resize(size as usize, 0u8);
+                let read = GetFontData(dc, NAME, 0, Some(table.as_mut_ptr().cast()), size);
+                if read != size {
+                    table.clear();
+                }
+            }
+            SelectObject(dc, previous);
+            let _ = DeleteObject(font);
+        }
+        let _ = DeleteDC(dc);
+    }
+
+    let names = family_names(&table);
+    if !names.iter().any(|name| name.eq_ignore_ascii_case(family)) {
+        return Vec::new();
+    }
+    names
+        .into_iter()
+        .filter(|name| !name.eq_ignore_ascii_case(family))
+        .collect()
+}
+
+/// The family names a `name` table holds, in every language it has them in.
+///
+/// Name 1 is the family as Windows groups it, name 16 the typographic family
+/// that may hold more weights. Only the Unicode records are read: every font
+/// Windows lists has them, and the old Macintosh ones are English at best.
+fn family_names(table: &[u8]) -> Vec<String> {
+    let number = |at: usize| {
+        table
+            .get(at..at + 2)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+    };
+    let mut names: Vec<String> = Vec::new();
+    let (Some(count), Some(strings)) = (number(2), number(4)) else {
+        return names;
+    };
+    for record in 0..usize::from(count) {
+        let at = 6 + record * 12;
+        let (Some(platform), Some(id), Some(length), Some(offset)) =
+            (number(at), number(at + 6), number(at + 8), number(at + 10))
+        else {
+            break;
+        };
+        if !matches!(platform, 0 | 3) || !matches!(id, 1 | 16) {
+            continue;
+        }
+        let start = usize::from(strings) + usize::from(offset);
+        let Some(bytes) = table.get(start..start + usize::from(length)) else {
+            continue;
+        };
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        let name = String::from_utf16_lossy(&units);
+        let name = name.trim();
+        if !name.is_empty() && !names.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// Table `tag` of face `index` in a font file.
+///
+/// A collection (`ttcf`) says where the table directory of each face starts; a
+/// single font has its directory at the start.
+fn table<'a>(data: &'a [u8], index: u32, tag: &[u8; 4]) -> Option<&'a [u8]> {
+    let short = |at: usize| {
+        data.get(at..at + 2)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+    };
+    let long = |at: usize| {
+        data.get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let directory = if data.get(..4) == Some(b"ttcf".as_slice()) {
+        if index >= long(8)? {
+            return None;
+        }
+        long(12 + index as usize * 4)? as usize
+    } else if index == 0 {
+        0
+    } else {
+        return None;
+    };
+    for record in 0..usize::from(short(directory + 4)?) {
+        let at = directory + 12 + record * 16;
+        if data.get(at..at + 4)? == tag.as_slice() {
+            let offset = long(at + 8)? as usize;
+            let length = long(at + 12)? as usize;
+            return data.get(offset..offset.checked_add(length)?);
+        }
+    }
+    None
+}
+
+/// Whether face `index` of a font file is bold: semibold or heavier by its weight,
+/// or marked bold. A font that says neither is taken for a regular one.
+pub(crate) fn is_bold_face(data: &[u8], index: u32) -> bool {
+    let short = |table: &[u8], at: usize| {
+        table
+            .get(at..at + 2)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+    };
+    if let Some(os2) = table(data, index, b"OS/2") {
+        let weight = short(os2, 4).unwrap_or(400);
+        let selection = short(os2, 62).unwrap_or(0);
+        return weight >= 600 || selection & (1 << 5) != 0;
+    }
+    table(data, index, b"head")
+        .and_then(|head| short(head, 44))
+        .map_or(false, |style| style & 1 != 0)
 }
 
 /// Resolve a family to its regular face.
@@ -268,6 +443,120 @@ mod tests {
         let face = |family: &str| resolve_face(family, false, false).map(|(_, index)| index);
         assert_eq!(face("Microsoft YaHei"), Some(0));
         assert_eq!(face("Microsoft YaHei UI"), Some(1));
+    }
+
+    /// A `name` table holding `(platform, language, name id, text)` records.
+    fn name_table(records: &[(u16, u16, u16, &str)]) -> Vec<u8> {
+        let mut table = Vec::new();
+        let mut strings = Vec::new();
+        let start = 6 + records.len() * 12;
+        for value in [0, records.len() as u16, start as u16] {
+            table.extend_from_slice(&value.to_be_bytes());
+        }
+        for (platform, language, id, text) in records {
+            let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            let at = strings.len() as u16;
+            for value in [*platform, 1, *language, *id, text.len() as u16, at] {
+                table.extend_from_slice(&value.to_be_bytes());
+            }
+            strings.extend_from_slice(&text);
+        }
+        table.extend_from_slice(&strings);
+        table
+    }
+
+    #[test]
+    fn a_name_table_gives_the_family_in_every_language() {
+        let table = name_table(&[
+            (3, 0x0409, 1, "Microsoft YaHei"),
+            (3, 0x0409, 2, "Regular"),
+            (3, 0x0409, 4, "Microsoft YaHei Regular"),
+            (3, 0x0804, 1, "微软雅黑"),
+            (3, 0x0404, 16, "微軟雅黑"),
+            (3, 0x0411, 1, "microsoft yahei"),
+            (1, 0, 1, "Macintosh"),
+        ]);
+        assert_eq!(
+            family_names(&table),
+            vec!["Microsoft YaHei", "微软雅黑", "微軟雅黑"],
+            "families only, each once, the Macintosh ones left out"
+        );
+        // Cut short, it says what it can, and nothing rather than a panic.
+        assert!(family_names(&table[..20]).is_empty());
+        assert!(family_names(&[]).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_names_a_family_in_its_other_languages() {
+        if resolve("Microsoft YaHei").is_none() {
+            eprintln!("Microsoft YaHei is not installed, skipping");
+            return;
+        }
+        // Windows matches the English name, and this font names itself in Chinese
+        // on this machine.
+        let names = other_names("Microsoft YaHei");
+        assert!(names.iter().any(|name| name == "微软雅黑"), "{names:?}");
+        assert!(!names.iter().any(|name| name == "Microsoft YaHei"));
+        // Windows draws a family it does not know with another one, which is not
+        // taken for it.
+        assert!(other_names("Definitely Not A Font 12345").is_empty());
+        assert!(other_names("  ").is_empty());
+        assert!(
+            other_names(&"x".repeat(40)).is_empty(),
+            "too long to ask for"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_family_resolves_by_the_name_a_dialog_shows() {
+        let Some(regular) = resolve_face("Microsoft YaHei", false, false) else {
+            eprintln!("Microsoft YaHei is not installed, skipping");
+            return;
+        };
+        // OBS on a Chinese desktop stores "微软雅黑". Windows elsewhere may not
+        // match Chinese names at all, and dialogs there show the English ones.
+        if other_names("微软雅黑").is_empty() {
+            eprintln!("this Windows does not match Chinese family names, skipping");
+            return;
+        }
+        assert_eq!(
+            resolve_face("微软雅黑", false, false),
+            Some(regular.clone())
+        );
+        let bold = resolve_face("Microsoft YaHei", true, false).expect("its bold face");
+        assert_ne!(bold, regular);
+        assert_eq!(resolve_face("微软雅黑", true, false), Some(bold));
+        if let Some(simsun) = resolve_face("SimSun", false, false) {
+            assert_eq!(resolve_face("宋体", false, false), Some(simsun));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_face_says_whether_it_is_bold() {
+        let bold = |family: &str, style: bool| -> Option<bool> {
+            let (path, index) = resolve_face(family, style, false)?;
+            let data = std::fs::read(path).ok()?;
+            Some(is_bold_face(&data, index))
+        };
+        assert_eq!(bold("Arial", false), Some(false));
+        assert_eq!(bold("Arial", true), Some(true));
+        // Heavy by its weight alone.
+        if let Some(black) = bold("Arial Black", false) {
+            assert!(black, "Arial Black");
+        }
+        // The second face of a collection.
+        if let Some(face) = bold("Microsoft YaHei UI", true) {
+            assert!(face, "Microsoft YaHei UI Bold");
+        }
+        // SimHei ships one face, so asking for bold gives the regular one.
+        if let Some(simhei) = bold("SimHei", true) {
+            assert!(!simhei, "SimHei");
+        }
+        assert!(!is_bold_face(b"not a font at all", 0));
+        assert!(!is_bold_face(&[], 3));
     }
 
     #[test]
