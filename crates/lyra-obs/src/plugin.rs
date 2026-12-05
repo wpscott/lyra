@@ -17,7 +17,7 @@ use lyra_clock::MediaClock;
 use lyra_model::Cursor;
 use lyra_parse::Lyrics;
 use lyra_render::{FontSource, Renderer};
-use lyra_scene::{Builder, Color, Theme};
+use lyra_scene::{Builder, Color, Outline, Theme};
 use lyra_smtc::COVER_WAIT;
 use lyra_style::Style;
 
@@ -31,11 +31,12 @@ const KEY_WIDTH: &[u8] = b"width\0";
 const KEY_HEIGHT: &[u8] = b"height\0";
 const DESC_WIDTH: &[u8] = b"Width\0";
 const DESC_HEIGHT: &[u8] = b"Height\0";
+/// The size of a new source, in pixels.
+const DEFAULT_WIDTH: i64 = 600;
+const DEFAULT_HEIGHT: i64 = 300;
 const AUTHOR: &[u8] = b"lyra\0";
 const DESCRIPTION: &[u8] = b"Renders synced lyrics for the system media session\0";
 const EMPTY: &[u8] = b"\0";
-const KEY_ART: &[u8] = b"art\0";
-const DESC_ART: &[u8] = b"Artwork file (PNG or JPEG, used when the player publishes none)\0";
 const KEY_OFFSET: &[u8] = b"offset\0";
 const KEY_FONT_SPEC: &[u8] = b"lyric_font\0";
 const DESC_FONT_SPEC: &[u8] = b"Font\0";
@@ -58,6 +59,17 @@ const DEFAULT_BACKGROUND: i64 = 0x0000_0000;
 
 /// Idle text is drawn at 55% alpha, so the property carries the hue only.
 const DEFAULT_IDLE: i64 = 0xD1_BF_B8;
+const KEY_OUTLINE: &[u8] = b"outline\0";
+const KEY_OUTLINE_PX: &[u8] = b"outline_px\0";
+const KEY_OUTLINE_COLOUR: &[u8] = b"outline_colour\0";
+const DESC_OUTLINE: &[u8] = b"Outline the text\0";
+const DESC_OUTLINE_PX: &[u8] = b"Outline width (pixels)\0";
+const DESC_OUTLINE_COLOUR: &[u8] = b"Outline colour\0";
+/// The stroke `pink-outline` draws: two pixels of white.
+const DEFAULT_OUTLINE_PX: i64 = 2;
+const DEFAULT_OUTLINE_COLOUR: i64 = 0xFF_FF_FF;
+/// A wider stroke closes the counters of the letters.
+const MAX_OUTLINE_PX: i64 = 20;
 const KEY_FORGET: &[u8] = b"forget_current\0";
 const DESC_FORGET: &[u8] = b"Forget the current lyric (it was the wrong song)\0";
 const KEY_ALLOW: &[u8] = b"allow_current\0";
@@ -119,8 +131,6 @@ struct Inner {
     cover: Option<Vec<u8>>,
     /// When the previous track's cover is dropped, unless a new one came first.
     cover_expires: Option<Instant>,
-    /// The file to show when the player published no cover.
-    art_path: String,
     /// The font the renderer draws with.
     font: Option<FontSource>,
     /// Whether the artwork decides the sung colour.
@@ -478,7 +488,6 @@ impl Inner {
             texture_size: (0, 0),
             cover: None,
             cover_expires: None,
-            art_path: String::new(),
             font,
             accent: false,
             background: None,
@@ -486,7 +495,7 @@ impl Inner {
         }
     }
 
-    /// Read the settings into the theme, the artwork and the clock.
+    /// Read the settings into the theme and the clock.
     unsafe fn apply_settings(&mut self, settings: *mut c_void) {
         if settings.is_null() {
             return;
@@ -495,12 +504,6 @@ impl Inner {
             .set_offset(read_int_raw(settings, KEY_OFFSET, 0));
         let package = selected_package(settings);
         self.apply_look(settings, package.as_ref());
-
-        let art_path = read_string(settings, KEY_ART);
-        if self.art_path != art_path {
-            self.art_path = art_path;
-            self.show_artwork();
-        }
     }
 
     /// Build the theme from the package and the properties.
@@ -540,6 +543,29 @@ impl Inner {
         }
         if counts(KEY_IDLE) {
             theme.idle = colour(KEY_IDLE, DEFAULT_IDLE).with_alpha(theme.idle.a);
+        }
+
+        // The outline is a switch, a width and a colour. A package keeps its own
+        // stroke until the switch is worked, and takes the width or the colour that
+        // was changed; switched on, a package without a stroke gets the dialog's.
+        if counts(KEY_OUTLINE) {
+            let visible = |outline: &Outline| outline.px > 0.0 && outline.color.a > 0.0;
+            let own = theme.outline.filter(visible);
+            theme.outline = read_bool(settings, KEY_OUTLINE).then(|| {
+                own.unwrap_or(Outline {
+                    px: DEFAULT_OUTLINE_PX as f32,
+                    color: crate::color::from_bgr(DEFAULT_OUTLINE_COLOUR),
+                })
+            });
+        }
+        if let Some(outline) = theme.outline.as_mut() {
+            if counts(KEY_OUTLINE_PX) {
+                let px = read_int_raw(settings, KEY_OUTLINE_PX, DEFAULT_OUTLINE_PX);
+                outline.px = px.clamp(1, MAX_OUTLINE_PX) as f32;
+            }
+            if counts(KEY_OUTLINE_COLOUR) {
+                outline.color = colour(KEY_OUTLINE_COLOUR, DEFAULT_OUTLINE_COLOUR);
+            }
         }
 
         // Behind the words there is nothing, the cover, or a panel. A package
@@ -643,32 +669,17 @@ impl Inner {
         }
     }
 
-    /// Show the player's cover, or the configured file when there is none.
+    /// Show the player's cover. Without one, or with one that does not decode,
+    /// there is no artwork.
     fn show_artwork(&mut self) {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
-        let covered = match &self.cover {
-            Some(bytes) => {
-                let decoded = renderer.set_artwork(Some(bytes));
-                if !decoded {
-                    let size = bytes.len();
-                    log::warning(&format!("the cover did not decode ({size} bytes)"));
-                }
-                decoded
-            }
-            None => false,
-        };
-        if !covered {
-            let path = &self.art_path;
-            let file = match path.as_str() {
-                "" => None,
-                _ => std::fs::read(path)
-                    .map_err(|err| log::warning(&format!("cannot read artwork {path}: {err}")))
-                    .ok(),
-            };
-            if !renderer.set_artwork(file.as_deref()) && file.is_some() {
-                log::warning(&format!("cannot decode artwork {path}"));
+        let cover = self.cover.as_deref();
+        if !renderer.set_artwork(cover) {
+            if let Some(bytes) = cover {
+                let size = bytes.len();
+                log::warning(&format!("the cover did not decode ({size} bytes)"));
             }
         }
         self.follow_artwork();
@@ -763,8 +774,8 @@ unsafe extern "C" fn source_name(_type_data: *mut c_void) -> *const c_char {
 
 unsafe extern "C" fn source_create(settings: *mut c_void, _source: *mut c_void) -> *mut c_void {
     guarded("creating the overlay", std::ptr::null_mut(), || {
-        let width = read_int(settings, KEY_WIDTH, 1280) as u32;
-        let height = read_int(settings, KEY_HEIGHT, 300) as u32;
+        let width = read_int(settings, KEY_WIDTH, DEFAULT_WIDTH) as u32;
+        let height = read_int(settings, KEY_HEIGHT, DEFAULT_HEIGHT) as u32;
         let mut inner = Inner::new(width.clamp(64, 7680), height.clamp(64, 4320));
         inner.apply_settings(settings);
         Box::into_raw(Box::new(Source {
@@ -811,12 +822,11 @@ unsafe extern "C" fn source_defaults(settings: *mut c_void) {
 }
 
 unsafe fn set_defaults(settings: *mut c_void) {
-    obs_data_set_default_int(settings, KEY_WIDTH.as_ptr() as *const c_char, 1280);
-    obs_data_set_default_int(settings, KEY_HEIGHT.as_ptr() as *const c_char, 300);
-    obs_data_set_default_string(
+    obs_data_set_default_int(settings, KEY_WIDTH.as_ptr() as *const c_char, DEFAULT_WIDTH);
+    obs_data_set_default_int(
         settings,
-        KEY_ART.as_ptr() as *const c_char,
-        EMPTY.as_ptr() as *const c_char,
+        KEY_HEIGHT.as_ptr() as *const c_char,
+        DEFAULT_HEIGHT,
     );
     obs_data_set_default_int(settings, KEY_OFFSET.as_ptr() as *const c_char, 0);
     obs_data_set_default_string(
@@ -848,6 +858,17 @@ unsafe fn set_defaults(settings: *mut c_void) {
         DEFAULT_UNSUNG,
     );
     obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
+    obs_data_set_default_bool(settings, KEY_OUTLINE.as_ptr() as *const c_char, false);
+    obs_data_set_default_int(
+        settings,
+        KEY_OUTLINE_PX.as_ptr() as *const c_char,
+        DEFAULT_OUTLINE_PX,
+    );
+    obs_data_set_default_int(
+        settings,
+        KEY_OUTLINE_COLOUR.as_ptr() as *const c_char,
+        DEFAULT_OUTLINE_COLOUR,
+    );
 
     obs_data_set_default_bool(settings, KEY_ACCENT.as_ptr() as *const c_char, false);
     obs_data_set_default_bool(settings, KEY_ART_BACKDROP.as_ptr() as *const c_char, true);
@@ -903,6 +924,13 @@ unsafe fn properties(data: *mut c_void) -> *mut c_void {
         KEY_SUNG.as_ptr() as *const c_char,
         locale::label("SungColour", DESC_SUNG),
     );
+    // The cover's colour takes the place of the one above, which stays for a
+    // track without a cover.
+    let _ = obs_properties_add_bool(
+        props,
+        KEY_ACCENT.as_ptr() as *const c_char,
+        locale::label("AccentColour", DESC_ACCENT),
+    );
     let _ = obs_properties_add_color(
         props,
         KEY_UNSUNG.as_ptr() as *const c_char,
@@ -913,16 +941,24 @@ unsafe fn properties(data: *mut c_void) -> *mut c_void {
         KEY_IDLE.as_ptr() as *const c_char,
         locale::label("IdleColour", DESC_IDLE),
     );
-    let _ = obs_properties_add_text(
-        props,
-        KEY_ART.as_ptr() as *const c_char,
-        locale::label("ArtworkFile", DESC_ART),
-        OBS_TEXT_DEFAULT,
-    );
+    // A stroke around the letters, set the way OBS's own text source sets one.
     let _ = obs_properties_add_bool(
         props,
-        KEY_ACCENT.as_ptr() as *const c_char,
-        locale::label("AccentColour", DESC_ACCENT),
+        KEY_OUTLINE.as_ptr() as *const c_char,
+        locale::label("Outline", DESC_OUTLINE),
+    );
+    let _ = obs_properties_add_int(
+        props,
+        KEY_OUTLINE_PX.as_ptr() as *const c_char,
+        locale::label("OutlineWidth", DESC_OUTLINE_PX),
+        1,
+        MAX_OUTLINE_PX as i32,
+        1,
+    );
+    let _ = obs_properties_add_color(
+        props,
+        KEY_OUTLINE_COLOUR.as_ptr() as *const c_char,
+        locale::label("OutlineColour", DESC_OUTLINE_COLOUR),
     );
     let _ = obs_properties_add_bool(
         props,
@@ -1346,9 +1382,22 @@ mod tests {
             self
         }
 
+        /// What OBS's font dialog stores when a face is picked.
+        fn font(self, face: &str, style: &str, flags: i64, size: i64) -> Self {
+            unsafe {
+                let font = Settings(obs_data_create())
+                    .string(FONT_FACE, face)
+                    .string(FONT_STYLE, style)
+                    .int(FONT_FLAGS, flags)
+                    .int(FONT_SIZE, size);
+                obs_data_set_obj(self.0, KEY_FONT_SPEC.as_ptr() as *const c_char, font.0);
+            }
+            self
+        }
+
         /// The source these settings give, with `package` selected.
         fn source(&self, package: Option<&(Style, PathBuf)>) -> Inner {
-            let mut inner = Inner::new(1280, 300);
+            let mut inner = Inner::new(DEFAULT_WIDTH as u32, DEFAULT_HEIGHT as u32);
             unsafe {
                 inner.apply_settings(self.0);
                 inner.apply_look(self.0, package);
@@ -1458,9 +1507,10 @@ mod tests {
             return;
         }
         let frame = |inner: &mut Inner| {
+            let (width, height) = (inner.width, inner.height);
             let renderer = inner.renderer.as_mut().unwrap();
             let metrics = renderer.metrics();
-            let scene = Builder::new(&Lyrics::new(), &inner.theme, &metrics, 1280, 300)
+            let scene = Builder::new(&Lyrics::new(), &inner.theme, &metrics, width, height)
                 .build(0, &mut Cursor::new());
             renderer.render(&scene);
             renderer.canvas().pixels.clone()
@@ -1501,6 +1551,99 @@ mod tests {
         assert_eq!(said("vine.png".to_string()), 0, "it is fine");
     }
 
+    /// A new source is narrow. Whichever package it shows, a long line stays
+    /// between the margins, and so do its translation and the line after it.
+    #[test]
+    fn a_new_source_keeps_a_long_line_of_every_package_inside_its_margins() {
+        use lyra_scene::{Cmd, Layer};
+        use std::fmt::Write;
+
+        const LONG: &str = "那些闪烁的灯火一盏一盏熄灭在远方的雨里";
+        // The same words timed one by one, which moves the travelling emphasis.
+        let mut timed = String::new();
+        for (index, ch) in LONG.chars().enumerate() {
+            let ms = 20_000 + index * 250;
+            write!(timed, "<00:{:02}.{:02}>{ch}", ms / 1000, ms % 1000 / 10).unwrap();
+        }
+        let text = format!(
+            "[00:01.00]{LONG}\n\
+             [00:01.00]Those flickering lights go out one by one in the distant rain\n\
+             [00:08.00]Every little star is calling out your name tonight\n\
+             [00:20.00]{timed}<00:24.75>\n\
+             [00:30.00]\n"
+        );
+        let lyrics = lyra_parse::parse(&text).unwrap();
+        assert_eq!(
+            lyrics.lines[2].syllables.len(),
+            19,
+            "timed by the character"
+        );
+
+        let styles = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../styles");
+        let mut names: Vec<String> = std::fs::read_dir(styles)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().join("style.json").is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert!(names.len() >= 8, "{names:?}");
+
+        for name in std::iter::once(None).chain(names.iter().map(Some)) {
+            let package = name.map(|name| shipped(name));
+            let inner = Settings::new().source(package.as_ref());
+            let (width, height) = (inner.width, inner.height);
+            assert_eq!((width, height), (600, 300));
+            let Some(renderer) = inner.renderer.as_ref() else {
+                eprintln!("no system font, skipping");
+                return;
+            };
+            let metrics = renderer.metrics();
+            let margin = inner.theme.margin_px;
+            let room = (margin - 0.5)..=(width as f32 - margin + 0.5);
+            // The Chinese line with its translation and the English line after
+            // it, the English line, and the emphasis near both ends of a line.
+            for at in [3_000, 10_000, 21_000, 24_600] {
+                let scene = Builder::new(&lyrics, &inner.theme, &metrics, width, height)
+                    .build(at, &mut Cursor::new());
+                let glyphs: Vec<_> = scene
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        Cmd::Glyph {
+                            rect,
+                            layer: Layer::Text | Layer::Translation,
+                            ..
+                        } => Some(*rect),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(glyphs.len() >= 19, "{name:?} at {at}: the line is drawn");
+                for rect in glyphs {
+                    assert!(
+                        room.contains(&rect.x) && room.contains(&rect.right()),
+                        "{name:?} at {at}: {rect:?} is outside {room:?}"
+                    );
+                }
+            }
+            // The garland and the corsage were drawn for a frame of 1200 by 300;
+            // in this one they are half as large.
+            if name.map(String::as_str) == Some("rose-garden") {
+                let scene = Builder::new(&Lyrics::new(), &inner.theme, &metrics, width, height)
+                    .build(0, &mut Cursor::new());
+                let sizes: Vec<_> = scene
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        Cmd::Sprite { rect, .. } => Some((rect.w, rect.h)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(sizes, [(170.0, 119.0), (115.0, 79.0)]);
+            }
+        }
+    }
+
     #[test]
     fn a_source_has_the_size_of_its_settings() {
         let size = |source: *mut c_void| unsafe {
@@ -1512,6 +1655,11 @@ mod tests {
             }
             (size, inner.theme.font_px)
         };
+        // A new source, which has nothing but the defaults.
+        let source = unsafe { source_create(Settings::new().0, std::ptr::null_mut()) };
+        assert_eq!(size(source).0, (600, 300));
+        unsafe { source_destroy(source) };
+
         let settings = Settings::new().int(KEY_WIDTH, 640).int(KEY_HEIGHT, 200);
         let source = unsafe { source_create(settings.0, std::ptr::null_mut()) };
         assert_eq!(size(source), ((640, 200), 22.0));
@@ -1542,7 +1690,7 @@ mod tests {
             return;
         }
         unsafe { inner.draw(std::ptr::null_mut()) };
-        assert_eq!(inner.bgra.len(), 1280 * 300 * 4);
+        assert_eq!(inner.bgra.len(), (inner.width * inner.height * 4) as usize);
         assert_eq!(inner.bgra[..4], [0x33, 0x22, 0x11, 255], "the corner");
     }
 
@@ -1744,6 +1892,105 @@ mod tests {
     }
 
     #[test]
+    fn the_outline_is_a_switch_a_width_and_a_colour() {
+        let white = Color::rgb(1.0, 1.0, 1.0);
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let outline = |settings: &Settings| settings.source(None).theme.outline;
+        assert_eq!(outline(&Settings::new()), None, "off until switched on");
+        let on = Settings::new().bool(KEY_OUTLINE, true);
+        assert_eq!(
+            outline(&on),
+            Some(Outline {
+                px: 2.0,
+                color: white
+            })
+        );
+        let red_five = on.int(KEY_OUTLINE_PX, 5).int(KEY_OUTLINE_COLOUR, 0x00_00FF);
+        assert_eq!(
+            outline(&red_five),
+            Some(Outline {
+                px: 5.0,
+                color: red
+            })
+        );
+        // A width or a colour alone draws nothing.
+        let alone = Settings::new()
+            .int(KEY_OUTLINE_PX, 5)
+            .int(KEY_OUTLINE_COLOUR, 0x00_00FF);
+        assert_eq!(outline(&alone), None);
+        let wide = Settings::new()
+            .bool(KEY_OUTLINE, true)
+            .int(KEY_OUTLINE_PX, 500);
+        assert_eq!(outline(&wide).map(|outline| outline.px), Some(20.0));
+    }
+
+    #[test]
+    fn a_package_keeps_its_outline_until_the_dialog_changes_it() {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let pink = shipped("pink-outline");
+        let own = pink.0.text.outline.expect("pink-outline has a stroke");
+        assert!(own.px > 0.0 && own.color.a > 0.0);
+        let outline = |settings: Settings| settings.source(Some(&pink)).theme.outline;
+        assert_eq!(outline(Settings::new()), Some(own), "untouched");
+        let recoloured = Settings::new().int(KEY_OUTLINE_COLOUR, 0x00_00FF);
+        assert_eq!(outline(recoloured), Some(Outline { color: red, ..own }));
+        let wider = Settings::new().int(KEY_OUTLINE_PX, 6);
+        assert_eq!(outline(wider), Some(Outline { px: 6.0, ..own }));
+        let on = Settings::new().bool(KEY_OUTLINE, true);
+        assert_eq!(outline(on), Some(own), "its own, switched on");
+        let off = Settings::new().bool(KEY_OUTLINE, false);
+        assert_eq!(outline(off), None, "the switch was worked");
+
+        // Switched on, a package without a stroke gets the dialog's: bold-center
+        // has none, and the one of focus-emphasis cannot be seen.
+        for name in ["bold-center", "focus-emphasis"] {
+            let package = shipped(name);
+            let on = Settings::new()
+                .bool(KEY_OUTLINE, true)
+                .int(KEY_OUTLINE_COLOUR, 0x00_00FF);
+            let theme = on.source(Some(&package)).theme;
+            assert_eq!(
+                theme.outline,
+                Some(Outline {
+                    px: 2.0,
+                    color: red
+                }),
+                "{name}"
+            );
+            let colour = Settings::new().int(KEY_OUTLINE_COLOUR, 0x00_00FF);
+            let theme = colour.source(Some(&package)).theme;
+            let drawn = theme.outline.map_or(false, |outline| outline.px > 0.0);
+            assert!(!drawn, "{name}: a colour alone draws nothing");
+        }
+    }
+
+    #[test]
+    fn bold_in_the_font_dialog_holds_for_a_family_named_in_chinese() {
+        let Some(bold) = FontSource::styled("Microsoft YaHei", true, false) else {
+            eprintln!("Microsoft YaHei is not installed, skipping");
+            return;
+        };
+        // OBS on a Chinese desktop stores the family the way the dialog shows it.
+        if FontSource::named("微软雅黑").is_none() {
+            eprintln!("this Windows does not match Chinese family names, skipping");
+            return;
+        }
+        let picked = Settings::new().font("微软雅黑", "Bold", 1, 56);
+        for package in [None, Some(shipped("pink-outline"))] {
+            let inner = picked.source(package.as_ref());
+            let name = package.as_ref().map(|(style, _)| style.name.clone());
+            assert_eq!(inner.font, Some(bold.clone()), "{name:?}");
+            assert_eq!(inner.theme.font_px, 56.0, "{name:?}");
+        }
+        // SimHei has no bold face: its one file, which the renderer thickens.
+        if let Some(simhei) = FontSource::named("SimHei") {
+            let inner = Settings::new().font("黑体", "Bold", 1, 56).source(None);
+            let font = inner.font.expect("a font");
+            assert_eq!((font.path, font.bold), (simhei.path, true));
+        }
+    }
+
+    #[test]
     fn the_artwork_hides_the_background_colour() {
         let settings = Settings::new()
             .bool(KEY_TRANSPARENT, false)
@@ -1755,12 +2002,13 @@ mod tests {
         }
         // The colour of the middle of the frame, as blue, green, red.
         let middle = |inner: &mut Inner| {
+            let (width, height) = (inner.width, inner.height);
             let renderer = inner.renderer.as_mut().unwrap();
             let metrics = renderer.metrics();
-            let scene = Builder::new(&Lyrics::new(), &inner.theme, &metrics, 1280, 300)
+            let scene = Builder::new(&Lyrics::new(), &inner.theme, &metrics, width, height)
                 .build(0, &mut Cursor::new());
             renderer.render(&scene);
-            let pixel = (150 * 1280 + 640) * 4;
+            let pixel = ((height / 2 * width + width / 2) * 4) as usize;
             renderer.canvas().pixels[pixel..pixel + 3].to_vec()
         };
         assert_eq!(middle(&mut inner), [255, 0, 0], "no cover, the colour");
@@ -1852,64 +2100,83 @@ mod tests {
     }
 
     #[test]
-    fn the_configured_file_fills_in_for_a_missing_cover() {
+    fn the_sung_colour_comes_from_the_cover_when_asked() {
         log::tests::listen();
+        // 1.2.0 had a field for a file to show when the player publishes no cover. A
+        // scene saved then still names it, and the dialog cannot clear it any more.
         let folder = folder("artwork");
-        let path = folder.join("good.png");
+        let path = folder.join("blue.png");
         std::fs::write(&path, cover(40, 40, 220)).unwrap();
         let settings = Settings::new()
             .bool(KEY_ACCENT, true)
-            .string(KEY_ART, &path.to_string_lossy());
+            .string(b"art\0", &path.to_string_lossy());
         let mut inner = settings.source(None);
-        if inner.renderer.is_some() {
-            assert!(inner.theme.sung.b > inner.theme.sung.r, "the file is blue");
-            inner.cover = Some(cover(220, 40, 40));
-            inner.show_artwork();
-            assert!(inner.theme.sung.r > inner.theme.sung.b, "the cover is red");
-            // Any change of settings must not put the file over the cover.
-            unsafe { inner.apply_settings(settings.0) };
-            assert!(inner.theme.sung.r > inner.theme.sung.b);
-            assert!(log::tests::written("the cover did not decode").is_empty());
-            // One that is not a picture is like none.
-            inner.cover = Some(vec![b'?'; 4711]);
-            inner.show_artwork();
-            assert!(inner.theme.sung.b > inner.theme.sung.r);
-            let told = log::tests::written("the cover did not decode (4711 bytes)");
-            assert_eq!(told.len(), 1, "{told:?}");
-            // Where the property is off, none of them decides.
-            let settings = settings.bool(KEY_ACCENT, false);
-            unsafe { inner.apply_settings(settings.0) };
-            assert_eq!(inner.theme.sung, crate::color::from_bgr(DEFAULT_SUNG));
-
-            // What is wrong with a file is in the log.
-            let broken = folder.join("broken.png");
-            std::fs::write(&broken, "not a picture").unwrap();
-            let missing = folder.join("missing.png");
-            inner.cover = None;
-            let says = |line: String| {
-                let lines = log::tests::written(&line);
-                assert!(lines.iter().all(|(level, _)| *level == LOG_WARNING));
-                lines.len()
-            };
-            for (file, cannot_read, cannot_decode) in
-                [(&path, 0, 0), (&broken, 0, 1), (&missing, 1, 0)]
-            {
-                let settings = Settings::new().string(KEY_ART, &file.to_string_lossy());
-                unsafe { inner.apply_settings(settings.0) };
-                let file = file.display();
-                let told = (
-                    says(format!("cannot read artwork {file}: ")),
-                    says(format!("cannot decode artwork {file}")),
-                );
-                assert_eq!(told, (cannot_read, cannot_decode), "{file}");
-            }
-            assert!(inner.renderer.as_ref().map_or(false, |r| !r.has_artwork()));
-            // No file is nothing to complain about.
-            let before = says("decode artwork".to_string());
-            unsafe { inner.apply_settings(Settings::new().0) };
-            assert_eq!(says("decode artwork".to_string()), before);
-        }
         let _ = std::fs::remove_dir_all(&folder);
+        if inner.renderer.is_none() {
+            eprintln!("no system font, skipping");
+            return;
+        }
+        let has_artwork = |inner: &Inner| inner.renderer.as_ref().unwrap().has_artwork();
+        let configured = crate::color::from_bgr(DEFAULT_SUNG);
+        assert!(!has_artwork(&inner), "the file is not read");
+        assert_eq!(inner.theme.sung, configured);
+
+        inner.cover = Some(cover(220, 40, 40));
+        inner.show_artwork();
+        assert!(inner.theme.sung.r > inner.theme.sung.b, "the cover is red");
+        // Any change of settings keeps it.
+        unsafe { inner.apply_settings(settings.0) };
+        assert!(inner.theme.sung.r > inner.theme.sung.b);
+        assert!(log::tests::written("the cover did not decode").is_empty());
+
+        // One that is not a picture is like none, and the log says so.
+        inner.cover = Some(vec![b'?'; 4711]);
+        inner.show_artwork();
+        assert!(!has_artwork(&inner));
+        assert_eq!(inner.theme.sung, configured);
+        let told = log::tests::written("the cover did not decode (4711 bytes)");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, LOG_WARNING);
+
+        // Where the property is off, the cover does not decide.
+        inner.cover = Some(cover(220, 40, 40));
+        inner.show_artwork();
+        let settings = settings.bool(KEY_ACCENT, false);
+        unsafe { inner.apply_settings(settings.0) };
+        assert!(has_artwork(&inner));
+        assert_eq!(inner.theme.sung, configured);
+    }
+
+    /// The names of a dialog's properties, from the top.
+    unsafe fn property_names(props: *mut c_void) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut property = obs_properties_first(props);
+        while !property.is_null() {
+            let name = std::ffi::CStr::from_ptr(obs_property_name(property));
+            names.push(name.to_string_lossy().into_owned());
+            obs_property_next(&mut property);
+        }
+        names
+    }
+
+    /// Whether the cover gives the sung colour is a choice about that colour, so
+    /// the dialog has the two together. It has no field for a picture of its own.
+    #[test]
+    fn the_dialog_has_the_cover_switch_under_the_sung_colour() {
+        let names = unsafe {
+            let props = source_properties(std::ptr::null_mut());
+            let names = property_names(props);
+            obs_properties_destroy(props);
+            names
+        };
+        let at = |name: &str| names.iter().position(|named| named == name);
+        let sung = at("sung").expect("a sung colour");
+        assert_eq!(at("accent"), Some(sung + 1), "{names:?}");
+        assert_eq!(at("art"), None, "{names:?}");
+        assert!(
+            at("art_backdrop").is_some(),
+            "the cover can still be the background"
+        );
     }
 
     /// A session whose results the test sends itself: no watcher, no network.

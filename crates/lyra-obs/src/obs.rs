@@ -33,9 +33,6 @@ pub const LOG_DEBUG: i32 = 400;
 /// `GS_DYNAMIC`: the texture is written from the CPU every frame.
 pub const GS_DYNAMIC: u32 = 1 << 1;
 
-/// `enum obs_text_type`: OBS_TEXT_DEFAULT
-pub const OBS_TEXT_DEFAULT: u32 = 0;
-
 /// `enum obs_combo_type`: a plain drop-down. 0 is "invalid" in both of these, and
 /// libobs takes no entry for a list like that.
 pub const OBS_COMBO_TYPE_LIST: u32 = 2;
@@ -151,13 +148,6 @@ extern "C" {
         description: *const c_char,
     ) -> *mut c_void;
 
-    pub fn obs_properties_add_text(
-        props: *mut c_void,
-        name: *const c_char,
-        description: *const c_char,
-        type_: u32,
-    ) -> *mut c_void;
-
     /// The font picker: OBS opens its own dialog and stores the result as a
     /// sub-object with face, style, size and flags.
     pub fn obs_properties_add_font(
@@ -252,6 +242,10 @@ pub type LogHandler = unsafe extern "C" fn(i32, *const c_char, *const *const c_c
 extern "C" {
     pub fn base_set_log_handler(handler: LogHandler, param: *mut c_void);
     pub fn obs_properties_get(props: *mut c_void, name: *const c_char) -> *mut c_void;
+    pub fn obs_properties_first(props: *mut c_void) -> *mut c_void;
+    /// Moves `property` to the one below it, or to null after the last.
+    pub fn obs_property_next(property: *mut *mut c_void) -> bool;
+    pub fn obs_property_name(property: *mut c_void) -> *const c_char;
     pub fn obs_property_list_item_count(property: *mut c_void) -> usize;
     pub fn obs_property_list_item_int(property: *mut c_void, index: usize) -> i64;
     pub fn obs_property_list_item_string(property: *mut c_void, index: usize) -> *const c_char;
