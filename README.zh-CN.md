@@ -297,6 +297,14 @@ NoticeMissing="没有找到带时间轴的歌词"
 
 文档包括中英文 README、更新日志、两份许可证文件、[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，以及 `licenses` 文件夹，其中是链接进 DLL 的各个 crate 的许可证。如果某个 crate 没有许可证文件，脚本就会停止。`-Output target/trial` 可以把结果写到 `dist/` 以外的位置。
 
+### GitHub Actions 发布
+
+推送类似 `v1.2.0` 的版本标签会启动 `.github/workflows/release.yml`，在 `windows-latest` 运行器上构建并发布 GitHub Release。要重新构建已有标签，打开 Actions，选择 **Release**，点击 **Run workflow** 并输入该标签。当标签与 `Cargo.toml` 中的 `v<version>` 不一致时，工作流会报错退出。
+
+工作流安装 Rust stable 和 Inno Setup 7.1.0，下载官方 OBS Studio 33.0.3 Windows x64 压缩包，并核对两处固定的 SHA-256。它生成 `obs.lib`，运行 `cargo test --release --workspace`，然后调用 `scripts/release.ps1`。`scripts/collect-release.ps1` 汇总原始的 `lyra_overlay.dll` 和 `lyra_obs.dll`、三个压缩包、安装程序，以及覆盖这些文件的 `SHA256SUMS.txt`。正常安装 OBS 插件请使用压缩包或安装程序：单独的 `lyra_obs.dll` 不带界面翻译和样式包。
+
+同一批文件也作为工作流产物 `lyra-<version>-windows-x64` 保存。标签构建或手动运行的最后一步使用内置的 `GITHUB_TOKEN` 创建发行版；发行版已存在时，它用 `--clobber` 上传更新后的文件。工作流不需要个人访问令牌，也不会对安装程序进行 Authenticode 签名。
+
 OBS 插件针对 30.0.0 的 libobs ABI 构建，无需改动即可在更高版本上加载：源结构体注册时带有自身的大小，因此较新的 OBS 只会读取其中确实存在的字段。在 OBS 33.0.3 上，日志显示 `obs_init_module(lyra_obs.dll)` 成功，并有一行提示信息列出两个版本号。
 
 ## 后续计划

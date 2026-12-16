@@ -46,6 +46,11 @@
   and `Lyra Spectrum` in English, `Lyra 歌词叠加` and `Lyra 频谱` in Simplified
   Chinese. The language follows Windows and `LYRA_OBS_LANG` overrides it. The
   internal source IDs do not change, so existing scenes keep their sources.
+- GitHub Actions releases: a `v*` version tag or a manual Release run builds and
+  tests on `windows-latest` against the official OBS Studio 33.0.3 runtime and
+  Inno Setup 7.1.0. It publishes both raw DLLs, the three archives, the OBS
+  installer and a checksum manifest as workflow artifacts and GitHub Release
+  assets. The tag must match the version in `Cargo.toml`.
 
 ## 1.2.0
 

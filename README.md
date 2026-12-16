@@ -508,6 +508,27 @@ The documents are the README in English and Chinese, the changelog, both licence
 the crates that are linked into the DLL. The script stops when a crate has none.
 `-Output target/trial` writes somewhere else than `dist/`.
 
+### GitHub Actions release
+
+Pushing a version tag such as `v1.2.0` starts `.github/workflows/release.yml` on
+a `windows-latest` runner and publishes a GitHub Release. To rebuild an existing
+tag, open Actions, select **Release**, choose **Run workflow** and enter that tag.
+The workflow fails when the tag differs from `v<version>` in `Cargo.toml`.
+
+The workflow installs Rust stable and Inno Setup 7.1.0, downloads the official
+OBS Studio 33.0.3 Windows x64 archive and checks both pinned SHA-256 hashes. It
+generates `obs.lib`, runs `cargo test --release --workspace`, then calls
+`scripts/release.ps1`. `scripts/collect-release.ps1` gathers the raw
+`lyra_overlay.dll` and `lyra_obs.dll`, the three zips, the installer and a
+`SHA256SUMS.txt` that covers them. Use the zips or the installer for normal OBS
+installation: the raw `lyra_obs.dll` carries no locale files or styles.
+
+The same files form the workflow artifact `lyra-<version>-windows-x64`. On a
+tag build or a manual run, the last step uses the built-in `GITHUB_TOKEN` to
+create the release, or upload updated assets with `--clobber` when the release
+already exists. The workflow needs no personal access token. The installer
+carries no code signature.
+
 The OBS plugin is built against the 30.0.0 libobs ABI and loads unchanged on
 later versions: the source struct is registered with its size, so a newer host
 reads only the fields it knows. On OBS 33.0.3 the log shows
