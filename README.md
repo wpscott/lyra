@@ -205,8 +205,7 @@ still empty. Those two paths keep a 4K panel under six milliseconds.
 
 - A GPU backend. Presentation is CPU rasterisation into a DIB: fine at 1280x300,
   not at 4K with a blurred background.
-- Vertical CJK layout: specified in [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md),
-  not built.
+- Vertical CJK layout for Chinese and Japanese: not built yet.
 - Apple Music needs `LYRA_APPLE_MEDIA_TOKEN`; nothing anonymous reaches its lyrics.
 - The renderer does not wrap a long line; it draws the line smaller to fit between
   the margins.
@@ -245,11 +244,9 @@ come from the OS.
 
 ## Lyric effects
 
-[docs/lyric-effects.md](docs/lyric-effects.md) surveys five lyric tools: YY 开播,
-Folia, LMP34, dsh-netease-lyrics, and the MoeKoe plugin set. Each idea lands in a
-table against this scene and renderer. The feathered wipe, the gradient fill,
-the glow, rounded panels, particles and a spectrum are built; glow costs about a
-doubled frame time because it is a ring of copies rather than a blur.
+The feathered wipe, the gradient fill, the glow, rounded panels, particles and a
+spectrum are built; glow costs about a doubled frame time because it is a ring of
+copies rather than a blur.
 
 Vertical (縦書き) layout is planned for Chinese and Japanese text. It accepts
 Han, kana, CJK punctuation and digits; a document containing Latin or Hangul
@@ -434,15 +431,22 @@ alpha, so the premultiplied canvas is un-premultiplied on the way in.
 
 ## Releasing
 
-`scripts/release.ps1` builds the workspace and writes two archives to `dist/`:
+`scripts/release.ps1` builds the workspace and writes three archives to `dist/`:
 
 - `lyra-<version>.zip`: `lyra_overlay.dll`, `lyra_overlay.lib`,
   `include/lyra_overlay.h` and the documents.
-- `lyra-obs-<version>.zip`: `lyra_obs.dll` in both layouts OBS accepts (the
-  `plugins/lyra_obs/` folder OBS 33 reads first, and the legacy
-  `obs-plugins/64bit/` one older versions read), with its labels, the style
-  packages and the same documents. The folder must be named after the module: OBS
-  looks for `plugins/<name>/<name>.dll`.
+- `lyra-obs-<version>-obs33.zip`: for OBS 33 and later. `lyra_obs.dll` sits in
+  `plugins/lyra_obs/` with the labels under `data/locale/` and the style
+  packages under `data/styles/`, beside the module. The folder must be named
+  after the module: OBS looks for `plugins/<name>/<name>.dll`.
+- `lyra-obs-<version>-obs32.zip`: for OBS 32 and earlier. `lyra_obs.dll` sits in
+  `obs-plugins/64bit/` with the labels under
+  `data/obs-plugins/lyra_obs/locale/` and the style packages under
+  `data/obs-plugins/lyra_obs/styles/`.
+
+Each OBS archive carries the plugin once, in the layout its OBS versions read,
+and the same documents as the overlay. Extract it at the OBS folder for a
+portable install, or at `%ProgramData%\obs-studio` for an installed one.
 
 The documents are the README in English and Chinese, the changelog, both licence files,
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and a `licenses` folder with those of
@@ -466,15 +470,9 @@ both versions.
 | Document | What it records |
 | --- | --- |
 | [docs/lyric-resolution.md](docs/lyric-resolution.md) | How five existing tools find the right lyric, and what this project does differently |
-| [docs/lyric-sources-review.md](docs/lyric-sources-review.md) | What each provider serves, what is gated, and the measurements behind both |
-| [docs/lyric-sources-plan.md](docs/lyric-sources-plan.md) | The plan those measurements produced, with its status |
 | [docs/player-memory.md](docs/player-memory.md) | Reading a playhead from KuGou and NetEase, and how permanent an address can be |
 | [docs/lyric-caching.md](docs/lyric-caching.md) | The two LRU caches, the parallel lookup, and how to repair a wrong match |
-| [docs/lyric-effects.md](docs/lyric-effects.md) | What five lyric tools draw, and what each of their ideas would cost here |
-| [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) | The effect milestones, including the vertical layout spec |
-| [docs/lyric-style-plan.md](docs/lyric-style-plan.md) | How third parties author their own lyric styles: what the references teach, packages, schema, ABI additions, milestones |
 | [docs/style-authoring.md](docs/style-authoring.md) | Writing a style package: every field, decorations, particles, the `lyra-style` validator |
-| [docs/obs-plugin-refactor.md](docs/obs-plugin-refactor.md) | Making the OBS plugin the ABI's reference integration: what it duplicates, the frame API it needs, the stages |
 | [CHANGELOG.md](CHANGELOG.md) | What each release contains |
 | [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) | The licences of the ported code |
 
@@ -502,14 +500,12 @@ because of it. Licences are the upstream ones.
 [tomakino/qrckit](https://github.com/tomakino/qrckit),
 [NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced),
 [UnblockNeteaseMusic](https://github.com/UnblockNeteaseMusic/server), read to
-see how they reach word-level lyrics and where the gate is. The findings are in
-[docs/lyric-sources-review.md](docs/lyric-sources-review.md); no code was taken.
+see how they reach word-level lyrics and where the gate is. No code was taken.
 
 ### Standards
 
-[JLReq](https://www.w3.org/TR/jlreq/) and
-[Clreq](https://www.w3.org/TR/clreq/) for CJK vertical typesetting, cited in
-[docs/lyric-effects-plan.md](docs/lyric-effects-plan.md).
+[JLReq](https://www.w3.org/TR/jlreq/) and [Clreq](https://www.w3.org/TR/clreq/)
+for CJK vertical typesetting.
 
 ## License
 

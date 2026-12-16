@@ -24,6 +24,14 @@
   a smaller frame they shrink with it, offsets included; a larger one keeps them at
   their size. Rose Garden names 1200 by 300, so in a new 600 by 300 source its
   garland and corsage are half as large and stay in the corners.
+- The OBS release is split into two archives: `lyra-obs-<version>-obs33.zip` for
+  OBS 33 and later (`plugins/lyra_obs/`), and `lyra-obs-<version>-obs32.zip` for
+  OBS 32 and earlier (`obs-plugins/64bit/` with its data under
+  `data/obs-plugins/lyra_obs/`). Each holds only its own layout, labels, styles
+  and documents; the old combined `lyra-obs-<version>.zip` is gone.
+- The finished plans and research notes are gone from `docs/`, along with the
+  images only they used. The style authoring guide and the technical notes for
+  resolution, caching and player memory remain.
 
 ## 1.2.0
 
@@ -255,8 +263,8 @@ Two consequences worth knowing before upgrading:
 - A style's `effects.emit` reaches the theme, and `Style::image_files()` gives the
   package's image order so the emit sprite shares the sprite table with the
   decorations. Both hosts load that list.
-- `styles/rose-garden` sheds petals on each line, which is the effect the plan's
-  floor table asked for: enough particles, enough opacity, enough speed to read.
+- `styles/rose-garden` sheds petals on each line, meeting the particle floor:
+  enough particles, enough opacity, enough speed to read.
 - 372 tests.
 
 ## 0.15.0

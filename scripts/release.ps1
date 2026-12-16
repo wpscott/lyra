@@ -1,16 +1,16 @@
-# Builds the two distributable archives.
+# Builds the distributable archives.
 #
 #   ./scripts/release.ps1                 # version from the workspace manifest
 #   ./scripts/release.ps1 -Version 0.2.0
 #   ./scripts/release.ps1 -Output target/trial   # somewhere else than dist
 #
-# The overlay zip holds the DLL, its import library and the C header. The OBS
-# zip holds the plugin twice: in the layout OBS 33 expects and in the legacy one
-# that older versions read. OBS loads the new location first and skips the legacy
-# copy, so carrying both is safe and keeps one archive working everywhere.
+# The overlay zip holds the DLL, its import library and the C header. The two OBS
+# zips hold the same plugin, each in a single layout:
+#   -obs33  for OBS 33 and later: plugins\lyra_obs\ with data beside the module
+#   -obs32  for OBS 32 and earlier: obs-plugins\64bit\ and data\obs-plugins\lyra_obs\
 #
-# Both carry THIRD-PARTY-NOTICES.md for the ported code, and the licences of the
-# crates their DLL links.
+# Every archive carries THIRD-PARTY-NOTICES.md for the ported code, and the
+# licences of the crates its DLL links.
 param(
     [string]$Version = "",
     [string]$Output = "dist"
@@ -70,13 +70,12 @@ try {
 
     $dist = [IO.Path]::Combine($root, $Output)
     $overlay = Join-Path $dist "lyra-$Version"
-    $obs = Join-Path $dist "lyra-obs-$Version"
-    Remove-Item -Recurse -Force $overlay, $obs -ErrorAction SilentlyContinue
+    $obs33 = Join-Path $dist "lyra-obs-$Version-obs33"
+    $obs32 = Join-Path $dist "lyra-obs-$Version-obs32"
+    # The staging folder of the old combined archive.
+    $combined = Join-Path $dist "lyra-obs-$Version"
+    Remove-Item -Recurse -Force $overlay, $obs33, $obs32, $combined -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path "$overlay\include" | Out-Null
-    # OBS looks for <plugin-folder>\<plugin-folder>.dll, so the folder has to be
-    # named after the module.
-    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyra_obs" | Out-Null
-    New-Item -ItemType Directory -Force -Path "$obs\obs-plugins\64bit" | Out-Null
 
     Copy-Item "target\release\lyra_overlay.dll" "$overlay\" -Force
     Copy-Item "target\release\lyra_overlay.dll.lib" "$overlay\lyra_overlay.lib" -Force
@@ -84,34 +83,40 @@ try {
     Copy-Item $documents $overlay -Force
     Copy-Licence "lyra-abi" $overlay
 
-    # OBS 33 and later: one folder per plugin, the module beside its data.
-    Copy-Item "target\release\lyra_obs.dll" "$obs\plugins\lyra_obs\" -Force
-    # OBS 32 and earlier, still honoured until 34.
-    Copy-Item "target\release\lyra_obs.dll" "$obs\obs-plugins\64bit\" -Force
+    # OBS 33 and later: one folder per plugin, with the module and all its data
+    # beside each other. OBS looks for <plugin-folder>\<plugin-folder>.dll, so
+    # the folder has to be named after the module.
+    $obs33Plugin = Join-Path $obs33 "plugins\lyra_obs"
+    New-Item -ItemType Directory -Force -Path "$obs33Plugin\data\locale", "$obs33Plugin\data\styles" | Out-Null
+    Copy-Item "target\release\lyra_obs.dll" "$obs33Plugin\" -Force
+    Copy-Item "crates\lyra-obs\data\locale\*.ini" "$obs33Plugin\data\locale\" -Force
+    Copy-Item "styles\*" "$obs33Plugin\data\styles\" -Recurse -Force
 
-    # Locale files travel with the plugin: the new layout reads them from the
-    # plugin folder, the legacy one from data\obs-plugins\<module>\locale.
-    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyra_obs\data\locale" | Out-Null
-    Copy-Item "crates\lyra-obs\data\locale\*.ini" "$obs\plugins\lyra_obs\data\locale\" -Force
-    # Style packages travel with the plugin too: the source's Style list reads
-    # them from data\styles, and the legacy layout from data\obs-plugins.
-    New-Item -ItemType Directory -Force -Path "$obs\plugins\lyra_obs\data\styles" | Out-Null
-    Copy-Item "styles\*" "$obs\plugins\lyra_obs\data\styles\" -Recurse -Force
-    New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyra_obs\styles" | Out-Null
-    Copy-Item "styles\*" "$obs\data\obs-plugins\lyra_obs\styles\" -Recurse -Force
-    New-Item -ItemType Directory -Force -Path "$obs\data\obs-plugins\lyra_obs\locale" | Out-Null
-    Copy-Item "crates\lyra-obs\data\locale\*.ini" "$obs\data\obs-plugins\lyra_obs\locale\" -Force
-    Copy-Item $documents $obs -Force
-    Copy-Licence "lyra-obs" $obs
+    # OBS 32 and earlier: the module under obs-plugins\64bit and its data under
+    # data\obs-plugins\<module>. Neither archive carries the other's layout.
+    $obs32Plugin = Join-Path $obs32 "data\obs-plugins\lyra_obs"
+    New-Item -ItemType Directory -Force -Path "$obs32\obs-plugins\64bit", "$obs32Plugin\locale", "$obs32Plugin\styles" | Out-Null
+    Copy-Item "target\release\lyra_obs.dll" "$obs32\obs-plugins\64bit\" -Force
+    Copy-Item "crates\lyra-obs\data\locale\*.ini" "$obs32Plugin\locale\" -Force
+    Copy-Item "styles\*" "$obs32Plugin\styles\" -Recurse -Force
+
+    foreach ($obs in $obs33, $obs32) {
+        Copy-Item $documents $obs -Force
+        Copy-Licence "lyra-obs" $obs
+    }
 
     $overlayZip = Join-Path $dist "lyra-$Version.zip"
-    $obsZip = Join-Path $dist "lyra-obs-$Version.zip"
-    Remove-Item $overlayZip, $obsZip -ErrorAction SilentlyContinue
+    $obs33Zip = Join-Path $dist "lyra-obs-$Version-obs33.zip"
+    $obs32Zip = Join-Path $dist "lyra-obs-$Version-obs32.zip"
+    # Remove the old combined archive as well, so only the split ones remain.
+    $combinedZip = Join-Path $dist "lyra-obs-$Version.zip"
+    Remove-Item $overlayZip, $obs33Zip, $obs32Zip, $combinedZip -ErrorAction SilentlyContinue
     Compress-Archive -Path "$overlay\*" -DestinationPath $overlayZip
     # The folders must sit at the archive root.
-    Compress-Archive -Path "$obs\*" -DestinationPath $obsZip
+    Compress-Archive -Path "$obs33\*" -DestinationPath $obs33Zip
+    Compress-Archive -Path "$obs32\*" -DestinationPath $obs32Zip
 
-    Get-ChildItem $dist -Filter "*.zip" | Select-Object Name, Length | Format-Table -AutoSize
+    Get-ChildItem $dist -Filter "*.zip" | Sort-Object Name | Select-Object Name, Length | Format-Table -AutoSize
 } finally {
     Pop-Location
 }
