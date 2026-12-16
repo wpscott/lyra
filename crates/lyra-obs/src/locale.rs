@@ -237,6 +237,30 @@ mod tests {
     }
 
     #[test]
+    fn source_names_follow_the_interface_language() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/locale");
+        let english = read_ini(&root.join("en-US.ini")).expect("en-US.ini ships with the plugin");
+        let chinese = read_ini(&root.join("zh-CN.ini")).expect("zh-CN.ini ships with the plugin");
+
+        assert_eq!(
+            english.get("OverlayName").map(String::as_str),
+            Some("Lyra Overlay")
+        );
+        assert_eq!(
+            english.get("SpectrumName").map(String::as_str),
+            Some("Lyra Spectrum")
+        );
+        assert_eq!(
+            chinese.get("OverlayName").map(String::as_str),
+            Some("Lyra 歌词叠加")
+        );
+        assert_eq!(
+            chinese.get("SpectrumName").map(String::as_str),
+            Some("Lyra 频谱")
+        );
+    }
+
+    #[test]
     fn an_unknown_key_falls_back_to_the_caller_text() {
         // The table is per-process; an absent key must not panic.
         assert!(lookup("DefinitelyNotAGeneratedKey").is_none());

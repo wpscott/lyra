@@ -42,6 +42,10 @@
   `%ProgramFiles%\obs-studio\`. The wizard is localized in English and Simplified
   Chinese and follows the Windows display language; `/LANG` overrides it and
   `/OBSROOT=` preselects a folder for unattended installs.
+- OBS shows the two sources in the plugin's interface language: `Lyra Overlay`
+  and `Lyra Spectrum` in English, `Lyra 歌词叠加` and `Lyra 频谱` in Simplified
+  Chinese. The language follows Windows and `LYRA_OBS_LANG` overrides it. The
+  internal source IDs do not change, so existing scenes keep their sources.
 
 ## 1.2.0
 

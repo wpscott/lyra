@@ -290,7 +290,7 @@ impl Inner {
 }
 
 unsafe extern "C" fn source_name(_data: *mut c_void) -> *const c_char {
-    NAME.as_ptr() as *const c_char
+    crate::locale::label("SpectrumName", NAME)
 }
 
 unsafe extern "C" fn source_create(settings: *mut c_void, _source: *mut c_void) -> *mut c_void {

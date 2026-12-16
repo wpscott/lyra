@@ -326,6 +326,12 @@ convention and the lifecycle are exercised across the DLL boundary.
 `lyra-obs` builds `lyra_obs.dll`, an OBS 30 source that renders the same
 `Scene` the overlay does.
 
+OBS names the two sources in its interface language. English shows **Lyra
+Overlay** and **Lyra Spectrum**; Simplified Chinese shows **Lyra 歌词叠加** and
+**Lyra 频谱**. The language follows Windows, and `LYRA_OBS_LANG` overrides it.
+The internal source IDs stay the same, so saved scenes keep their sources in
+either language.
+
 ### Installing the plugin
 
 For a normal installation, run `Lyra-OBS-Setup-<version>.exe` from the release

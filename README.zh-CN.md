@@ -212,6 +212,8 @@ lyra_set_sprite   lyra_render_frame  lyra_last_error
 
 `lyra-obs` 生成 `lyra_obs.dll`，这是一个 OBS 30 源插件，渲染与悬浮窗相同的 `Scene`。
 
+OBS 按界面语言显示这两个源的名称：英文界面显示 **Lyra Overlay** 和 **Lyra Spectrum**，简体中文界面显示 **Lyra 歌词叠加** 和 **Lyra 频谱**。语言跟随 Windows，也可以用 `LYRA_OBS_LANG` 覆盖。内部源 ID 保持不变，因此已有场景在任一种语言下都能保留原来的源。
+
 ### 安装插件
 
 普通安装直接运行发行版中的 `Lyra-OBS-Setup-<version>.exe` 并按向导操作。安装程序会自动找到已安装的 64 位 OBS Studio。便携版或安装在其他位置的 OBS，请浏览选择包含 `bin\64bit\obs64.exe` 的文件夹。安装程序从该可执行文件读取 OBS 版本，只安装对应版本会加载的布局：
