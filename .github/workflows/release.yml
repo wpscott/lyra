@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to rebuild and publish, for example v1.2.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OBS_VERSION: "33.0.3"
+  OBS_ZIP_SHA256: "18a68c325adbda6f6082d5281021a8d1e35a6432842800618e8690b71925c107"
+  INNO_VERSION: "7.1.0"
+  INNO_SETUP_URL: "https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe"
+  INNO_SETUP_SHA256: "0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f"
+
+jobs:
+  release:
+    name: Build and publish Windows x64 release
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Read and verify version
+        id: version
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($manifest -notmatch 'version\s*=\s*"([^"]+)"') {
+            throw 'cannot read the version from Cargo.toml'
+          }
+          $version = $matches[1]
+          $tag = ($env:TAG_NAME).Trim()
+          if ($tag -ne "v$version") {
+            throw "Tag '$tag' does not match Cargo.toml version '$version' (expected tag 'v$version')."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Building Lyra $version for $tag"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP "innosetup-${env:INNO_VERSION}-x64.exe"
+          curl.exe --location --fail --silent --show-error --retry 3 --retry-delay 5 --output $setup $env:INNO_SETUP_URL
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup download failed ($LASTEXITCODE)" }
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:INNO_SETUP_SHA256) { throw "Inno Setup SHA-256 mismatch: $hash" }
+          $result = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Inno Setup installation failed ($($result.ExitCode))" }
+          $paths = @(
+            "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe"
+          )
+          $iscc = $paths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) { throw 'ISCC.exe not found after installing Inno Setup' }
+          & $iscc --version
+
+      - name: Prepare OBS runtime and libobs import library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP "OBS-Studio-${env:OBS_VERSION}-Windows-x64.zip"
+          $url = "https://github.com/obsproject/obs-studio/releases/download/${env:OBS_VERSION}/OBS-Studio-${env:OBS_VERSION}-Windows-x64.zip"
+          curl.exe --location --fail --silent --show-error --retry 3 --retry-delay 5 --output $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "OBS Studio download failed ($LASTEXITCODE)" }
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:OBS_ZIP_SHA256) { throw "OBS Studio SHA-256 mismatch: $hash" }
+          $obs = Join-Path (Get-Location) 'target\obs-runtime'
+          Expand-Archive -LiteralPath $archive -DestinationPath $obs -Force
+          if (-not (Test-Path -LiteralPath (Join-Path $obs 'bin\64bit\obs.dll'))) {
+            throw 'obs.dll missing from the OBS Studio archive'
+          }
+          & ./scripts/make-obs-lib.ps1 -ObsDir $obs -OutDir (Join-Path (Get-Location) 'target\obs-sdk')
+          if (-not (Test-Path -LiteralPath 'target\obs-sdk\obs.lib')) { throw 'obs.lib was not generated' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $obs 'bin\64bit')
+
+      - name: Test workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --release --workspace
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed ($LASTEXITCODE)" }
+
+      - name: Build archives and OBS installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./scripts/release.ps1 -Version $env:VERSION
+
+      - name: Collect release assets
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = Join-Path $env:RUNNER_TEMP "lyra-release-$env:VERSION"
+          & ./scripts/collect-release.ps1 -Version $env:VERSION -Dist dist -ReleaseDir $assets
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lyra-${{ steps.version.outputs.version }}-windows-x64
+          path: ${{ runner.temp }}/lyra-release-${{ steps.version.outputs.version }}/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG_NAME: ${{ steps.version.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = Join-Path $env:RUNNER_TEMP "lyra-release-$env:VERSION"
+          $files = @(Get-ChildItem -LiteralPath $assets -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw 'no release assets collected' }
+          $ErrorActionPreference = 'Continue'
+          & gh release view $env:TAG_NAME *> $null
+          $releaseExists = $LASTEXITCODE -eq 0
+          $ErrorActionPreference = 'Stop'
+          if ($releaseExists) {
+            Write-Host "Uploading assets to existing release $env:TAG_NAME"
+            & gh release upload $env:TAG_NAME @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
+          } else {
+            Write-Host "Creating release $env:TAG_NAME"
+            & gh release create $env:TAG_NAME @files --title "Lyra $($env:VERSION)" --generate-notes --verify-tag
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
+          }
