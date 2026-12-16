@@ -326,6 +326,42 @@ convention and the lifecycle are exercised across the DLL boundary.
 `lyra-obs` builds `lyra_obs.dll`, an OBS 30 source that renders the same
 `Scene` the overlay does.
 
+### Installing the plugin
+
+For a normal installation, run `Lyra-OBS-Setup-<version>.exe` from the release
+and follow the wizard. It finds an installed 64-bit OBS Studio automatically.
+For a portable copy, or an OBS installed somewhere else, browse to the folder
+that contains `bin\64bit\obs64.exe`. The installer reads the OBS version from
+that executable and installs only the layout it loads:
+
+| OBS Studio | How to select it | Plugin files |
+| --- | --- | --- |
+| 33 or later, installed | automatic default | `%ProgramData%\obs-studio\plugins\lyra_obs\` |
+| 33 or later, portable | browse to the OBS folder | `<obs>\plugins\lyra_obs\` |
+| 30 to 32, installed | automatic detection or browse | `%ProgramFiles%\obs-studio\obs-plugins\64bit\lyra_obs.dll` and `%ProgramFiles%\obs-studio\data\obs-plugins\lyra_obs\` |
+| 30 to 32, portable | browse to the OBS folder | `<obs>\obs-plugins\64bit\lyra_obs.dll` and `<obs>\data\obs-plugins\lyra_obs\` |
+
+The installer asks for administrator rights. Close OBS before installing,
+upgrading or uninstalling. Run a newer installer over an older one to upgrade.
+To remove the plugin, uninstall **Lyra OBS Plugin** in Windows Settings under
+Installed apps (or run `unins000.exe` in the plugin's folder). The uninstaller
+removes the files it installed. It leaves custom style packages you added under
+`styles` and the lyric cache at `%LOCALAPPDATA%\lyra\obs\lyrics` in place.
+
+The wizard is available in English and Simplified Chinese and follows the
+Windows display language; `/LANG=english` or `/LANG=chinesesimplified` selects
+one explicitly. `/OBSROOT=<folder>` preselects an OBS folder for unattended
+installations, for example:
+
+```powershell
+Lyra-OBS-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OBSROOT="D:\OBS\obs-studio"
+```
+
+Windows SmartScreen may ask for confirmation because the release pipeline does
+not Authenticode-sign the installer yet. The release notes list its SHA-256.
+
+### Building the plugin
+
 ```powershell
 ./scripts/make-obs-lib.ps1      # import library from the installed obs.dll
 cargo build -p lyra-obs --release
@@ -431,7 +467,8 @@ alpha, so the premultiplied canvas is un-premultiplied on the way in.
 
 ## Releasing
 
-`scripts/release.ps1` builds the workspace and writes three archives to `dist/`:
+`scripts/release.ps1` builds the workspace and writes three archives and the
+OBS installer to `dist/`:
 
 - `lyra-<version>.zip`: `lyra_overlay.dll`, `lyra_overlay.lib`,
   `include/lyra_overlay.h` and the documents.
@@ -443,10 +480,22 @@ alpha, so the premultiplied canvas is un-premultiplied on the way in.
   `obs-plugins/64bit/` with the labels under
   `data/obs-plugins/lyra_obs/locale/` and the style packages under
   `data/obs-plugins/lyra_obs/styles/`.
+- `Lyra-OBS-Setup-<version>.exe`: the optional wizard for x64 OBS Studio 30 or
+  later. It carries both layouts, chooses between them from the selected OBS
+  version, and can install to an installed or portable copy. It includes English
+  and Simplified Chinese.
 
 Each OBS archive carries the plugin once, in the layout its OBS versions read,
-and the same documents as the overlay. Extract it at the OBS folder for a
-portable install, or at `%ProgramData%\obs-studio` for an installed one.
+and the same documents as the overlay. For OBS 33 or later, the archive goes at
+the OBS folder for a portable install, or at `%ProgramData%\obs-studio` for an
+installed one. For OBS 30 to 32, the archive goes at the OBS folder in both
+cases; an installed OBS 30 to 32 lives at `%ProgramFiles%\obs-studio`.
+
+`scripts/build-installer.ps1` compiles the installer from the staged OBS trees
+with [Inno Setup 7](https://www.innosetup.com/). `-Iscc <path>` selects a
+compiler outside the default install locations; `-Dist` reads staging from
+another folder. Inno Setup writes an unsigned executable, and maintainers can
+sign it afterward with their code-signing tool.
 
 The documents are the README in English and Chinese, the changelog, both licence files,
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and a `licenses` folder with those of

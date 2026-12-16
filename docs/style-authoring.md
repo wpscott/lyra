@@ -13,12 +13,14 @@ rosalinda/
   petal.png
 ```
 
-Drop the folder in one of two places and it appears in the OBS source's **Style**
-list, under the name of the folder:
+Drop the folder in the place that matches your OBS version and installation, and
+it appears in the OBS source's **Style** list under the name of the folder:
 
 ```text
-<obs>/plugins/lyra_obs/data/styles/rosalinda/      OBS 33 and later
-<obs>/data/obs-plugins/lyra_obs/styles/rosalinda/  OBS 32 and earlier
+%ProgramData%\obs-studio\plugins\lyra_obs\data\styles\rosalinda\           OBS 33+, installed
+<obs>\plugins\lyra_obs\data\styles\rosalinda\                             OBS 33+, portable
+%ProgramFiles%\obs-studio\data\obs-plugins\lyra_obs\styles\rosalinda\     OBS 30 to 32, installed
+<obs>\data\obs-plugins\lyra_obs\styles\rosalinda\                         OBS 30 to 32, portable
 ```
 
 A host program loads it with `lyra_set_style` instead, which takes the folder or the
