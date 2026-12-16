@@ -212,6 +212,29 @@ lyra_set_sprite   lyra_render_frame  lyra_last_error
 
 `lyra-obs` 生成 `lyra_obs.dll`，这是一个 OBS 30 源插件，渲染与悬浮窗相同的 `Scene`。
 
+### 安装插件
+
+普通安装直接运行发行版中的 `Lyra-OBS-Setup-<version>.exe` 并按向导操作。安装程序会自动找到已安装的 64 位 OBS Studio。便携版或安装在其他位置的 OBS，请浏览选择包含 `bin\64bit\obs64.exe` 的文件夹。安装程序从该可执行文件读取 OBS 版本，只安装对应版本会加载的布局：
+
+| OBS Studio | 如何选择 | 插件文件位置 |
+| --- | --- | --- |
+| 33 及更高版本，安装版 | 自动作为默认项 | `%ProgramData%\obs-studio\plugins\lyra_obs\` |
+| 33 及更高版本，便携版 | 浏览选择 OBS 文件夹 | `<obs>\plugins\lyra_obs\` |
+| 30 至 32，安装版 | 自动检测或浏览选择 | `%ProgramFiles%\obs-studio\obs-plugins\64bit\lyra_obs.dll` 和 `%ProgramFiles%\obs-studio\data\obs-plugins\lyra_obs\` |
+| 30 至 32，便携版 | 浏览选择 OBS 文件夹 | `<obs>\obs-plugins\64bit\lyra_obs.dll` 和 `<obs>\data\obs-plugins\lyra_obs\` |
+
+安装程序需要管理员权限。安装、升级或卸载前请先关闭 OBS。要升级，直接用较新的安装程序覆盖安装旧版本。要移除插件，请在 Windows“设置”的“已安装的应用”中卸载 **Lyra OBS Plugin**，或运行插件文件夹中的 `unins000.exe`。卸载程序只删除它安装的文件；你在 `styles` 下添加的自定义样式包，以及位于 `%LOCALAPPDATA%\lyra\obs\lyrics` 的歌词缓存都会保留。
+
+向导提供英文和简体中文，并跟随 Windows 显示语言；也可以用 `/LANG=english` 或 `/LANG=chinesesimplified` 明确指定。`/OBSROOT=<folder>` 可以为无人值守安装预选 OBS 文件夹，例如：
+
+```powershell
+Lyra-OBS-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OBSROOT="D:\OBS\obs-studio"
+```
+
+发布流程目前没有为安装程序进行 Authenticode 签名，因此 Windows SmartScreen 可能会要求确认；发行说明中列出了它的 SHA-256。
+
+### 构建插件
+
 ```powershell
 ./scripts/make-obs-lib.ps1      # 从已安装的 obs.dll 生成导入库
 cargo build -p lyra-obs --release
@@ -259,13 +282,16 @@ NoticeMissing="没有找到带时间轴的歌词"
 
 ## 发布
 
-`scripts/release.ps1` 构建整个工作区，并在 `dist/` 中写出三个压缩包：
+`scripts/release.ps1` 构建整个工作区，并在 `dist/` 中写出三个压缩包和 OBS 安装程序：
 
 - `lyra-<version>.zip`：`lyra_overlay.dll`、`lyra_overlay.lib`、`include/lyra_overlay.h` 和各文档。
 - `lyra-obs-<version>-obs33.zip`：用于 OBS 33 及更高版本。`lyra_obs.dll` 位于 `plugins/lyra_obs/`，界面翻译在同目录下的 `data/locale/`，样式包在 `data/styles/`。文件夹必须与模块同名：OBS 查找的是 `plugins/<name>/<name>.dll`。
 - `lyra-obs-<version>-obs32.zip`：用于 OBS 32 及更低版本。`lyra_obs.dll` 位于 `obs-plugins/64bit/`，界面翻译在 `data/obs-plugins/lyra_obs/locale/`，样式包在 `data/obs-plugins/lyra_obs/styles/`。
+- `Lyra-OBS-Setup-<version>.exe`：适用于 64 位 OBS Studio 30 及更高版本的可选向导。它内含两种目录布局，根据所选 OBS 的版本选用其中一种，可以安装到安装版或便携版。界面提供英文和简体中文。
 
-两个 OBS 压缩包各自只含一份插件，目录布局对应其适用的 OBS 版本，并附带与覆盖层压缩包相同的文档。便携版可解压到 OBS 目录，安装版可解压到 `%ProgramData%\obs-studio`。
+两个 OBS 压缩包各自只含一份插件，目录布局对应其适用的 OBS 版本，并附带与覆盖层压缩包相同的文档。OBS 33 及更高版本的压缩包，便携版解压到 OBS 目录，安装版解压到 `%ProgramData%\obs-studio`。OBS 30 至 32 的压缩包在两种情况下都解压到 OBS 目录；安装版 OBS 30 至 32 的目录是 `%ProgramFiles%\obs-studio`。
+
+`scripts/build-installer.ps1` 使用 [Inno Setup 7](https://www.innosetup.com/) 从暂存的 OBS 文件树编译安装程序。`-Iscc <path>` 可以指定默认安装位置以外的编译器，`-Dist` 可以指定另一处暂存目录。Inno Setup 生成未签名的可执行文件；维护者可以在编译完成后用自己的代码签名工具为它签名。
 
 文档包括中英文 README、更新日志、两份许可证文件、[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，以及 `licenses` 文件夹，其中是链接进 DLL 的各个 crate 的许可证。如果某个 crate 没有许可证文件，脚本就会停止。`-Output target/trial` 可以把结果写到 `dist/` 以外的位置。
 

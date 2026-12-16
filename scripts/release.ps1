@@ -11,6 +11,9 @@
 #
 # Every archive carries THIRD-PARTY-NOTICES.md for the ported code, and the
 # licences of the crates its DLL links.
+#
+# The staged OBS trees also feed build-installer.ps1, which writes the
+# Lyra-OBS-Setup-<version>.exe installer beside the archives.
 param(
     [string]$Version = "",
     [string]$Output = "dist"
@@ -116,7 +119,10 @@ try {
     Compress-Archive -Path "$obs33\*" -DestinationPath $obs33Zip
     Compress-Archive -Path "$obs32\*" -DestinationPath $obs32Zip
 
-    Get-ChildItem $dist -Filter "*.zip" | Sort-Object Name | Select-Object Name, Length | Format-Table -AutoSize
+    & (Join-Path $PSScriptRoot "build-installer.ps1") -Version $Version -Dist $dist
+    Get-ChildItem $dist -File |
+        Where-Object { $_.Name -like "lyra-*.zip" -or $_.Name -like "Lyra-OBS-Setup-*.exe" } |
+        Sort-Object Name | Select-Object Name, Length | Format-Table -AutoSize
 } finally {
     Pop-Location
 }

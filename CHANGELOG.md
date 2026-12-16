@@ -32,6 +32,16 @@
 - The finished plans and research notes are gone from `docs/`, along with the
   images only they used. The style authoring guide and the technical notes for
   resolution, caching and player memory remain.
+- An optional OBS installer, `Lyra-OBS-Setup-<version>.exe`, detects an installed
+  OBS or accepts a portable folder, reads the version from `obs64.exe` and
+  installs the matching layout. It registers an uninstaller for Windows Settings,
+  refuses to run while OBS is open, removes an older legacy DLL when migrating
+  OBS 33 to the new layout, and leaves user-added styles and the lyric cache in
+  place. Installed OBS 33 uses `%ProgramData%\obs-studio\plugins\lyra_obs\`;
+  installed OBS 30 to 32 keeps the DLL and data under
+  `%ProgramFiles%\obs-studio\`. The wizard is localized in English and Simplified
+  Chinese and follows the Windows display language; `/LANG` overrides it and
+  `/OBSROOT=` preselects a folder for unattended installs.
 
 ## 1.2.0
 
