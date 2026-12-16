@@ -769,7 +769,7 @@ unsafe fn lock_source(data: *mut c_void) -> Option<std::sync::MutexGuard<'static
 }
 
 unsafe extern "C" fn source_name(_type_data: *mut c_void) -> *const c_char {
-    NAME.as_ptr() as *const c_char
+    locale::label("OverlayName", NAME)
 }
 
 unsafe extern "C" fn source_create(settings: *mut c_void, _source: *mut c_void) -> *mut c_void {
