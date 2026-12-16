@@ -1628,7 +1628,7 @@ impl<'a> Builder<'a> {
             let colour = colour.with_alpha((self.theme.glow * 0.25).clamp(0.0, 1.0) * alpha);
             let radius = (size * 0.09).max(1.0);
             // Two rings fade the halo out instead of drawing one band; a real
-            // blur pass would be cheaper, and is what the plan wants next.
+            // blur pass would be cheaper and is the next step for this path.
             let rings = [
                 (ring_offsets(radius * 2.0), 0.4),
                 (ring_offsets(radius), 1.0),

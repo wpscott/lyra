@@ -151,8 +151,8 @@ particle `sprite` below.
 
 The burst starts with the line and is deterministic: the same song position always
 gives the same picture. The particles are square, fade out over their lifetime and do
-not turn. The plan's floor table is worth following: fewer than
-about twenty particles at under a third opacity disappears on real footage.
+not turn. The values above start from a visible floor: fewer than about twenty
+particles at under a third opacity disappear on real footage.
 
 ## Checking before you share
 

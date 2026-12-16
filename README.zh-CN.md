@@ -143,7 +143,7 @@ cargo run -p lyra-smtc --bin smtc-probe -- --seconds 20
 ## 尚未实现的功能与已知限制
 
 - GPU 后端。目前由 CPU 光栅化到 DIB 再呈现：1280x300 时没有问题，4K 加模糊背景时则不行。
-- 中日韩竖排：规格写在 [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) 中，尚未实现。
+- 中日韩竖排：尚未实现。
 - Apple Music 需要 `LYRA_APPLE_MEDIA_TOKEN`；匿名方式无法取得它的歌词。
 - 过长的行不会换行，而是缩小字号，放进左右边距之间。
 - 文字逐字符绘制，既不做字形整形（shaping），也不做重新排序，因此阿拉伯文、希伯来文和印度系文字显示不正确。
@@ -163,7 +163,7 @@ cargo run -p lyra-smtc --bin smtc-probe -- --seconds 20
 
 ## 歌词特效
 
-[docs/lyric-effects.md](docs/lyric-effects.md) 调研了五个歌词工具：YY 开播、Folia、LMP34、dsh-netease-lyrics 和 MoeKoe 插件集，并把每个想法列进一张表，与本项目的场景和渲染器对照。羽化染色、渐变填充、发光、圆角面板、粒子和频谱已经实现；发光会使每帧耗时增加约一倍，因为它是一圈副本，而不是模糊。
+羽化染色、渐变填充、发光、圆角面板、粒子和频谱已经实现；发光会使每帧耗时增加约一倍，因为它是一圈副本，而不是模糊。
 
 计划为中文和日文提供竖排（縦書き）布局。它接受汉字、假名、中日韩标点和数字；含有拉丁字母或谚文的歌词则横排显示，因为竖排中的拉丁字母需要旋转，而渲染器还没有这个能力。
 
@@ -259,10 +259,13 @@ NoticeMissing="没有找到带时间轴的歌词"
 
 ## 发布
 
-`scripts/release.ps1` 构建整个工作区，并在 `dist/` 中写出两个压缩包：
+`scripts/release.ps1` 构建整个工作区，并在 `dist/` 中写出三个压缩包：
 
 - `lyra-<version>.zip`：`lyra_overlay.dll`、`lyra_overlay.lib`、`include/lyra_overlay.h` 和各文档。
-- `lyra-obs-<version>.zip`：按 OBS 接受的两种目录布局各放一份 `lyra_obs.dll`（OBS 33 优先读取的 `plugins/lyra_obs/` 文件夹，以及旧版本读取的传统 `obs-plugins/64bit/`），并附带界面翻译、样式包和同样的文档。文件夹必须与模块同名：OBS 查找的是 `plugins/<name>/<name>.dll`。
+- `lyra-obs-<version>-obs33.zip`：用于 OBS 33 及更高版本。`lyra_obs.dll` 位于 `plugins/lyra_obs/`，界面翻译在同目录下的 `data/locale/`，样式包在 `data/styles/`。文件夹必须与模块同名：OBS 查找的是 `plugins/<name>/<name>.dll`。
+- `lyra-obs-<version>-obs32.zip`：用于 OBS 32 及更低版本。`lyra_obs.dll` 位于 `obs-plugins/64bit/`，界面翻译在 `data/obs-plugins/lyra_obs/locale/`，样式包在 `data/obs-plugins/lyra_obs/styles/`。
+
+两个 OBS 压缩包各自只含一份插件，目录布局对应其适用的 OBS 版本，并附带与覆盖层压缩包相同的文档。便携版可解压到 OBS 目录，安装版可解压到 `%ProgramData%\obs-studio`。
 
 文档包括中英文 README、更新日志、两份许可证文件、[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，以及 `licenses` 文件夹，其中是链接进 DLL 的各个 crate 的许可证。如果某个 crate 没有许可证文件，脚本就会停止。`-Output target/trial` 可以把结果写到 `dist/` 以外的位置。
 
@@ -279,15 +282,9 @@ OBS 插件针对 30.0.0 的 libobs ABI 构建，无需改动即可在更高版�
 | 文档 | 内容 |
 | --- | --- |
 | [docs/lyric-resolution.md](docs/lyric-resolution.md) | 五个现有工具如何找到正确的歌词，以及本项目的做法有何不同 |
-| [docs/lyric-sources-review.md](docs/lyric-sources-review.md) | 各提供方能给出什么、哪些受到限制，以及支撑这两点的实测数据 |
-| [docs/lyric-sources-plan.md](docs/lyric-sources-plan.md) | 根据这些实测制定的计划及其进展 |
 | [docs/player-memory.md](docs/player-memory.md) | 从酷狗音乐和网易云音乐读取播放进度，以及一个地址能有多持久 |
 | [docs/lyric-caching.md](docs/lyric-caching.md) | 两个 LRU 缓存、并行查找，以及如何修复错误的匹配 |
-| [docs/lyric-effects.md](docs/lyric-effects.md) | 五个歌词工具画了什么，以及在这里实现每个想法的代价 |
-| [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) | 特效的里程碑，包括竖排布局的规格 |
-| [docs/lyric-style-plan.md](docs/lyric-style-plan.md) | 第三方如何制作自己的歌词样式：从参考项目学到的东西、样式包、schema、ABI 新增内容、里程碑 |
 | [docs/style-authoring.md](docs/style-authoring.md) | 编写样式包：每个字段、装饰、粒子，以及 `lyra-style` 校验工具 |
-| [docs/obs-plugin-refactor.md](docs/obs-plugin-refactor.md) | 让 OBS 插件成为 ABI 的参考集成：它重复了哪些内容、需要怎样的帧 API、分哪些阶段 |
 | [CHANGELOG.md](CHANGELOG.md) | 每个版本包含的内容 |
 | [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) | 移植代码的许可证 |
 
@@ -307,11 +304,11 @@ OBS 插件针对 30.0.0 的 libobs ABI 构建，无需改动即可在更高版�
 
 ### 仅作研究、未复制代码
 
-[163MusicLyrics](https://github.com/jitwxs/163MusicLyrics)、[VutronMusic](https://github.com/stark81/VutronMusic)、[xmcp/QRCD](https://github.com/xmcp/QRCD) 和 [MC-dusk/QRCD_M](https://github.com/MC-dusk/QRCD_M)、[tomakino/qrckit](https://github.com/tomakino/qrckit)、[NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)、[UnblockNeteaseMusic](https://github.com/UnblockNeteaseMusic/server)：研究它们如何取得逐字歌词，以及限制设在哪里。结论见 [docs/lyric-sources-review.md](docs/lyric-sources-review.md)；没有取用任何代码。
+[163MusicLyrics](https://github.com/jitwxs/163MusicLyrics)、[VutronMusic](https://github.com/stark81/VutronMusic)、[xmcp/QRCD](https://github.com/xmcp/QRCD) 和 [MC-dusk/QRCD_M](https://github.com/MC-dusk/QRCD_M)、[tomakino/qrckit](https://github.com/tomakino/qrckit)、[NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)、[UnblockNeteaseMusic](https://github.com/UnblockNeteaseMusic/server)：研究它们如何取得逐字歌词，以及限制设在哪里。没有取用任何代码。
 
 ### 标准
 
-中日韩竖排参考 [JLReq](https://www.w3.org/TR/jlreq/) 和 [Clreq](https://www.w3.org/TR/clreq/)，在 [docs/lyric-effects-plan.md](docs/lyric-effects-plan.md) 中引用。
+中日韩竖排参考 [JLReq](https://www.w3.org/TR/jlreq/) 和 [Clreq](https://www.w3.org/TR/clreq/)。
 
 ## 许可证
 
