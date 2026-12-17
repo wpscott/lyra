@@ -52,14 +52,31 @@ const EXPORTS: [&str; 15] = [
     "lyra_set_sprite",
 ];
 
-/// The DLL that Cargo built for this very run, next to the test program. One under
-/// the workspace's `target` may be left over from another profile or folder.
+/// Finds the DLL Cargo built for this profile. Cargo places it either beside
+/// the integration test (`deps/`) or in a sibling `build/lyra-abi/<hash>/out`
+/// folder; this checks both.
 fn dll_path() -> PathBuf {
-    let path = std::env::current_exe()
-        .unwrap()
-        .with_file_name("lyra_overlay.dll");
-    assert!(path.exists(), "{} was not built", path.display());
-    path
+    let exe = std::env::current_exe().unwrap();
+    let beside = exe.with_file_name("lyra_overlay.dll");
+    if beside.is_file() {
+        return beside;
+    }
+    let package_build = exe.parent().unwrap().parent().unwrap().parent().unwrap();
+    std::fs::read_dir(package_build)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", package_build.display()))
+        .filter_map(|entry| {
+            let path = entry.ok()?.path().join("out").join("lyra_overlay.dll");
+            let changed = path.metadata().ok()?.modified().ok()?;
+            Some((changed, path))
+        })
+        .max_by_key(|(changed, _)| *changed)
+        .map(|(_, path)| path)
+        .unwrap_or_else(|| {
+            panic!(
+                "lyra_overlay.dll was not built under {}",
+                package_build.display()
+            )
+        })
 }
 
 fn symbol(module: windows::Win32::Foundation::HMODULE, name: &str) -> *const c_void {
