@@ -201,7 +201,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "lyra-abi"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "lyra-clock",
  "lyra-model",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "lyra-cli"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "lyra-clock",
  "lyra-model",
@@ -228,11 +228,11 @@ dependencies = [
 
 [[package]]
 name = "lyra-clock"
-version = "1.4.0"
+version = "1.5.0"
 
 [[package]]
 name = "lyra-demo"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "lyra-clock",
  "lyra-model",
@@ -248,18 +248,18 @@ dependencies = [
 
 [[package]]
 name = "lyra-host"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "lyra-model"
-version = "1.4.0"
+version = "1.5.0"
 
 [[package]]
 name = "lyra-obs"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "lyra-clock",
  "lyra-model",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "lyra-parse"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "flate2",
  "lyra-model",
@@ -283,14 +283,14 @@ dependencies = [
 
 [[package]]
 name = "lyra-players"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "lyra-render"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "lyra-resolve"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "aes",
  "lyra-model",
@@ -314,14 +314,14 @@ dependencies = [
 
 [[package]]
 name = "lyra-scene"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "lyra-model",
 ]
 
 [[package]]
 name = "lyra-smtc"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "lyra-clock",
  "lyra-model",
@@ -331,11 +331,11 @@ dependencies = [
 
 [[package]]
 name = "lyra-spectrum"
-version = "1.4.0"
+version = "1.5.0"
 
 [[package]]
 name = "lyra-style"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "lyra-scene",
  "serde_json",

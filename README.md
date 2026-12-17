@@ -385,7 +385,7 @@ one explicitly. `/OBSROOT=<folder>` preselects an OBS folder for unattended
 installations, for example:
 
 ```powershell
-Lyra-OBS-Setup-1.4.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OBSROOT="D:\OBS\obs-studio"
+Lyra-OBS-Setup-1.5.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OBSROOT="D:\OBS\obs-studio"
 ```
 
 The installer is not Authenticode-signed, so Windows SmartScreen may ask for
@@ -548,7 +548,7 @@ crate has none. `-Output target/trial` writes somewhere other than `dist/`.
 
 ### GitHub Actions release
 
-Pushing a version tag such as `v1.4.0` starts `.github/workflows/release.yml` on
+Pushing a version tag such as `v1.5.0` starts `.github/workflows/release.yml` on
 a `windows-latest` runner and publishes a GitHub Release. To rebuild an existing
 tag, open Actions, select **Release**, choose **Run workflow**, and enter that
 tag. The workflow fails when the tag differs from `v<version>` in `Cargo.toml`.

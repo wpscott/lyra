@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.5.0
+
+Lyra 1.5.0 brings transparent overlays to every shipped style, six new Minimal
+packages, and OBS dialog defaults that follow the selected package.
+
+### Transparent overlays in OBS
+
+- The dialog defaults for font, palette, outline and background come from the
+  selected style package. Manual edits take priority over those defaults and
+  survive a change of package.
+- *Reset font, colours, outline and background* restores the current package's
+  appearance while keeping the selected style, dimensions, lyric offset and
+  writing direction. OBS's *Defaults* resets the whole source.
+- *Transparent background* hides the panel, its border and artwork for every
+  package while keeping decoration slots, particles, flight, transforms, audio
+  response and spectrum meters.
+- Packages can supply a `transparent` block with outline and secondary text
+  colours for contrast over video. `transparent_size_px` on a decoration sets
+  its size while the panel is hidden. Manual colour and outline edits override
+  these package values.
+
+### Styles and gallery
+
+- Clear Voice, Inkstone, Sunprint, Star Thread, Petal Post and Mint Signal join
+  the gallery as six Minimal packages designed for overlays on footage.
+- The gallery previews 30 styles with music, including transparent native
+  renders for every style and 22 vertical layouts.
+- **Transparent background** (**T**) compares any style over a grid, dark or
+  light surface. **Your image** or a dropped picture previews the overlay on a
+  local picture for both the player and thumbnails; reloading clears it.
+
 ## 1.4.0
 
 Lyra 1.4.0 contains vertical Japanese and Chinese layout, animated and
