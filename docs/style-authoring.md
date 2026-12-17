@@ -122,7 +122,8 @@ Perseid uses `"transparent_size_px": [1420, 83]` for its sky so the faded
 ends stay outside the preview. Omit the field
 to keep the original size. The artwork itself retains its own alpha.
 
-Open the [gallery with transparency on](demo/index.html#transparent).
+Expand **Transparent versions** in the [style gallery](demo/README.md)
+or open the [local player with transparency on](demo/index.html#transparent).
 Use **Transparent background** (**T**) to compare any style with its original
 preview. Choose **Your image** or drop a picture onto the player to change the
 background for the player and thumbnails together. The picture stays local

@@ -2,11 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Open the [style gallery](docs/demo/index.html) locally to preview 30 lyric
-styles with music. The gallery includes 22 vertical layouts and works offline.
-Toggle **Transparent background** (**T**) for any style. Click **Your image**
-or drop a picture onto the player to preview it behind the lyrics and thumbnails.
-The picture stays in your browser until you remove it or reload the page.
+Browse [the animated style gallery](docs/demo/README.md) on GitHub for 30 lyric
+styles, 22 vertical layouts and transparent previews. Use the
+[local player](docs/demo/README.md#local-player) for music and custom backgrounds.
 
 Lyra renders time-synced lyrics on Windows. It reads playback state from the
 system media session (SMTC) instead of from a player plugin. One core serves two
