@@ -26,6 +26,8 @@ use crate::obs::*;
 use crate::spectrum::Meter;
 use crate::{locale, style::Package};
 
+mod appearance;
+
 const ID: &[u8] = b"lyra_overlay_source\0";
 const NAME: &[u8] = b"Lyra Overlay\0";
 const KEY_WIDTH: &[u8] = b"width\0";
@@ -79,14 +81,16 @@ const KEY_ACCENT: &[u8] = b"accent\0";
 const KEY_TRANSPARENT: &[u8] = b"transparent\0";
 const KEY_ART_BACKDROP: &[u8] = b"art_backdrop\0";
 const DESC_ART_BACKDROP: &[u8] = b"Show the artwork as background\0";
-const DESC_TRANSPARENT: &[u8] = b"Transparent background (no panel, no artwork)\0";
+const DESC_TRANSPARENT: &[u8] = b"Transparent background (keep decorations and animations)\0";
 const KEY_BACKGROUND: &[u8] = b"background\0";
 /// The folder name of the package. A place in the list would mean another package
 /// as soon as one is added or removed.
 const KEY_STYLE: &[u8] = b"style_package\0";
-const DESC_BACKGROUND: &[u8] = b"Background colour (hidden behind the artwork)\0";
+const DESC_BACKGROUND: &[u8] = b"Background colour (fallback when artwork is unavailable)\0";
 const DESC_ACCENT: &[u8] = b"Take the sung colour from the artwork\0";
-const DESC_STYLE: &[u8] = b"Style package (colours, panel, stroke, gradient and decorations)\0";
+const DESC_STYLE: &[u8] = b"Style package\0";
+const KEY_RESTORE: &[u8] = b"restore_appearance\0";
+const DESC_RESTORE: &[u8] = b"Reset font, colours, outline and background\0";
 const KEY_VERTICAL: &[u8] = b"vertical\0";
 const DESC_VERTICAL: &[u8] = b"Vertical CJK text (Chinese and Japanese)\0";
 
@@ -118,6 +122,8 @@ static INFO: SyncInfo = SyncInfo(ObsSourceInfo {
 /// the state lives behind a mutex: `update` arrives on the UI thread while
 /// `video_tick` and `video_render` arrive on the graphics thread.
 struct Source {
+    /// The OBS source that owns this data. The reset button reads its live settings.
+    owner: *mut c_void,
     inner: std::sync::Mutex<Inner>,
 }
 
@@ -520,17 +526,13 @@ impl Inner {
     /// the user changed count; the defaults would paint over all of it.
     unsafe fn apply_look(&mut self, settings: *mut c_void, package: Option<&(Style, PathBuf)>) {
         let style = package.map(|(style, _)| style);
-        let counts = |key: &[u8]| {
-            style.is_none() || obs_data_has_user_value(settings, key.as_ptr() as *const c_char)
-        };
+        let counts = |key: &[u8]| obs_data_has_user_value(settings, key.as_ptr().cast());
         let colour = |key: &[u8], fallback: i64| {
             crate::color::from_bgr(read_int_raw(settings, key, fallback))
         };
 
-        let mut theme = base_theme(self.height);
-        if let Some(style) = style {
-            style.apply_to(&mut theme);
-        }
+        let mut theme = appearance::theme(self.height, style);
+        let transparent = appearance::apply_transparency(settings, style, &mut theme);
         if counts(KEY_VERTICAL) {
             theme.writing_mode = if read_bool(settings, KEY_VERTICAL) {
                 WritingMode::Vertical
@@ -582,16 +584,31 @@ impl Inner {
             }
         }
 
-        // Behind the words there is nothing, the cover, or a panel. A package
-        // says which panel unless the user worked the switch.
-        let switched = counts(KEY_TRANSPARENT);
-        let transparent = switched && read_bool(settings, KEY_TRANSPARENT);
-        theme.artwork = switched && !transparent && read_bool(settings, KEY_ART_BACKDROP);
+        // Decorations, particles and meters have their own layers. Changing
+        // the background must never drop or renumber a sprite.
+        let panel = appearance::panel(&theme);
+        theme.artwork = !transparent
+            && if counts(KEY_ART_BACKDROP) {
+                read_bool(settings, KEY_ART_BACKDROP)
+            } else {
+                panel.is_none()
+            };
         self.background = None;
         if transparent {
             theme.backdrop = None;
-        } else if switched && (theme.backdrop.is_none() || counts(KEY_BACKGROUND)) {
-            self.background = Some(colour(KEY_BACKGROUND, DEFAULT_BACKGROUND));
+            if let Some(style) = style {
+                for (sprite, decoration) in theme.decorations.iter_mut().zip(&style.decorations) {
+                    if let Some(size) = decoration.transparent_size_px {
+                        sprite.size_px = size;
+                    }
+                }
+            }
+        } else {
+            self.background = Some(if counts(KEY_BACKGROUND) {
+                colour(KEY_BACKGROUND, DEFAULT_BACKGROUND)
+            } else {
+                panel.unwrap_or_else(|| crate::color::from_bgr(DEFAULT_BACKGROUND))
+            });
         }
 
         self.accent = read_bool(settings, KEY_ACCENT);
@@ -793,13 +810,14 @@ unsafe extern "C" fn source_name(_type_data: *mut c_void) -> *const c_char {
     locale::label("OverlayName", NAME)
 }
 
-unsafe extern "C" fn source_create(settings: *mut c_void, _source: *mut c_void) -> *mut c_void {
+unsafe extern "C" fn source_create(settings: *mut c_void, source: *mut c_void) -> *mut c_void {
     guarded("creating the overlay", std::ptr::null_mut(), || {
         let width = read_int(settings, KEY_WIDTH, DEFAULT_WIDTH) as u32;
         let height = read_int(settings, KEY_HEIGHT, DEFAULT_HEIGHT) as u32;
         let mut inner = Inner::new(width.clamp(64, 7680), height.clamp(64, 4320));
         inner.apply_settings(settings);
         Box::into_raw(Box::new(Source {
+            owner: source,
             inner: std::sync::Mutex::new(inner),
         })) as *mut c_void
     })
@@ -855,51 +873,7 @@ unsafe fn set_defaults(settings: *mut c_void) {
         KEY_STYLE.as_ptr() as *const c_char,
         EMPTY.as_ptr() as *const c_char,
     );
-    let font = obs_data_create();
-    if !font.is_null() {
-        obs_data_set_string(
-            font,
-            FONT_FACE.as_ptr() as *const c_char,
-            EMPTY.as_ptr() as *const c_char,
-        );
-        obs_data_set_int(font, FONT_SIZE.as_ptr() as *const c_char, 0);
-        obs_data_set_string(
-            font,
-            FONT_STYLE.as_ptr() as *const c_char,
-            b"Regular\0".as_ptr() as *const c_char,
-        );
-        obs_data_set_int(font, FONT_FLAGS.as_ptr() as *const c_char, 0);
-        obs_data_set_default_obj(settings, KEY_FONT_SPEC.as_ptr() as *const c_char, font);
-        obs_data_release(font);
-    }
-    obs_data_set_default_int(settings, KEY_SUNG.as_ptr() as *const c_char, DEFAULT_SUNG);
-    obs_data_set_default_int(
-        settings,
-        KEY_UNSUNG.as_ptr() as *const c_char,
-        DEFAULT_UNSUNG,
-    );
-    obs_data_set_default_int(settings, KEY_IDLE.as_ptr() as *const c_char, DEFAULT_IDLE);
-    obs_data_set_default_bool(settings, KEY_OUTLINE.as_ptr() as *const c_char, false);
-    obs_data_set_default_int(
-        settings,
-        KEY_OUTLINE_PX.as_ptr() as *const c_char,
-        DEFAULT_OUTLINE_PX,
-    );
-    obs_data_set_default_int(
-        settings,
-        KEY_OUTLINE_COLOUR.as_ptr() as *const c_char,
-        DEFAULT_OUTLINE_COLOUR,
-    );
-
-    obs_data_set_default_bool(settings, KEY_ACCENT.as_ptr() as *const c_char, false);
-    obs_data_set_default_bool(settings, KEY_ART_BACKDROP.as_ptr() as *const c_char, true);
-    obs_data_set_default_bool(settings, KEY_TRANSPARENT.as_ptr() as *const c_char, true);
-    obs_data_set_default_int(
-        settings,
-        KEY_BACKGROUND.as_ptr() as *const c_char,
-        DEFAULT_BACKGROUND,
-    );
-    obs_data_set_default_bool(settings, KEY_VERTICAL.as_ptr() as *const c_char, false);
+    appearance::defaults(settings, None);
 }
 
 unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
@@ -934,17 +908,28 @@ unsafe fn properties(data: *mut c_void) -> *mut c_void {
         5000,
         10,
     );
+    // Style packages found under the plugin's data directory.
+    let style = obs_properties_add_list(
+        props,
+        KEY_STYLE.as_ptr() as *const c_char,
+        locale::label("Style", DESC_STYLE),
+        OBS_COMBO_TYPE_LIST,
+        OBS_COMBO_FORMAT_STRING,
+    );
+    offer_packages(style, &crate::style::packages());
+    obs_property_set_modified_callback(style, appearance::style_changed);
+    let _ = obs_properties_add_bool(
+        props,
+        KEY_VERTICAL.as_ptr() as *const c_char,
+        locale::label("VerticalText", DESC_VERTICAL),
+    );
+
     // OBS supplies its own font dialog, so face, size, weight and slant all
     // come from one control the user already knows.
     let _ = obs_properties_add_font(
         props,
         KEY_FONT_SPEC.as_ptr() as *const c_char,
         locale::label("Font", DESC_FONT_SPEC),
-    );
-    let _ = obs_properties_add_bool(
-        props,
-        KEY_VERTICAL.as_ptr() as *const c_char,
-        locale::label("VerticalText", DESC_VERTICAL),
     );
     let _ = obs_properties_add_color(
         props,
@@ -969,11 +954,12 @@ unsafe fn properties(data: *mut c_void) -> *mut c_void {
         locale::label("IdleColour", DESC_IDLE),
     );
     // A stroke around the letters, set the way OBS's own text source sets one.
-    let _ = obs_properties_add_bool(
+    let outline = obs_properties_add_bool(
         props,
         KEY_OUTLINE.as_ptr() as *const c_char,
         locale::label("Outline", DESC_OUTLINE),
     );
+    obs_property_set_modified_callback(outline, appearance::toggle);
     let _ = obs_properties_add_int(
         props,
         KEY_OUTLINE_PX.as_ptr() as *const c_char,
@@ -987,30 +973,29 @@ unsafe fn properties(data: *mut c_void) -> *mut c_void {
         KEY_OUTLINE_COLOUR.as_ptr() as *const c_char,
         locale::label("OutlineColour", DESC_OUTLINE_COLOUR),
     );
+    let transparent = obs_properties_add_bool(
+        props,
+        KEY_TRANSPARENT.as_ptr() as *const c_char,
+        locale::label("TransparentBackground", DESC_TRANSPARENT),
+    );
+    obs_property_set_modified_callback(transparent, appearance::style_changed);
     let _ = obs_properties_add_bool(
         props,
         KEY_ART_BACKDROP.as_ptr() as *const c_char,
         locale::label("ArtworkBackdrop", DESC_ART_BACKDROP),
-    );
-    let _ = obs_properties_add_bool(
-        props,
-        KEY_TRANSPARENT.as_ptr() as *const c_char,
-        locale::label("TransparentBackground", DESC_TRANSPARENT),
     );
     let _ = obs_properties_add_color(
         props,
         KEY_BACKGROUND.as_ptr() as *const c_char,
         locale::label("BackgroundColour", DESC_BACKGROUND),
     );
-    // Style packages found under the plugin's data directory.
-    let style = obs_properties_add_list(
+    let _ = obs_properties_add_button2(
         props,
-        KEY_STYLE.as_ptr() as *const c_char,
-        locale::label("Style", DESC_STYLE),
-        OBS_COMBO_TYPE_LIST,
-        OBS_COMBO_FORMAT_STRING,
+        KEY_RESTORE.as_ptr().cast(),
+        locale::label("RestoreAppearance", DESC_RESTORE),
+        appearance::restore,
+        data,
     );
-    offer_packages(style, &crate::style::packages());
 
     // Repair buttons: a wrong match has to be removable from the dialog the
     // user already has open, not from a command line while OBS keeps running.
@@ -1831,6 +1816,175 @@ mod tests {
     }
 
     #[test]
+    fn every_package_can_hide_and_restore_its_panel_without_losing_effects() {
+        log::tests::listen();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../styles");
+        for package in crate::style::packages_in(&root) {
+            let name = &package.name;
+            let selected = shipped(name);
+            let style = &selected.0;
+            let mut inner = Inner::new(600, 160);
+            let settings = Settings::new()
+                .bool(KEY_TRANSPARENT, true)
+                .bool(KEY_ART_BACKDROP, true);
+            unsafe { inner.apply_look(settings.0, Some(&selected)) };
+            let mut expected = appearance::theme(160, Some(style));
+            assert!(inner.background.is_none() && !inner.theme.artwork, "{name}");
+            assert!(inner.theme.backdrop.is_none(), "{name}");
+            assert_eq!(
+                inner.theme.outline,
+                style.transparent.outline.or(expected.outline),
+                "{name} uses the overlay stroke or inherits the original"
+            );
+            assert_eq!(
+                inner.theme.unsung,
+                style.transparent.unsung.unwrap_or(expected.unsung),
+                "{name}"
+            );
+            assert_eq!(
+                inner.theme.translation,
+                style
+                    .transparent
+                    .translation
+                    .unwrap_or(expected.translation),
+                "{name}"
+            );
+            assert_eq!(inner.theme.emit, expected.emit, "{name}");
+            assert_eq!(
+                inner.theme.decorations.len(),
+                style.decorations.len(),
+                "{name}"
+            );
+            if let Some(renderer) = inner.renderer.as_mut() {
+                let metrics = renderer.metrics();
+                let mut scene = Builder::new(&Lyrics::new(), &inner.theme, &metrics, 600, 160)
+                    .build(0, &mut Cursor::new());
+                for meter in &inner.meters {
+                    meter.draw(&mut scene);
+                }
+                renderer.render(&scene);
+                let center = (80 * 600 + 300) * 4;
+                assert_eq!(
+                    renderer.canvas().pixels[center + 3],
+                    0,
+                    "{name} covers the middle"
+                );
+            }
+            for (i, sprite) in inner.theme.decorations.iter().enumerate() {
+                let mut original = expected.decorations[i];
+                if let Some(size) = style.decorations[i].transparent_size_px {
+                    original.size_px = size;
+                }
+                assert_eq!(*sprite, original, "{name} sprite {i}");
+            }
+            let settings = settings
+                .bool(KEY_TRANSPARENT, false)
+                .bool(KEY_ART_BACKDROP, false);
+            unsafe { inner.apply_look(settings.0, Some(&selected)) };
+            expected.backdrop = Some(
+                appearance::panel(&expected)
+                    .unwrap_or_else(|| crate::color::from_bgr(DEFAULT_BACKGROUND)),
+            );
+            assert_eq!(
+                inner.theme, expected,
+                "{name} restores its original panel and sprites"
+            );
+        }
+    }
+
+    #[test]
+    fn appearance_defaults_follow_styles_and_do_not_become_overrides() {
+        let settings = Settings::new().int(KEY_OFFSET, 765).int(KEY_WIDTH, 890);
+        let rose = shipped("rose-garden");
+        let pink = shipped("pink-outline");
+        let folia = shipped("folia-night");
+        unsafe {
+            let data = settings.0;
+            for _ in 0..50 {
+                appearance::defaults(data, Some(&pink.0));
+                assert_eq!(read_font(data, KEY_FONT_SPEC).size, 58.0);
+                appearance::defaults(data, Some(&rose.0));
+                assert_eq!(read_font(data, KEY_FONT_SPEC).size, 46.0);
+            }
+            appearance::defaults(data, Some(&rose.0));
+            assert!(!read_bool(data, KEY_TRANSPARENT));
+            assert!(!read_bool(data, KEY_ART_BACKDROP));
+            assert_eq!(read_font(data, KEY_FONT_SPEC).face, "Microsoft YaHei");
+            assert_eq!(read_int_raw(data, KEY_SUNG, 0), 0x6B53E5);
+            assert_eq!(read_int_raw(data, KEY_BACKGROUND, 0), 0x191014);
+            assert!(!obs_data_has_user_value(
+                data,
+                KEY_TRANSPARENT.as_ptr().cast()
+            ));
+            assert!(!obs_data_has_user_value(
+                data,
+                KEY_FONT_SPEC.as_ptr().cast()
+            ));
+            appearance::defaults(data, Some(&pink.0));
+            assert!(read_bool(data, KEY_TRANSPARENT));
+            assert!(read_bool(data, KEY_OUTLINE));
+            assert_eq!(read_font(data, KEY_FONT_SPEC).size, 58.0);
+
+            let settings = settings
+                .bool(KEY_TRANSPARENT, true)
+                .bool(KEY_VERTICAL, true)
+                .int(KEY_SUNG, 0xFF)
+                .bool(KEY_OUTLINE, true)
+                .font("Arial", "Bold", 1, 30);
+            for _ in 0..50 {
+                appearance::defaults(data, Some(&pink.0));
+                appearance::defaults(data, Some(&folia.0));
+            }
+            assert!(read_bool(data, KEY_TRANSPARENT));
+            assert!(read_bool(data, KEY_OUTLINE));
+            assert_eq!(read_font(data, KEY_FONT_SPEC).face, "Arial");
+            assert_eq!(read_int_raw(data, KEY_SUNG, 0), 0xFF);
+            let settings = settings.string(KEY_STYLE, "folia-night");
+            appearance::clear_overrides(data);
+            appearance::defaults(data, Some(&folia.0));
+            assert_eq!(read_string(settings.0, KEY_STYLE), "folia-night");
+            assert_eq!(read_int_raw(data, KEY_WIDTH, 0), 890);
+            assert_eq!(read_int_raw(data, KEY_OFFSET, 0), 765);
+            assert!(read_bool(data, KEY_VERTICAL));
+            assert!(!read_bool(data, KEY_OUTLINE));
+            assert!(!read_bool(data, KEY_TRANSPARENT));
+            assert_eq!(read_font(data, KEY_FONT_SPEC).size, 58.0);
+            assert!(!obs_data_has_user_value(data, KEY_SUNG.as_ptr().cast()));
+            let mut inner = Inner::new(890, 300);
+            inner.apply_look(data, Some(&folia));
+            assert_eq!(inner.theme.gradient, folia.0.to_theme(33.0).gradient);
+            assert_eq!(inner.theme.backdrop, folia.0.panel.fill);
+        }
+    }
+
+    #[test]
+    fn the_dialog_disables_only_inactive_background_and_outline_options() {
+        unsafe {
+            let props = source_properties(std::ptr::null_mut());
+            let property = |key: &[u8]| obs_properties_get(props, key.as_ptr().cast());
+            let enabled = |key: &[u8]| obs_property_enabled(property(key));
+            let settings = Settings::new();
+            obs_properties_apply_settings(props, settings.0);
+            assert!(enabled(KEY_SUNG) && enabled(KEY_FONT_SPEC) && enabled(KEY_TRANSPARENT));
+            assert!(!enabled(KEY_ART_BACKDROP) && !enabled(KEY_BACKGROUND));
+            assert!(!enabled(KEY_OUTLINE_PX) && !enabled(KEY_OUTLINE_COLOUR));
+            let settings = settings
+                .bool(KEY_TRANSPARENT, false)
+                .bool(KEY_OUTLINE, true);
+            assert!(obs_property_modified(property(KEY_TRANSPARENT), settings.0));
+            assert!(obs_property_modified(property(KEY_OUTLINE), settings.0));
+            assert!(enabled(KEY_ART_BACKDROP) && enabled(KEY_BACKGROUND));
+            assert!(enabled(KEY_OUTLINE_PX) && enabled(KEY_OUTLINE_COLOUR));
+            assert!(enabled(KEY_RESTORE));
+            let settings = settings.bool(KEY_TRANSPARENT, true);
+            assert!(obs_property_modified(property(KEY_TRANSPARENT), settings.0));
+            assert!(!enabled(KEY_ART_BACKDROP) && !enabled(KEY_BACKGROUND));
+            assert!(enabled(KEY_OUTLINE_COLOUR));
+            obs_properties_destroy(props);
+        }
+    }
+
+    #[test]
     fn a_package_is_not_painted_over_by_untouched_properties() {
         let package = shipped("folia-night");
         let inner = Settings::new().source(Some(&package));
@@ -1993,7 +2147,10 @@ mod tests {
         let opaque = Settings::new().bool(KEY_TRANSPARENT, false);
         let inner = opaque.source(Some(&package));
         assert_eq!(inner.theme.backdrop, package.0.panel.fill);
-        assert!(inner.theme.artwork, "the cover shows behind the panel");
+        assert!(
+            !inner.theme.artwork,
+            "opaque mode restores the package panel"
+        );
         let inner = opaque.int(KEY_BACKGROUND, 0xFF_0000).source(Some(&package));
         assert_eq!(inner.theme.backdrop, Some(Color::rgb(0.0, 0.0, 1.0)));
     }
@@ -2037,7 +2194,13 @@ mod tests {
         let pink = shipped("pink-outline");
         let own = pink.0.text.outline.expect("pink-outline has a stroke");
         assert!(own.px > 0.0 && own.color.a > 0.0);
-        let outline = |settings: Settings| settings.source(Some(&pink)).theme.outline;
+        let outline = |settings: Settings| {
+            settings
+                .bool(KEY_TRANSPARENT, false)
+                .source(Some(&pink))
+                .theme
+                .outline
+        };
         assert_eq!(outline(Settings::new()), Some(own), "untouched");
         let recoloured = Settings::new().int(KEY_OUTLINE_COLOUR, 0x00_00FF);
         assert_eq!(outline(recoloured), Some(Outline { color: red, ..own }));
@@ -2053,6 +2216,7 @@ mod tests {
         for name in ["bold-center", "focus-emphasis"] {
             let package = shipped(name);
             let on = Settings::new()
+                .bool(KEY_TRANSPARENT, false)
                 .bool(KEY_OUTLINE, true)
                 .int(KEY_OUTLINE_COLOUR, 0x00_00FF);
             let theme = on.source(Some(&package)).theme;
@@ -2064,10 +2228,47 @@ mod tests {
                 }),
                 "{name}"
             );
-            let colour = Settings::new().int(KEY_OUTLINE_COLOUR, 0x00_00FF);
+            let colour = Settings::new()
+                .bool(KEY_TRANSPARENT, false)
+                .int(KEY_OUTLINE_COLOUR, 0x00_00FF);
             let theme = colour.source(Some(&package)).theme;
             let drawn = theme.outline.map_or(false, |outline| outline.px > 0.0);
             assert!(!drawn, "{name}: a colour alone draws nothing");
+        }
+    }
+
+    #[test]
+    fn overlay_contrast_tracks_the_dialog_and_keeps_user_overrides() {
+        let package = shipped("folia-night");
+        let stroke = package.0.transparent.outline.unwrap();
+        let settings = Settings::new().bool(KEY_TRANSPARENT, true);
+        unsafe {
+            // The dialog refresh picks up the transparent variant.
+            let live = Settings::new().bool(KEY_TRANSPARENT, true);
+            let props = source_properties(std::ptr::null_mut());
+            assert!(appearance::refresh(props, live.0, Some(&package.0)));
+            assert!(read_bool(live.0, KEY_OUTLINE));
+            assert_eq!(
+                read_int_raw(live.0, KEY_OUTLINE_COLOUR, 0),
+                crate::color::to_bgr(stroke.color)
+            );
+            obs_properties_destroy(props);
+            appearance::defaults(settings.0, Some(&package.0));
+            assert!(read_bool(settings.0, KEY_OUTLINE));
+            assert_eq!(
+                read_int_raw(settings.0, KEY_OUTLINE_COLOUR, 0),
+                crate::color::to_bgr(stroke.color)
+            );
+        }
+        let settings = settings.int(KEY_UNSUNG, 0x0000FF).bool(KEY_OUTLINE, false);
+        let theme = settings.source(Some(&package)).theme;
+        assert_eq!(theme.unsung, Color::rgb(1.0, 0.0, 0.0));
+        assert!(theme.outline.is_none());
+        let settings = settings.bool(KEY_TRANSPARENT, false);
+        unsafe {
+            appearance::defaults(settings.0, Some(&package.0));
+            assert!(!read_bool(settings.0, KEY_OUTLINE));
+            assert_eq!(read_int_raw(settings.0, KEY_UNSUNG, 0), 0x0000FF);
         }
     }
 

@@ -52,6 +52,8 @@ pub type PropertiesFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 
 /// The button callback type: props, property, and the data given at registration.
 pub type ClickedFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> bool;
+/// props, modified property, settings. A true result rebuilds the controls.
+pub type ModifiedFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> bool;
 pub type UpdateFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
 pub type VoidFn = unsafe extern "C" fn(*mut c_void);
 pub type TickFn = unsafe extern "C" fn(*mut c_void, f32);
@@ -111,6 +113,13 @@ extern "C" {
     pub fn gs_texture_destroy(tex: *mut c_void);
 
     pub fn obs_properties_create() -> *mut c_void;
+    pub fn obs_properties_get(props: *mut c_void, name: *const c_char) -> *mut c_void;
+    pub fn obs_property_set_enabled(property: *mut c_void, enabled: bool);
+    pub fn obs_property_set_modified_callback(property: *mut c_void, callback: ModifiedFn);
+    pub fn obs_source_get_settings(source: *mut c_void) -> *mut c_void;
+    pub fn obs_source_update(source: *mut c_void, settings: *mut c_void);
+    pub fn obs_data_unset_user_value(settings: *mut c_void, name: *const c_char);
+    pub fn obs_data_erase(settings: *mut c_void, name: *const c_char);
     pub fn obs_properties_add_int(
         props: *mut c_void,
         name: *const c_char,
@@ -241,7 +250,9 @@ pub type LogHandler = unsafe extern "C" fn(i32, *const c_char, *const *const c_c
 #[cfg(test)]
 extern "C" {
     pub fn base_set_log_handler(handler: LogHandler, param: *mut c_void);
-    pub fn obs_properties_get(props: *mut c_void, name: *const c_char) -> *mut c_void;
+    pub fn obs_property_enabled(property: *mut c_void) -> bool;
+    pub fn obs_property_modified(property: *mut c_void, settings: *mut c_void) -> bool;
+    pub fn obs_properties_apply_settings(props: *mut c_void, settings: *mut c_void);
     pub fn obs_properties_first(props: *mut c_void) -> *mut c_void;
     /// Moves `property` to the one below it, or to null after the last.
     pub fn obs_property_next(property: *mut *mut c_void) -> bool;

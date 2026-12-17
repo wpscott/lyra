@@ -41,6 +41,7 @@ impl std::error::Error for StyleError {}
 pub struct Style {
     pub name: String,
     pub palette: Palette,
+    pub transparent: TransparentText,
     pub text: TextStyle,
     pub panel: PanelStyle,
     pub layout: LayoutStyle,
@@ -73,6 +74,15 @@ pub struct Palette {
     pub idle: Option<Color>,
     pub translation: Option<Color>,
     pub accent: Option<Color>,
+}
+
+/// Optional contrast adjustments for hosts that remove the panel.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TransparentText {
+    pub outline: Option<Outline>,
+    pub unsung: Option<Color>,
+    pub idle: Option<Color>,
+    pub translation: Option<Color>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -153,6 +163,8 @@ pub struct Decoration {
     pub anchor: String,
     pub offset_px: (f32, f32),
     pub size_px: (f32, f32),
+    /// Optional design size when the host hides the package panel.
+    pub transparent_size_px: Option<(f32, f32)>,
     /// `under-text` or `over-text`.
     pub layer: DecorationLayer,
     pub opacity: f32,
@@ -174,6 +186,7 @@ impl Style {
         Self {
             name: "Default".into(),
             palette: Palette::default(),
+            transparent: TransparentText::default(),
             text: TextStyle {
                 size_px: Some(56.0),
                 ..TextStyle::default()
@@ -240,6 +253,14 @@ impl Style {
         schema::check(object, schema::PACKAGE, "", &mut warnings);
 
         let palette = parse_palette(object.get("palette"))?;
+        let transparent = object
+            .get("transparent")
+            .map_or_else(TransparentText::default, |v| TransparentText {
+                outline: v.get("outline").and_then(parse_outline),
+                unsung: v.get("unsung").and_then(color),
+                idle: v.get("idle").and_then(color),
+                translation: v.get("translation").and_then(color),
+            });
         let text = parse_text(object.get("text"))?;
         let panel = parse_panel(object.get("panel"), &mut warnings)?;
         let layout = parse_layout(object.get("layout"), &mut warnings)?;
@@ -274,6 +295,7 @@ impl Style {
         Ok(Self {
             name,
             palette,
+            transparent,
             text,
             panel,
             layout,
@@ -539,14 +561,16 @@ impl Style {
                     ),
                 });
             }
-            if decoration.size_px.0 > MAX_IMAGE_SIDE as f32
-                || decoration.size_px.1 > MAX_IMAGE_SIDE as f32
+            if let Some(size) = [Some(decoration.size_px), decoration.transparent_size_px]
+                .into_iter()
+                .flatten()
+                .find(|&(w, h)| w > MAX_IMAGE_SIDE as f32 || h > MAX_IMAGE_SIDE as f32)
             {
                 issues.push(Issue {
                     severity: Severity::Warning,
                     message: format!(
                         "{} is drawn at {:?}, larger than {MAX_IMAGE_SIDE} px",
-                        decoration.image, decoration.size_px
+                        decoration.image, size
                     ),
                 });
             }
@@ -711,18 +735,19 @@ fn parse_text(value: Option<&serde_json::Value>) -> Result<TextStyle, StyleError
         }
         _ => None,
     };
-    if let Some(outline) = object.get("outline").and_then(|v| v.as_object()) {
-        let px = outline.get("px").and_then(number).unwrap_or(2.0);
-        let color = outline
-            .get("color")
-            .and_then(color)
-            .unwrap_or(Color::rgb(1.0, 1.0, 1.0));
-        if px > 0.0 {
-            text.outline = Some(Outline { px, color });
-        }
-    }
+    text.outline = object.get("outline").and_then(parse_outline);
     text.gradient = object.get("gradient").and_then(stops).unwrap_or_default();
     Ok(text)
+}
+
+fn parse_outline(value: &serde_json::Value) -> Option<Outline> {
+    let outline = value.as_object()?;
+    let px = outline.get("px").and_then(number).unwrap_or(2.0);
+    let color = outline
+        .get("color")
+        .and_then(color)
+        .unwrap_or(Color::rgb(1.0, 1.0, 1.0));
+    (px > 0.0).then_some(Outline { px, color })
 }
 
 fn parse_panel(
@@ -1296,6 +1321,11 @@ fn parse_decorations(
             anchor,
             offset_px,
             size_px,
+            transparent_size_px: frame_size(
+                object.get("transparent_size_px"),
+                "decorations.transparent_size_px",
+                warnings,
+            ),
             layer,
             opacity,
             spectrum,
@@ -1352,6 +1382,21 @@ mod tests {
         assert_eq!(style.decorations.len(), 1);
         assert_eq!(style.decorations[0].image, "rose.png");
         assert_eq!(style.decorations[0].offset_px, (18.0, -62.0));
+    }
+
+    #[test]
+    fn transparent_text_is_separate_from_the_original_theme() {
+        let style = Style::from_json(
+            r##"{"version":1,"transparent":{"outline":{"px":2.5,"color":"#162234"},
+                "unsung":"#FFFFFFAD","idle":"#CCDDEE","translation":"#EEEEFF"}} "##,
+        )
+        .unwrap();
+        assert!(style.warnings.is_empty());
+        assert_eq!(style.transparent.outline.unwrap().px, 2.5);
+        assert_eq!(style.transparent.unsung, hex("#FFFFFFAD"));
+        assert_eq!(style.transparent.idle, hex("#CCDDEE"));
+        assert_eq!(style.transparent.translation, hex("#EEEEFF"));
+        assert_eq!(style.to_theme(40.0).outline, None);
     }
 
     #[test]

@@ -6,6 +6,11 @@
 
 use lyra_scene::Color;
 
+pub(crate) fn to_bgr(color: Color) -> i64 {
+    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as i64;
+    byte(color.r) | (byte(color.g) << 8) | (byte(color.b) << 16)
+}
+
 pub(crate) fn from_bgr(value: i64) -> Color {
     let raw = value as u32;
     Color::rgb(

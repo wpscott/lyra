@@ -73,6 +73,15 @@ pub(crate) const PACKAGE: &[Key] = &[
     ("version", Whole),
     ("name", Text),
     (
+        "transparent",
+        Section(&[
+            ("outline", Section(EDGE)),
+            ("unsung", Colour),
+            ("idle", Colour),
+            ("translation", Colour),
+        ]),
+    ),
+    (
         "palette",
         Section(&[
             ("sung", Colours),
@@ -166,6 +175,7 @@ pub(crate) const PACKAGE: &[Key] = &[
             ("anchor", Text),
             ("offset_px", Pair(&Number)),
             ("size_px", Pair(&Number)),
+            ("transparent_size_px", Pair(&Number)),
             ("layer", Text),
             ("opacity", Number),
             ("spectrum", Colours),
