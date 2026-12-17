@@ -7,6 +7,7 @@
     "idle": "#A39BB8",
     "translation": "#FFB2A4"
   },
+  "transparent": {"outline": {"px": 2.6, "color": "#30151A"}},
   "text": { "family": "KaiTi", "fallback_family": "Georgia", "size_px": 58, "shadow": true, "beat_glow": 0.23, "glow": 0.16 },
   "panel": { "fill": "#1A152BFA", "border": { "px": 2, "color": "#DA914EBA" }, "radius_px": 12 },
   "decorations": [

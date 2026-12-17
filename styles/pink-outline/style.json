@@ -7,6 +7,7 @@
     "idle": "#FFFFFF40",
     "translation": "#F0678F"
   },
+  "transparent": {"outline": {"px": 2.5, "color": "#571834"}, "unsung": "#FFD4E9", "translation": "#FFB4CE"},
   "text": {
     "family": "Microsoft YaHei",
     "size_px": 58,

@@ -2,6 +2,7 @@
   "version": 1,
   "name": "Christmas Eve · 圣诞节",
   "palette": {"sung": ["#FFF9E2", "#F9C476"], "unsung": "#FEF4EDC5", "idle": "#CBC6D6AF", "translation": "#F5C6B8"},
+  "transparent": {"outline": {"px": 2.4, "color": "#082D25"}},
   "text": {"family": "Georgia", "fallback_family": "Microsoft YaHei", "size_px": 54, "shadow": true, "beat_glow": 0.3, "glow": 0.13},
   "panel": {"fill": "#082D26"},
   "layout": {
@@ -10,8 +11,8 @@
   },
   "parts": {"translation": {"size_pct": 52}},
   "decorations": [
-    {"image": "canopy.png", "anchor": "panel.top", "layer": "under-text"},
-    {"image": "horizon.png", "anchor": "panel.bottom", "layer": "under-text"},
+    {"image": "canopy.png", "anchor": "panel.top", "transparent_size_px": [1200, 65], "layer": "under-text"},
+    {"image": "horizon.png", "anchor": "panel.bottom", "transparent_size_px": [1200, 65], "layer": "under-text"},
     {"image": "snow.png", "anchor": "panel.top", "offset_px": [-460, -12], "size_px": [10, 10], "layer": "under-text",
       "transform": {"spin_rpm": 13}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [-76, 270], "delay_ms": 350, "duration_ms": 4050, "period_ms": 5150}},
     {"image": "snow.png", "anchor": "panel.top", "offset_px": [-143, -12], "size_px": [13, 13], "layer": "under-text",

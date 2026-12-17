@@ -7,6 +7,7 @@
     "idle": "#FFFFFF14",
     "translation": "#FFFFFF9E"
   },
+  "transparent": {"outline": {"px": 2.6, "color": "#191825"}, "unsung": "#FFFFFFBA", "translation": "#FFFFFFEB"},
   "text": { "size_px": 64, "glow": 0.2, "shadow": false, "outline": { "px": 0, "color": "#00000000" } },
   "layout": { "lines_ahead": 0, "anchor": 0.82, "margin_px": 40, "align": "right" },
   "parts": { "translation": { "size_pct": 42 }, "romanization": { "size_pct": 32 } },

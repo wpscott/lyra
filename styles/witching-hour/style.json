@@ -2,6 +2,7 @@
   "version": 1,
   "name": "Witching Hour · 万圣节",
   "palette": {"sung": ["#FFE090", "#FF873C"], "unsung": "#EDD7FFCC", "idle": "#CBC6D6AF", "translation": "#9EF2D0"},
+  "transparent": {"outline": {"px": 2.5, "color": "#211130"}},
   "text": {"family": "Palatino Linotype", "fallback_family": "Microsoft YaHei", "size_px": 54, "shadow": true, "beat_glow": 0.28, "glow": 0.13},
   "panel": {"fill": "#1B0E2B"},
   "layout": {
@@ -10,8 +11,8 @@
   },
   "parts": {"translation": {"size_pct": 52}},
   "decorations": [
-    {"image": "canopy.png", "anchor": "panel.top", "layer": "under-text"},
-    {"image": "horizon.png", "anchor": "panel.bottom", "layer": "under-text"},
+    {"image": "canopy.png", "anchor": "panel.top", "transparent_size_px": [1200, 65], "layer": "under-text"},
+    {"image": "horizon.png", "anchor": "panel.bottom", "transparent_size_px": [1200, 65], "layer": "under-text"},
     {"image": "bat.png", "anchor": "panel.top", "offset_px": [-300, 75], "size_px": [22, 22], "layer": "under-text",
       "transform": {"swing_deg": 15, "float_px": 6, "period_ms": 1270}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-230, -55], "delay_ms": 350, "duration_ms": 1700, "period_ms": 2800}},
     {"image": "bat.png", "anchor": "panel.top", "offset_px": [17, 75], "size_px": [27, 27], "layer": "under-text",

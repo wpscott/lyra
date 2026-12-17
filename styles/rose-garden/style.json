@@ -7,6 +7,7 @@
     "idle": "#9FA8C88C",
     "translation": "#E8D3A3C4"
   },
+  "transparent": {"outline": {"px": 2.3, "color": "#241224"}, "idle": "#D5C5D7A6", "translation": "#FFE3B8"},
   "text": { "family": "Microsoft YaHei", "size_px": 46, "shadow": true, "beat_glow": 0.23, "glow": 0.0 },
   "panel": { "fill": "#141019F0", "border": { "px": 2, "color": "#E8D3A355" }, "radius_px": 32 },
   "decorations": [

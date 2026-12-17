@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "Inkstone",
+  "palette": {
+    "sung": ["#932220", "#CB421D"], "unsung": "#172F37",
+    "idle": "#4F6266", "translation": "#234647"
+  },
+  "text": {
+    "family": "KaiTi", "fallback_family": "Georgia", "size_px": 70,
+    "outline": {"px": 2.2, "color": "#FFF9E9F5"},
+    "shadow": {"dx": 0, "dy": 1, "blur": 6, "color": "#FFFAEAC2"}
+  },
+  "panel": {"fill": "#00000000"},
+  "layout": {
+    "anchor": 0.34, "align": "center", "margin_px": 45, "lines_ahead": 0,
+    "vertical": {"margin_pct": 9, "lines_ahead": 1}
+  },
+  "parts": {"translation": {"size_pct": 47}},
+  "effects": {
+    "line_in": {"kind": "fade-slide", "from_px": 6, "ms": 370}, "line_out": {"kind": "fade", "ms": 240}
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "name": "Petal Post",
+  "palette": {
+    "sung": ["#B71850", "#ED4B77"], "unsung": "#503048",
+    "idle": "#63405E", "translation": "#853353"
+  },
+  "text": {
+    "family": "Georgia", "fallback_family": "Microsoft YaHei", "size_px": 58, "bold": true,
+    "outline": {"px": 3, "color": "#FFF6EFFF"},
+    "shadow": {"dx": 1, "dy": 3, "blur": 4, "color": "#59253A8C"}
+  },
+  "panel": {"fill": "#00000000"},
+  "layout": {
+    "anchor": 0.39, "align": "center", "margin_px": 78, "lines_ahead": 0, "frame_px": [960, 300],
+    "vertical": {"margin_pct": 16, "lines_ahead": 0, "frame_px": [500, 660]}
+  },
+  "parts": {"translation": {"size_pct": 49}},
+  "decorations": [
+    {"image": "blossom.png", "anchor": "line.top-right", "size_px": [128, 77], "offset_px": [46, -58],
+      "layer": "under-text", "transform": {"pivot": [0.9, 0.18], "swing_deg": 3.4, "period_ms": 3900,
+        "audio": {"band": "mid", "scale": 0.06, "brightness": 0.13}}}
+  ],
+  "effects": {
+    "line_in": {"kind": "fade-slide", "from_px": 7, "ms": 240}, "line_out": {"kind": "fade", "ms": 170},
+    "emit": {"trigger": "line-start", "sprite": "petal.png", "count": 8, "lifetime_ms": [1300, 2550],
+      "velocity_px_s": [[-68, -12], [-65, -34]], "gravity_px_s2": 59, "size_px": [9, 21], "opacity": 0.92}
+  }
+}

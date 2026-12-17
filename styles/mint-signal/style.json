@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "Mint Signal",
+  "palette": {
+    "sung": ["#8DFFCA", "#51DFEF"], "unsung": "#F4F8FF",
+    "idle": "#B8CFE5", "translation": "#C7F7FF"
+  },
+  "text": {
+    "family": "Segoe UI", "fallback_family": "Microsoft YaHei", "bold": true, "size_px": 64,
+    "outline": {"px": 2.6, "color": "#081C36"},
+    "shadow": {"dx": 0, "dy": 3, "blur": 4, "color": "#061128BC"},
+    "glow": 0.07, "beat_glow": 0.25
+  },
+  "panel": {"fill": "#00000000"},
+  "layout": {
+    "anchor": 0.38, "align": "center", "margin_px": 44, "lines_ahead": 0, "frame_px": [960, 300],
+    "vertical": {"margin_pct": 14, "lines_ahead": 0, "frame_px": [460, 660]}
+  },
+  "parts": {"translation": {"size_pct": 49}},
+  "decorations": [
+    {"image": "signal.png", "anchor": "line.top", "offset_px": [0, -51], "size_px": [132, 42],
+      "spectrum": ["#B6FF9B", "#A0FFA6", "#91FFB6", "#83FFC5", "#77FFD3", "#70FFDF",
+        "#64FCEA", "#58F6F2", "#52F1FA", "#54E7FF", "#62DEFF", "#72D4FF",
+        "#80CAFF", "#90BEFF", "#9DB5FF", "#ACAEFF", "#BCABFF", "#CBAAFF"]}
+  ],
+  "effects": {
+    "emphasis": {"kind": "travelling", "scale": 1.09, "neighbour_scale": 0.98, "neighbour_opacity": 0.95},
+    "line_in": {"kind": "fade", "ms": 135}, "line_out": {"kind": "fade", "ms": 130}
+  }
+}

@@ -2,6 +2,7 @@
   "version": 1,
   "name": "Vermilion",
   "palette": {"sung": "#B12819", "unsung": "#173C40", "idle": "#616D65", "translation": "#345B59"},
+  "transparent": {"outline": {"px": 2.6, "color": "#FFF5E4"}},
   "text": {"family": "Georgia", "fallback_family": "SimSun", "size_px": 58, "shadow": false},
   "panel": {"fill": "#F6EBD4", "radius_px": 0},
   "decorations": [

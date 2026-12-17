@@ -7,6 +7,7 @@
     "idle": "#FFFFFF14",
     "translation": "#FFFFFF8A"
   },
+  "transparent": {"outline": {"px": 2.4, "color": "#191825"}, "unsung": "#FFFFFF91", "translation": "#FFFFFFE0"},
   "text": { "size_px": 60, "glow": 0.15, "shadow": false },
   "layout": { "lines_ahead": 0, "anchor": 0.84, "margin_px": 40, "align": "right" }
 }

@@ -2,6 +2,7 @@
   "version": 1,
   "name": "Side A",
   "palette": {"sung": "#DC3214", "unsung": "#1A2332", "idle": "#485467", "translation": "#056B67"},
+  "transparent": {"outline": {"px": 3.2, "color": "#FFF0CFFF"}},
   "text": {"family": "Arial Black", "size_px": 56, "italic": true, "shadow": false},
   "panel": {"fill": "#FFF1CF", "radius_px": 0},
   "decorations": [

@@ -7,6 +7,7 @@
     "idle": "#A5B6D5",
     "translation": "#B8D7FF"
   },
+  "transparent": {"outline": {"px": 2.4, "color": "#111733"}},
   "text": { "family": "Georgia", "fallback_family": "Microsoft YaHei", "size_px": 54, "shadow": true, "beat_glow": 0.24, "glow": 0.15 },
   "panel": { "fill": "#080D26" },
   "layout": {
@@ -15,8 +16,8 @@
   },
   "parts": { "translation": { "size_pct": 50 } },
   "decorations": [
-    { "image": "sky.png", "anchor": "panel.top", "layer": "under-text" },
-    { "image": "lake.png", "anchor": "panel.bottom", "layer": "under-text" },
+    { "image": "sky.png", "anchor": "panel.top", "transparent_size_px": [1420, 83], "layer": "under-text" },
+    { "image": "lake.png", "anchor": "panel.bottom", "transparent_size_px": [1420, 58], "layer": "under-text" },
     {
       "image": "meteor.png", "anchor": "panel.top-right", "layer": "under-text",
       "transform": {"audio": {"band": "treble", "brightness": 0.55, "scale": 0.1}},

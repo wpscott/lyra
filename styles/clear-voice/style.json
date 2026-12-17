@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "Clear Voice",
+  "palette": {
+    "sung": "#FFE35C", "unsung": "#FFFFFF",
+    "idle": "#E1E1EC", "translation": "#FFFFFF"
+  },
+  "text": {
+    "family": "Microsoft YaHei", "size_px": 55, "bold": true,
+    "outline": {"px": 3.4, "color": "#11111A"},
+    "shadow": {"dx": 0, "dy": 2, "blur": 3, "color": "#090811D9"}
+  },
+  "panel": {"fill": "#00000000"},
+  "layout": {
+    "anchor": 0.38, "align": "center", "margin_px": 34, "lines_ahead": 0,
+    "vertical": {"margin_pct": 7, "lines_ahead": 0}
+  },
+  "parts": {"translation": {"size_pct": 58}},
+  "effects": {"line_in": {"kind": "fade", "ms": 100}, "line_out": {"kind": "fade", "ms": 100}}
+}

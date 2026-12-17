@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "Sunprint",
+  "palette": {
+    "sung": ["#FFDF46", "#FF966B"], "unsung": "#FFF8EE",
+    "idle": "#FFECCC", "translation": "#FFF7D6"
+  },
+  "text": {
+    "family": "Arial Black", "fallback_family": "Microsoft YaHei", "size_px": 64, "italic": true,
+    "outline": {"px": 3.2, "color": "#31142F"},
+    "shadow": {"dx": 4, "dy": 5, "blur": 0, "color": "#EC4261"}, "beat_glow": 0.12
+  },
+  "panel": {"fill": "#00000000"},
+  "layout": {
+    "anchor": 0.38, "align": "center", "margin_px": 54, "lines_ahead": 0,
+    "vertical": {"margin_pct": 9, "lines_ahead": 0}
+  },
+  "parts": {"translation": {"size_pct": 52}},
+  "effects": {
+    "line_in": {"kind": "fade-slide", "from_px": 14, "ms": 180}, "line_out": {"kind": "fade", "ms": 110},
+    "emphasis": {"kind": "travelling", "scale": 1.14, "neighbour_scale": 0.97, "neighbour_opacity": 0.95}
+  }
+}

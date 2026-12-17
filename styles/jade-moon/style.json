@@ -2,6 +2,7 @@
   "version": 1,
   "name": "Jade Moon · 中秋节",
   "palette": {"sung": ["#FFF7C6", "#F7C978"], "unsung": "#DBF4F3CB", "idle": "#CBC6D6AF", "translation": "#ADDAD4"},
+  "transparent": {"outline": {"px": 2.6, "color": "#092634"}},
   "text": {"family": "SimSun", "fallback_family": "Microsoft YaHei", "size_px": 58, "shadow": true, "beat_glow": 0.23, "glow": 0.13},
   "panel": {"fill": "#092C3B"},
   "layout": {
@@ -10,8 +11,8 @@
   },
   "parts": {"translation": {"size_pct": 52}},
   "decorations": [
-    {"image": "canopy.png", "anchor": "panel.top", "layer": "under-text"},
-    {"image": "horizon.png", "anchor": "panel.bottom", "layer": "under-text"},
+    {"image": "canopy.png", "anchor": "panel.top", "transparent_size_px": [1200, 65], "layer": "under-text"},
+    {"image": "horizon.png", "anchor": "panel.bottom", "transparent_size_px": [1200, 65], "layer": "under-text"},
     {"image": "osmanthus.png", "anchor": "panel.top", "offset_px": [-460, 92], "size_px": [10, 10], "layer": "under-text",
       "transform": {"spin_rpm": 22}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-37, -75], "delay_ms": 350, "duration_ms": 1900, "period_ms": 3000}},
     {"image": "osmanthus.png", "anchor": "panel.top", "offset_px": [-143, 92], "size_px": [13, 13], "layer": "under-text",

@@ -2,6 +2,7 @@
   "version": 1,
   "name": "Sidereal",
   "palette": {"sung": ["#FFF1B2", "#F5A854"], "unsung": "#E5DEFFB8", "idle": "#BCAEEB", "translation": "#B5D8FF"},
+  "transparent": {"outline": {"px": 2.6, "color": "#191337"}},
   "text": {"family": "Palatino Linotype", "size_px": 56, "beat_glow": 0.3, "glow": 0.21, "shadow": false},
   "panel": {"fill": "#100F2CFA", "radius_px": 0},
   "decorations": [

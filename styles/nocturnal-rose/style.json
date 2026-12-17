@@ -7,6 +7,7 @@
     "idle": "#B0ABBE99",
     "translation": "#F5B6BC"
   },
+  "transparent": {"outline": {"px": 2.3, "color": "#201724"}, "idle": "#C7BFC8AD"},
   "text": { "family": "Georgia", "fallback_family": "Microsoft YaHei", "size_px": 52, "shadow": true, "beat_glow": 0.32, "glow": 0.18 },
   "panel": { "fill": "#100F18F7", "border": { "px": 2, "color": "#BFB8C489" }, "radius_px": 22 },
   "decorations": [

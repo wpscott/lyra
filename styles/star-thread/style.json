@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "Star Thread",
+  "palette": {
+    "sung": ["#FFDE85", "#FFF7CF"], "unsung": "#DAD4EF",
+    "idle": "#CDC4E7CC", "translation": "#FFF1CE"
+  },
+  "text": {
+    "family": "Georgia", "italic": true, "fallback_family": "SimSun", "size_px": 64,
+    "outline": {"px": 1.8, "color": "#201733E8"},
+    "shadow": {"dx": 0, "dy": 3, "blur": 6, "color": "#170C2DD9"},
+    "glow": 0.14, "beat_glow": 0.24
+  },
+  "panel": {"fill": "#00000000"},
+  "layout": {
+    "anchor": 0.36, "align": "center", "margin_px": 54, "lines_ahead": 0, "frame_px": [960, 300],
+    "vertical": {"margin_pct": 15, "lines_ahead": 0, "frame_px": [480, 680]}
+  },
+  "parts": {"translation": {"size_pct": 50}},
+  "decorations": [
+    {"image": "spark.png", "anchor": "line.top", "size_px": [38, 38], "offset_px": [0, -45],
+      "transform": {"pulse": 0.11, "period_ms": 2500, "audio": {"band": "beat", "scale": 0.21}}},
+    {"image": "spark.png", "anchor": "line.top", "size_px": [16, 16], "offset_px": [-30, -33],
+      "transform": {"float_px": 3, "period_ms": 2700, "audio": {"band": "treble", "scale": 0.32}}},
+    {"image": "spark.png", "anchor": "line.top", "size_px": [16, 16], "offset_px": [30, -33],
+      "transform": {"float_px": -3, "period_ms": 2700, "audio": {"band": "treble", "scale": 0.32}}}
+  ],
+  "effects": {
+    "line_in": {"kind": "fade", "ms": 200}, "line_out": {"kind": "fade", "ms": 180},
+    "emit": {"trigger": "line-start", "sprite": "spark.png", "count": 8, "lifetime_ms": [850, 1950],
+      "velocity_px_s": [[-46, 46], [-72, -30]], "gravity_px_s2": 23, "size_px": [6, 14], "opacity": 0.92}
+  }
+}

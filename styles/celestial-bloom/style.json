@@ -7,6 +7,7 @@
     "idle": "#887E92",
     "translation": "#375D80"
   },
+  "transparent": {"outline": {"px": 2.6, "color": "#FFFAEF"}, "translation": "#254B6C"},
   "text": { "family": "Palatino Linotype", "fallback_family": "Microsoft YaHei", "size_px": 60, "shadow": false },
   "panel": { "fill": "#FFF8EFFA", "border": { "px": 2, "color": "#C29A5C" }, "radius_px": 36 },
   "decorations": [

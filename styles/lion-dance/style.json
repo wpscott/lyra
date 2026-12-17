@@ -2,6 +2,7 @@
   "version": 1,
   "name": "Lion Dance · 春节",
   "palette": {"sung": ["#FFF9CF", "#FFC34E"], "unsung": "#FFE1CBDD", "idle": "#CBC6D6AF", "translation": "#FFDB9E"},
+  "transparent": {"outline": {"px": 2.6, "color": "#56161A"}},
   "text": {"family": "KaiTi", "fallback_family": "Microsoft YaHei", "size_px": 58, "shadow": true, "beat_glow": 0.25, "glow": 0.13},
   "panel": {"fill": "#6A0916"},
   "layout": {
@@ -10,8 +11,8 @@
   },
   "parts": {"translation": {"size_pct": 52}},
   "decorations": [
-    {"image": "canopy.png", "anchor": "panel.top", "layer": "under-text"},
-    {"image": "horizon.png", "anchor": "panel.bottom", "layer": "under-text"},
+    {"image": "canopy.png", "anchor": "panel.top", "transparent_size_px": [1200, 65], "layer": "under-text"},
+    {"image": "horizon.png", "anchor": "panel.bottom", "transparent_size_px": [1200, 65], "layer": "under-text"},
     {"image": "confetti.png", "anchor": "panel.top", "offset_px": [-460, 92], "size_px": [9, 9], "layer": "under-text", "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-37, -75], "delay_ms": 350, "duration_ms": 1900, "period_ms": 3000}},
     {"image": "confetti.png", "anchor": "panel.top", "offset_px": [-143, 92], "size_px": [11, 11], "layer": "under-text", "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-4, -75], "delay_ms": 1400, "duration_ms": 2050, "period_ms": 3850}},
     {"image": "confetti.png", "anchor": "panel.top", "offset_px": [174, 92], "size_px": [13, 13], "layer": "under-text", "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [29, -75], "delay_ms": 0, "duration_ms": 2200, "period_ms": 4700}},
