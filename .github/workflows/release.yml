@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to rebuild and publish, for example v1.2.0"
+        description: "Existing tag to rebuild and publish (must match Cargo.toml)"
         required: true
         type: string
 

@@ -36,7 +36,7 @@ The model, the clock, the scene and the spectrum analyser are pure `std`.
 ## Quick start
 
 ```powershell
-cargo test --workspace                            # 656 tests
+cargo test --workspace                            # 657 tests
 cargo build -p lyra-abi                            # produces lyra_overlay.dll
 cargo run -p lyra-host -- --seconds 30              # drives the DLL through the C ABI
 cargo run -p lyra-resolve --bin lyra-cache -- --help  # inspect or repair the lyric cache
@@ -360,7 +360,7 @@ one explicitly. `/OBSROOT=<folder>` preselects an OBS folder for unattended
 installations, for example:
 
 ```powershell
-Lyra-OBS-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OBSROOT="D:\OBS\obs-studio"
+Lyra-OBS-Setup-1.3.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OBSROOT="D:\OBS\obs-studio"
 ```
 
 Windows SmartScreen may ask for confirmation because the release pipeline does
@@ -510,7 +510,7 @@ the crates that are linked into the DLL. The script stops when a crate has none.
 
 ### GitHub Actions release
 
-Pushing a version tag such as `v1.2.0` starts `.github/workflows/release.yml` on
+Pushing a version tag such as `v1.3.0` starts `.github/workflows/release.yml` on
 a `windows-latest` runner and publishes a GitHub Release. To rebuild an existing
 tag, open Actions, select **Release**, choose **Run workflow** and enter that tag.
 The workflow fails when the tag differs from `v<version>` in `Cargo.toml`.
