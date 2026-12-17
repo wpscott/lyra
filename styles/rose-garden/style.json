@@ -7,13 +7,17 @@
     "idle": "#9FA8C88C",
     "translation": "#E8D3A3C4"
   },
-  "text": { "family": "Microsoft YaHei", "size_px": 46, "shadow": true, "glow": 0.0 },
+  "text": { "family": "Microsoft YaHei", "size_px": 46, "shadow": true, "beat_glow": 0.23, "glow": 0.0 },
   "panel": { "fill": "#141019F0", "border": { "px": 2, "color": "#E8D3A355" }, "radius_px": 32 },
   "decorations": [
     { "image": "vine.png", "anchor": "panel.top-left", "offset_px": [6, 6], "size_px": [340, 238], "layer": "under-text", "opacity": 1.0 },
-    { "image": "badge.png", "anchor": "panel.bottom-right", "offset_px": [-8, -6], "size_px": [230, 158], "layer": "under-text", "opacity": 1.0 }
+    { "image": "badge.png", "anchor": "panel.bottom-right", "offset_px": [-8, -6], "size_px": [230, 158], "layer": "under-text",
+      "transform": {"pivot": [0.8, 0.7], "pulse": 0.025, "period_ms": 4000, "audio": {"band": "beat", "scale": 0.07, "brightness": 0.25}}, "opacity": 1.0 }
   ],
-  "layout": { "lines_ahead": 1, "anchor": 0.3, "margin_px": 70, "align": "center", "frame_px": [1200, 300] },
+  "layout": {
+    "lines_ahead": 1, "anchor": 0.3, "margin_px": 70, "align": "center", "frame_px": [1200, 300],
+    "vertical": { "margin_pct": 18, "lines_ahead": 1, "frame_px": [760, 720] }
+  },
   "overrides": [
     { "line": 1, "sung": "#E8D3A3", "unsung": "#F7EFE1C0", "size_px": 52 }
   ],

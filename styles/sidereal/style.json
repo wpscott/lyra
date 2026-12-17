@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "Sidereal",
+  "palette": {"sung": ["#FFF1B2", "#F5A854"], "unsung": "#E5DEFFB8", "idle": "#BCAEEB", "translation": "#B5D8FF"},
+  "text": {"family": "Palatino Linotype", "size_px": 56, "beat_glow": 0.3, "glow": 0.21, "shadow": false},
+  "panel": {"fill": "#100F2CFA", "radius_px": 0},
+  "decorations": [
+    {"image": "north.png", "anchor": "panel.top-left", "offset_px": [0, 0], "size_px": [306, 170], "layer": "under-text",
+      "transform": {"pivot": [0, 0], "pulse": 0.022, "period_ms": 4100, "audio": {"band": "bass", "brightness": 0.57}}},
+    {"image": "south.png", "anchor": "panel.bottom-right", "offset_px": [0, 0], "size_px": [306, 170], "layer": "under-text",
+      "transform": {"pivot": [1, 1], "pulse": 0.022, "period_ms": 4100, "audio": {"band": "treble", "brightness": 0.64}}}
+  ],
+  "layout": {
+    "lines_ahead": 0, "anchor": 0.34, "margin_px": 84, "align": "center", "frame_px": [1200, 300],
+    "vertical": { "margin_pct": 13, "lines_ahead": 1, "frame_px": [900, 450] }
+  },
+  "parts": {"translation": {"size_pct": 52}},
+  "effects": {
+    "emit": {"trigger": "line-start", "sprite": "spark.png", "count": 19, "lifetime_ms": [900, 1900], "velocity_px_s": [[-55, 55], [-102, -48]], "gravity_px_s2": 28, "size_px": [5, 16], "opacity": 0.9},
+    "interlude": {"kind": "dots", "count": 3, "period_ms": 1300}
+  }
+}

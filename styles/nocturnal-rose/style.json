@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "Nocturnal Rose",
+  "palette": {
+    "sung": ["#C6FFE5", "#54E1AE"],
+    "unsung": "#F6EBF3CB",
+    "idle": "#B0ABBE99",
+    "translation": "#F5B6BC"
+  },
+  "text": { "family": "Georgia", "fallback_family": "Microsoft YaHei", "size_px": 52, "shadow": true, "beat_glow": 0.32, "glow": 0.18 },
+  "panel": { "fill": "#100F18F7", "border": { "px": 2, "color": "#BFB8C489" }, "radius_px": 22 },
+  "decorations": [
+    { "image": "lantern.png", "anchor": "panel.left", "offset_px": [14, 0], "size_px": [105, 244], "layer": "under-text",
+      "transform": {"pivot": [0.5, 0.05], "swing_deg": 3.4, "period_ms": 3200, "audio": {"band": "bass", "brightness": 0.54, "scale": 0.023}} },
+    { "image": "thorns.png", "anchor": "panel.bottom-right", "offset_px": [-10, -9], "size_px": [195, 155], "layer": "under-text" }
+  ],
+  "layout": {
+    "lines_ahead": 1, "anchor": 0.22, "margin_px": 132, "align": "center", "frame_px": [1200, 300],
+    "vertical": { "margin_pct": 11, "lines_ahead": 1, "frame_px": [720, 700] }
+  },
+  "parts": { "translation": { "size_pct": 54 } },
+  "effects": {
+    "line_in": { "kind": "fade", "ms": 230 },
+    "line_out": { "kind": "fade", "ms": 260 },
+    "emit": {
+      "trigger": "line-start", "sprite": "emerald.png", "count": 18,
+      "lifetime_ms": [1100, 2300], "velocity_px_s": [[-45, 45], [-96, -44]],
+      "gravity_px_s2": 56, "size_px": [8, 17], "opacity": 0.92
+    }
+  }
+}

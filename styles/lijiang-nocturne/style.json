@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "Lijiang Nocturne",
+  "palette": {
+    "sung": ["#FFEA9A", "#FF9C52"],
+    "unsung": "#F7E6E5CB",
+    "idle": "#A39BB8",
+    "translation": "#FFB2A4"
+  },
+  "text": { "family": "KaiTi", "fallback_family": "Georgia", "size_px": 58, "shadow": true, "beat_glow": 0.23, "glow": 0.16 },
+  "panel": { "fill": "#1A152BFA", "border": { "px": 2, "color": "#DA914EBA" }, "radius_px": 12 },
+  "decorations": [
+    { "image": "lantern.png", "anchor": "panel.top-left", "offset_px": [4, 4], "size_px": [125, 215], "layer": "under-text",
+      "transform": {"pivot": [0.58, 0.11], "swing_deg": 2.1, "period_ms": 3100, "audio": {"band": "bass", "brightness": 0.45}} },
+    { "image": "fan.png", "anchor": "panel.bottom-right", "offset_px": [-12, -10], "size_px": [177, 121], "layer": "under-text" }
+  ],
+  "layout": {
+    "lines_ahead": 0, "anchor": 0.33, "margin_px": 142, "align": "center", "frame_px": [1200, 300],
+    "vertical": { "margin_pct": 14, "lines_ahead": 1, "frame_px": [590, 680] }
+  },
+  "parts": { "translation": { "size_pct": 57 } },
+  "effects": {
+    "line_in": { "kind": "fade-slide", "from_px": 14, "ms": 380 },
+    "line_out": { "kind": "fade", "ms": 220 },
+    "emit": {
+      "trigger": "line-start", "sprite": "plum.png", "count": 12,
+      "lifetime_ms": [1500, 2900], "velocity_px_s": [[-95, 45], [-110, -56]],
+      "gravity_px_s2": 75, "size_px": [10, 23], "opacity": 0.9
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "name": "Perseid",
+  "palette": {
+    "sung": ["#FFF8DA", "#FFD998"],
+    "unsung": "#D5E5FFCA",
+    "idle": "#A5B6D5",
+    "translation": "#B8D7FF"
+  },
+  "text": { "family": "Georgia", "fallback_family": "Microsoft YaHei", "size_px": 54, "shadow": true, "beat_glow": 0.24, "glow": 0.15 },
+  "panel": { "fill": "#080D26" },
+  "layout": {
+    "lines_ahead": 0, "anchor": 0.32, "margin_px": 56, "align": "center", "frame_px": [960, 300],
+    "vertical": { "margin_pct": 17, "lines_ahead": 1, "frame_px": [960, 300] }
+  },
+  "parts": { "translation": { "size_pct": 50 } },
+  "decorations": [
+    { "image": "sky.png", "anchor": "panel.top", "layer": "under-text" },
+    { "image": "lake.png", "anchor": "panel.bottom", "layer": "under-text" },
+    {
+      "image": "meteor.png", "anchor": "panel.top-right", "layer": "under-text",
+      "transform": {"audio": {"band": "treble", "brightness": 0.55, "scale": 0.1}},
+      "offset_px": [-32, -18], "size_px": [128, 40],
+      "animation": { "kind": "flight", "travel_px": [-436, 84], "duration_ms": 1100, "period_ms": 6000 }
+    },
+    {
+      "image": "meteor.png", "anchor": "panel.top", "layer": "under-text",
+      "transform": {"audio": {"band": "treble", "brightness": 0.55, "scale": 0.1}},
+      "offset_px": [-84, -8], "size_px": [88, 28], "opacity": 0.82,
+      "animation": { "kind": "flight", "travel_px": [-325, 62], "delay_ms": 380, "duration_ms": 900, "period_ms": 6000 }
+    },
+    {
+      "image": "meteor.png", "anchor": "panel.top", "layer": "under-text",
+      "transform": {"audio": {"band": "treble", "brightness": 0.55, "scale": 0.1}},
+      "offset_px": [228, 6], "size_px": [105, 33],
+      "animation": { "kind": "flight", "travel_px": [-358, 69], "delay_ms": 1770, "duration_ms": 920, "period_ms": 6000 }
+    },
+    {
+      "image": "meteor.png", "anchor": "panel.top-left", "layer": "under-text",
+      "transform": {"audio": {"band": "treble", "brightness": 0.55, "scale": 0.1}},
+      "offset_px": [385, 2], "size_px": [124, 39],
+      "animation": { "kind": "flight", "travel_px": [-375, 72], "delay_ms": 2930, "duration_ms": 1200, "period_ms": 6000 }
+    },
+    {
+      "image": "meteor.png", "anchor": "panel.top-right", "layer": "under-text",
+      "transform": {"audio": {"band": "treble", "brightness": 0.55, "scale": 0.1}},
+      "offset_px": [-115, 15], "size_px": [72, 23], "opacity": 0.85,
+      "animation": { "kind": "flight", "travel_px": [-232, 45], "delay_ms": 3200, "duration_ms": 730, "period_ms": 6000 }
+    },
+    {
+      "image": "meteor.png", "anchor": "panel.top", "layer": "under-text",
+      "transform": {"audio": {"band": "treble", "brightness": 0.55, "scale": 0.1}},
+      "offset_px": [75, -12], "size_px": [115, 36],
+      "animation": { "kind": "flight", "travel_px": [-410, 79], "delay_ms": 4650, "duration_ms": 1080, "period_ms": 6000 }
+    }
+  ],
+  "effects": {
+    "line_in": { "kind": "fade-slide", "from_px": 8, "ms": 280 },
+    "line_out": { "kind": "fade", "ms": 180 }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "name": "Lantern River · 元宵节",
+  "palette": {"sung": ["#FFEBA9", "#FF915D"], "unsung": "#FFF2E6CF", "idle": "#CBC6D6AF", "translation": "#FFBCB2"},
+  "text": {"family": "KaiTi", "fallback_family": "Microsoft YaHei", "size_px": 58, "shadow": true, "beat_glow": 0.25, "glow": 0.13},
+  "panel": {"fill": "#201334"},
+  "layout": {
+    "lines_ahead": 0, "anchor": 0.32, "margin_px": 139, "align": "center", "frame_px": [960, 300],
+    "vertical": { "margin_pct": 17, "lines_ahead": 1, "frame_px": [510, 640], "fit_flights": true }
+  },
+  "parts": {"translation": {"size_pct": 52}},
+  "decorations": [
+    {"image": "canopy.png", "anchor": "panel.top", "layer": "under-text"},
+    {"image": "horizon.png", "anchor": "panel.bottom", "layer": "under-text"},
+    {"image": "lantern.png", "anchor": "panel.top", "offset_px": [-398, 208], "size_px": [18, 18], "layer": "under-text",
+      "transform": {"swing_deg": 6, "period_ms": 3350, "audio": {"band": "bass", "brightness": 0.5}}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-37, -180], "delay_ms": 350, "duration_ms": 3600, "period_ms": 4700}},
+    {"image": "lantern.png", "anchor": "panel.top", "offset_px": [-320, 208], "size_px": [22, 22], "layer": "under-text",
+      "transform": {"swing_deg": 6, "period_ms": 3670, "audio": {"band": "bass", "brightness": 0.5}}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-4, -180], "delay_ms": 1400, "duration_ms": 3750, "period_ms": 5550}},
+    {"image": "lantern.png", "anchor": "panel.top", "offset_px": [316, 208], "size_px": [27, 27], "layer": "under-text",
+      "transform": {"swing_deg": 6, "period_ms": 3000, "audio": {"band": "bass", "brightness": 0.5}}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [29, -180], "delay_ms": 0, "duration_ms": 3900, "period_ms": 6400}},
+    {"image": "lantern.png", "anchor": "panel.top", "offset_px": [410, 208], "size_px": [31, 31], "layer": "under-text",
+      "transform": {"swing_deg": 6, "period_ms": 3170, "audio": {"band": "bass", "brightness": 0.5}}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [62, -180], "delay_ms": 900, "duration_ms": 4050, "period_ms": 5150}},
+    {"image": "lantern.png", "anchor": "panel.top", "offset_px": [-246, 208], "size_px": [18, 18], "layer": "under-text",
+      "transform": {"swing_deg": 6, "period_ms": 3010, "audio": {"band": "bass", "brightness": 0.5}}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-37, -180], "delay_ms": 2200, "duration_ms": 3600, "period_ms": 5400}},
+    {"image": "lantern.png", "anchor": "panel.top", "offset_px": [5, 208], "size_px": [22, 22], "layer": "under-text",
+      "transform": {"swing_deg": 6, "period_ms": 3560, "audio": {"band": "bass", "brightness": 0.5}}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-4, -180], "delay_ms": 2750, "duration_ms": 3750, "period_ms": 6250}},
+    {"image": "lantern.png", "anchor": "panel.top", "offset_px": [243, 208], "size_px": [27, 27], "layer": "under-text",
+      "transform": {"swing_deg": 6, "period_ms": 3150, "audio": {"band": "bass", "brightness": 0.5}}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [29, -180], "delay_ms": 3800, "duration_ms": 3900, "period_ms": 5000}},
+    {"image": "lantern.png", "anchor": "panel.top", "offset_px": [-358, 208], "size_px": [31, 31], "layer": "under-text",
+      "transform": {"swing_deg": 6, "period_ms": 3270, "audio": {"band": "bass", "brightness": 0.5}}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [62, -180], "delay_ms": 4650, "duration_ms": 4050, "period_ms": 5850}},
+    {"image": "carp.png", "anchor": "panel.top-left", "offset_px": [8, 6], "size_px": [138, 138], "layer": "under-text",
+      "transform": {"pivot": [0.54, 0.08], "swing_deg": 5.5, "period_ms": 2800, "audio": {"band": "mid", "brightness": 0.42}}},
+    {"image": "tangyuan.png", "anchor": "panel.bottom-right", "offset_px": [-9, -10], "size_px": [162, 107], "layer": "under-text"}
+  ],
+  "effects": {"line_in": {"kind": "fade-slide", "from_px": 9, "ms": 280}, "line_out": {"kind": "fade", "ms": 200}}
+}

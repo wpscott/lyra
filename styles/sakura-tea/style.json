@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "name": "Sakura Tea · 春",
+  "palette": {"sung": ["#C22452", "#9C1A4D"], "unsung": "#63445A", "idle": "#865B62A6", "translation": "#875763"},
+  "text": {"family": "Georgia", "fallback_family": "Microsoft YaHei", "size_px": 54, "shadow": false, "glow": 0},
+  "panel": {"fill": "#FFF5ED"},
+  "layout": {
+    "lines_ahead": 0, "anchor": 0.32, "margin_px": 139, "align": "center", "frame_px": [960, 300],
+    "vertical": { "margin_pct": 15, "lines_ahead": 1, "frame_px": [500, 640], "fit_flights": true }
+  },
+  "parts": {"translation": {"size_pct": 52}},
+  "decorations": [
+    {"image": "canopy.png", "anchor": "panel.top", "layer": "under-text"},
+    {"image": "horizon.png", "anchor": "panel.bottom", "layer": "under-text"},
+    {"image": "petal.png", "anchor": "panel.top", "offset_px": [-460, -12], "size_px": [13, 13], "layer": "under-text",
+      "transform": {"spin_rpm": 18, "swing_deg": 40, "period_ms": 3050}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [-76, 270], "delay_ms": 350, "duration_ms": 4050, "period_ms": 5150}},
+    {"image": "petal.png", "anchor": "panel.top", "offset_px": [-143, -12], "size_px": [16, 16], "layer": "under-text",
+      "transform": {"spin_rpm": 18, "swing_deg": 40, "period_ms": 3370}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [-27, 270], "delay_ms": 1400, "duration_ms": 4200, "period_ms": 6000}},
+    {"image": "petal.png", "anchor": "panel.top", "offset_px": [174, -12], "size_px": [19, 19], "layer": "under-text",
+      "transform": {"spin_rpm": 18, "swing_deg": 40, "period_ms": 2700}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [22, 270], "delay_ms": 0, "duration_ms": 4350, "period_ms": 6850}},
+    {"image": "petal.png", "anchor": "panel.top", "offset_px": [491, -12], "size_px": [22, 22], "layer": "under-text",
+      "transform": {"spin_rpm": 18, "swing_deg": 40, "period_ms": 2870}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [-76, 270], "delay_ms": 900, "duration_ms": 4500, "period_ms": 5600}},
+    {"image": "petal.png", "anchor": "panel.top", "offset_px": [-272, -12], "size_px": [13, 13], "layer": "under-text",
+      "transform": {"spin_rpm": 18, "swing_deg": 40, "period_ms": 2710}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [-27, 270], "delay_ms": 2200, "duration_ms": 4050, "period_ms": 5850}},
+    {"image": "petal.png", "anchor": "panel.top", "offset_px": [45, -12], "size_px": [16, 16], "layer": "under-text",
+      "transform": {"spin_rpm": 18, "swing_deg": 40, "period_ms": 3260}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [22, 270], "delay_ms": 2750, "duration_ms": 4200, "period_ms": 6700}},
+    {"image": "petal.png", "anchor": "panel.top", "offset_px": [362, -12], "size_px": [19, 19], "layer": "under-text",
+      "transform": {"spin_rpm": 18, "swing_deg": 40, "period_ms": 2850}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [-76, 270], "delay_ms": 3800, "duration_ms": 4350, "period_ms": 5450}},
+    {"image": "petal.png", "anchor": "panel.top", "offset_px": [-401, -12], "size_px": [22, 22], "layer": "under-text",
+      "transform": {"spin_rpm": 18, "swing_deg": 40, "period_ms": 2970}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [-27, 270], "delay_ms": 4650, "duration_ms": 4500, "period_ms": 6300}},
+    {"image": "petal.png", "anchor": "panel.top", "offset_px": [-84, -12], "size_px": [13, 13], "layer": "under-text",
+      "transform": {"spin_rpm": 18, "swing_deg": 40, "period_ms": 3130}, "opacity": 0.72, "animation": {"kind": "flight", "travel_px": [22, 270], "delay_ms": 3350, "duration_ms": 4050, "period_ms": 6550}},
+    {"image": "parasol.png", "anchor": "panel.bottom-left", "offset_px": [8, -9], "size_px": [142, 142], "layer": "under-text",
+      "transform": {"pivot": [0.8, 0.85], "swing_deg": 2, "period_ms": 3950, "audio": {"band": "mid", "scale": 0.036}}},
+    {"image": "sakura.png", "anchor": "panel.top-right", "offset_px": [-9, 10], "size_px": [184, 121], "layer": "under-text"}
+  ],
+  "effects": {"line_in": {"kind": "fade-slide", "from_px": 9, "ms": 280}, "line_out": {"kind": "fade", "ms": 200}}
+}

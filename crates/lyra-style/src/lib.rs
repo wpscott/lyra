@@ -1504,7 +1504,10 @@ mod tests {
             assert!(romanization < translation, "{what:?}: {theme:?}");
             seen += 1;
         }
-        assert_eq!(seen, 9);
+        assert!(
+            seen >= 15,
+            "expected at least 15 shipped styles, found {seen}"
+        );
     }
 
     #[test]

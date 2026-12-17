@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "Vermilion",
+  "palette": {"sung": "#B12819", "unsung": "#173C40", "idle": "#616D65", "translation": "#345B59"},
+  "text": {"family": "Georgia", "fallback_family": "SimSun", "size_px": 58, "shadow": false},
+  "panel": {"fill": "#F6EBD4", "radius_px": 0},
+  "decorations": [
+    {"image": "west.png", "anchor": "panel.bottom-left", "offset_px": [0, 0], "size_px": [480, 120], "layer": "under-text"},
+    {"image": "east.png", "anchor": "panel.bottom-right", "offset_px": [0, 0], "size_px": [480, 120], "layer": "under-text"},
+    {"image": "swifts.png", "anchor": "panel.top-left", "offset_px": [18, 12], "size_px": [155, 76], "layer": "under-text",
+      "transform": {"float_px": 6, "swing_deg": 4, "period_ms": 3200, "audio": {"band": "mid", "scale": 0.08}}}
+  ],
+  "layout": {
+    "lines_ahead": 0, "anchor": 0.28, "margin_px": 68, "align": "center", "frame_px": [1200, 300],
+    "vertical": { "margin_pct": 12, "lines_ahead": 1, "frame_px": [1150, 440] }
+  },
+  "parts": {"translation": {"size_pct": 52}},
+  "effects": {
+    "line_in": {"kind": "fade-slide", "ms": 420, "from_px": 10},
+    "line_out": {"kind": "fade", "ms": 300}
+  }
+}

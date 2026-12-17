@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "Jade Moon · 中秋节",
+  "palette": {"sung": ["#FFF7C6", "#F7C978"], "unsung": "#DBF4F3CB", "idle": "#CBC6D6AF", "translation": "#ADDAD4"},
+  "text": {"family": "SimSun", "fallback_family": "Microsoft YaHei", "size_px": 58, "shadow": true, "beat_glow": 0.23, "glow": 0.13},
+  "panel": {"fill": "#092C3B"},
+  "layout": {
+    "lines_ahead": 0, "anchor": 0.32, "margin_px": 139, "align": "center", "frame_px": [960, 300],
+    "vertical": { "margin_pct": 15, "lines_ahead": 1, "frame_px": [500, 600], "fit_flights": true }
+  },
+  "parts": {"translation": {"size_pct": 52}},
+  "decorations": [
+    {"image": "canopy.png", "anchor": "panel.top", "layer": "under-text"},
+    {"image": "horizon.png", "anchor": "panel.bottom", "layer": "under-text"},
+    {"image": "osmanthus.png", "anchor": "panel.top", "offset_px": [-460, 92], "size_px": [10, 10], "layer": "under-text",
+      "transform": {"spin_rpm": 22}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-37, -75], "delay_ms": 350, "duration_ms": 1900, "period_ms": 3000}},
+    {"image": "osmanthus.png", "anchor": "panel.top", "offset_px": [-143, 92], "size_px": [13, 13], "layer": "under-text",
+      "transform": {"spin_rpm": 22}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-4, -75], "delay_ms": 1400, "duration_ms": 2050, "period_ms": 3850}},
+    {"image": "osmanthus.png", "anchor": "panel.top", "offset_px": [174, 92], "size_px": [15, 15], "layer": "under-text",
+      "transform": {"spin_rpm": 22}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [29, -75], "delay_ms": 0, "duration_ms": 2200, "period_ms": 4700}},
+    {"image": "osmanthus.png", "anchor": "panel.top", "offset_px": [491, 92], "size_px": [18, 18], "layer": "under-text",
+      "transform": {"spin_rpm": 22}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [62, -75], "delay_ms": 900, "duration_ms": 2350, "period_ms": 3450}},
+    {"image": "osmanthus.png", "anchor": "panel.top", "offset_px": [-272, 92], "size_px": [10, 10], "layer": "under-text",
+      "transform": {"spin_rpm": 22}, "opacity": 0.86, "animation": {"kind": "flight", "travel_px": [-37, -75], "delay_ms": 2200, "duration_ms": 1900, "period_ms": 3700}},
+    {"image": "rabbit.png", "anchor": "panel.bottom-left", "offset_px": [8, -9], "size_px": [141, 141], "layer": "under-text",
+      "transform": {"float_px": 4, "period_ms": 4200, "audio": {"band": "mid", "brightness": 0.32}}},
+    {"image": "mooncake.png", "anchor": "panel.bottom-right", "offset_px": [-9, -10], "size_px": [165, 109], "layer": "under-text"}
+  ],
+  "effects": {"line_in": {"kind": "fade-slide", "from_px": 9, "ms": 280}, "line_out": {"kind": "fade", "ms": 200}, "emit": {"trigger": "line-start", "sprite": "osmanthus.png", "count": 12, "lifetime_ms": [1150, 2200], "velocity_px_s": [[-64, 64], [-100, -49]], "gravity_px_s2": 55, "size_px": [8, 18], "opacity": 0.87}}
+}
