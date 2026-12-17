@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101013">
+  <title>Lyra · Style Gallery</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="gallery.css">
+  <script defer src="gallery.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <img class="mark" src="mark.svg" alt="" width="36" height="36">
+      <strong>Lyra</strong>
+      <h1>Style Gallery</h1>
+      <button id="shuffle" title="Play a random style" aria-label="Shuffle" data-icon="shuffle"><span>Shuffle</span></button>
+      <button id="tour" aria-pressed="false" title="Play the visible styles in sequence"><span>Play all</span></button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section id="player" aria-label="Style preview">
+      <div class="stage">
+        <video id="clip" muted playsinline loop preload="auto"></video>
+        <div class="top">
+          <h2><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="title" aria-live="polite"></span></h2>
+          <div class="modes" role="group" aria-label="Layout">
+            <button id="wide" data-icon="wide" aria-pressed="true" aria-label="Horizontal" title="Horizontal lyrics"><span>Horizontal</span></button>
+            <button id="tall" data-icon="tall" aria-pressed="false" aria-label="Vertical" title="Vertical lyrics"><span>Vertical</span></button>
+          </div>
+        </div>
+        <p id="error" role="alert" hidden>Couldn’t play this clip. <button id="retry">Try again</button></p>
+      </div>
+      <div class="controls">
+        <button id="prev" data-icon="prev" aria-label="Previous style" title="Previous style (←)"></button>
+        <button id="toggle" aria-label="Play"></button>
+        <button id="next" data-icon="next" aria-label="Next style" title="Next style (→)"></button>
+        <time id="elapsed">0:00</time>
+        <input id="seek" aria-label="Playback position" type="range" min="0" max="12" value="0" step="0.01">
+        <time id="duration">0:12</time>
+        <button id="sound" aria-label="Unmute"></button>
+        <button id="expand" aria-label="Enter fullscreen"></button>
+      </div>
+    </section>
+    <div class="tools">
+      <nav aria-label="Style categories">
+        <button data-filter="All" aria-pressed="true">All styles <span id="total"></span></button>
+        <button data-filter="Signature" data-icon="stars">Signature</button>
+        <button data-filter="Holidays" data-icon="gift">Holidays</button>
+        <button data-filter="Seasons" data-icon="leaf">Seasons</button>
+        <button data-filter="Essentials" data-icon="type">Essentials</button>
+        <button data-filter="Saved" data-icon="heart">Saved</button>
+      </nav>
+      <label class="search" data-icon="search"><input type="search" id="query" aria-label="Search styles" placeholder="Search styles" autocomplete="off"></label>
+    </div>
+    <div id="cards" role="group" aria-label="Styles"></div>
+    <div id="empty" hidden><p></p><button id="reset">Show all styles</button></div>
+    <noscript>Please enable JavaScript to preview the styles.</noscript>
+  </main>
+  <footer class="wrap"><span>Rendered with Lyra · Original instrumental loop</span><a href="#player">Back to top ↑</a></footer>
+</body>
+</html>

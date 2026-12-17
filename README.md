@@ -2,6 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
+Open the [style gallery](docs/demo/index.html) locally to preview 24 lyric
+styles with music. The gallery includes 16 vertical layouts and works offline.
+
 Lyra renders time-synced lyrics on Windows. It reads playback state from the
 system media session (SMTC) instead of from a player plugin. One core serves two
 front ends: a standalone C ABI DLL that draws an overlay, and a native OBS source
