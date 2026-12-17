@@ -1634,14 +1634,14 @@ mod tests {
 
         // The next run of the same engine looks like this one.
         assert_eq!(unsafe { lyra_stop(engine) }, LYRA_OK);
-        unsafe { *(*engine).shared.frame.lock().unwrap() = None };
+        unsafe { *(&(*engine).shared).frame.lock().unwrap() = None };
         assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
         assert!(shows(red), "kept for the next start");
 
         // Without the ones of a package that has been loaded again since.
         assert_eq!(unsafe { lyra_stop(engine) }, LYRA_OK);
         assert_eq!(unsafe { lyra_reload_style(engine) }, LYRA_OK);
-        unsafe { *(*engine).shared.frame.lock().unwrap() = None };
+        unsafe { *(&(*engine).shared).frame.lock().unwrap() = None };
         assert_eq!(unsafe { lyra_start(engine) }, LYRA_OK);
         assert!(draws(engine, |_| true));
         assert!(shows(nothing), "not brought back by a start");
@@ -1678,7 +1678,7 @@ mod tests {
             ));
             // Nor does it come again with the frames that follow.
             for _ in 0..3 {
-                unsafe { *(*engine).shared.frame.lock().unwrap() = None };
+                unsafe { *(&(*engine).shared).frame.lock().unwrap() = None };
                 assert!(draws(engine, |_| true));
             }
             assert_eq!(reported("Definitely Not A Font 12345"), times);
@@ -1823,7 +1823,7 @@ mod tests {
                 ..options()
             };
             let engine = unsafe { lyra_create(&options) };
-            let opts = unsafe { (*engine).shared.opts.clone() };
+            let opts = unsafe { (&(*engine).shared).opts.clone() };
             unsafe { lyra_destroy(engine) };
             opts
         };
