@@ -1585,9 +1585,39 @@ mod tests {
         })
     }
 
+    /// A cold CI runner can take several seconds to load the executable and
+    /// fonts for the first frame. Give the first visible frame room for that
+    /// startup work while keeping genuine failures bounded.
+    const FRAME_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+
+    fn wait_for_frame(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + FRAME_PATIENCE;
+        loop {
+            if done() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Whether the engine draws a frame that passes `wanted`.
     fn draws(engine: *mut LyraEngine, wanted: impl Fn(&[u8]) -> bool) -> bool {
-        within_two_seconds(|| frame(engine).map_or(false, |pixels| wanted(&pixels)))
+        let shown = wait_for_frame(|| frame(engine).map_or(false, |pixels| wanted(&pixels)));
+        if !shown {
+            let running = unsafe { lyra_is_running(engine) };
+            let ready = unsafe {
+                (&(*engine).shared)
+                    .frame
+                    .lock()
+                    .map(|slot| slot.is_some())
+                    .unwrap_or(false)
+            };
+            eprintln!("no matching frame within {FRAME_PATIENCE:?}: running={running}, frame_ready={ready}");
+        }
+        shown
     }
 
     fn last_error() -> String {
@@ -2847,7 +2877,8 @@ mod tests {
 
         let mut buffer = vec![0u8; 320 * 120 * 4];
         let mut painted = false;
-        for _ in 0..200 {
+        let deadline = Instant::now() + FRAME_PATIENCE;
+        loop {
             let code =
                 unsafe { lyra_render_frame(engine, 320, 120, 0, buffer.as_mut_ptr(), 320 * 4) };
             if code == LYRA_OK {
@@ -2856,9 +2887,16 @@ mod tests {
                     break;
                 }
             }
+            if Instant::now() >= deadline {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(painted, "a frame with visible pixels arrived");
+        assert!(
+            painted,
+            "a frame with visible pixels arrived; engine running: {}",
+            unsafe { lyra_is_running(engine) }
+        );
 
         // A size the engine was not created for is refused rather than stretched.
         let code = unsafe { lyra_render_frame(engine, 640, 240, 0, buffer.as_mut_ptr(), 640 * 4) };
