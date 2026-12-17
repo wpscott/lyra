@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
-- The README in simplified Chinese, as `README.zh-CN.md`. Both archives carry it.
+The OBS plugin gains an installer and translated source names. The release
+archives now match the layout of each supported OBS version, and GitHub Actions
+publishes every release.
+
+- The README in simplified Chinese, as `README.zh-CN.md`. Every archive and the OBS installer carry it.
 - OBS: an outline around the text, as OBS's own text source has one: *Outline the
   text*, its width and its colour. Over a style package a width or colour you
   changed restyles the package's stroke, and the switch adds one or removes it.
@@ -51,6 +55,7 @@
   Inno Setup 7.1.0. It publishes both raw DLLs, the three archives, the OBS
   installer and a checksum manifest as workflow artifacts and GitHub Release
   assets. The tag must match the version in `Cargo.toml`.
+- 657 tests pass; 9 tests that contact live services stay ignored.
 
 ## 1.2.0
 
