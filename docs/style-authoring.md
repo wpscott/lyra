@@ -69,7 +69,7 @@ array is a gradient.
 | `text.glow` | `0.0..=1.0` strength of a halo in the sung colour around the portion already sung |
 | `text.beat_glow` | Extra halo strength on bass hits in OBS, from 0 to 1. The combined glow is capped at 1. |
 | `text.letter_spacing_px` | parsed, not applied |
-| `panel.fill` | panel colour; omit for no panel. The panel is as large as the overlay or the source |
+| `panel.fill` | Panel colour across the overlay or source. Omit to inherit the host setting, or use `"#00000000"` for a transparent panel. |
 | `panel.radius_px` | corner radius, half the shorter side at most |
 | `panel.border` | `{px, color}` |
 | `panel.padding` | parsed, not applied |
@@ -90,6 +90,57 @@ array is a gradient.
 | `effects.line_in` | `{kind: "fade" or "fade-slide", ms, from_px}` |
 | `effects.line_out` | `{kind: "fade", ms}` |
 | `behaviour` / `filters` | host concerns; reported and ignored |
+
+## Transparent overlays
+
+Use `"panel": {"fill": "#00000000"}` to clear a host's default panel.
+In OBS, **Transparent background** hides the panel, border and cover for
+any package. All sprites, flights, transforms, meters and particles keep
+their slots. An outline helps the glyphs stand out over footage.
+
+Use the optional top-level `transparent` object to provide alternate text
+settings for this mode. For example, a pale lyric can use a dark stroke and
+more opaque upcoming words.
+
+```json
+"transparent": {
+  "outline": {"px": 2.6, "color": "#11172F"},
+  "unsung": "#C9D6FFA6",
+  "idle": "#ADBBECAA",
+  "translation": "#DFE6FFED"
+}
+```
+
+Omit any field to inherit its regular value. A dark lyric usually needs a
+pale outline. OBS applies manual overrides after these settings. Check the
+result against both light and dark footage, including the smaller translation.
+
+For edge art that could cover a short source, set `transparent_size_px`
+on the decoration. This optional width and height replace `size_px` in OBS
+when transparency is active, with the same design-frame scaling. For example,
+Perseid uses `"transparent_size_px": [1420, 83]` for its sky so the faded
+ends stay outside the preview. Omit the field
+to keep the original size. The artwork itself retains its own alpha.
+
+Open the [gallery with transparency on](demo/index.html#transparent).
+Use **Transparent background** (**T**) to compare any style with its original
+preview. Choose **Your image** or drop a picture onto the player to change the
+background for the player and thumbnails together. The picture stays local
+and reloading the page clears it. The six **Minimal** styles use sample
+gradients when transparency is off.
+
+| Style folder | What appears over your scene |
+| --- | --- |
+| `clear-voice` | White and yellow captions with a dark outline for detailed footage |
+| `inkstone` | Dark brush lettering with an ivory outline for pale artwork |
+| `sunprint` | Bold italic lettering with a coral shadow |
+| `star-thread` | Three gold stars above the lyric and a few sparks on each new line |
+| `petal-post` | A small blossom branch beside the lyric and drifting petals |
+| `mint-signal` | A compact OBS spectrum above the lyric, with a static image in other hosts |
+
+These packages keep the frame edges free. Their decorations use `line`
+anchors so they disappear when there is no active lyric. All six also
+include vertical settings for Chinese and Japanese.
 
 ## Vertical writing
 

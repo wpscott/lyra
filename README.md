@@ -2,8 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Open the [style gallery](docs/demo/index.html) locally to preview 24 lyric
-styles with music. The gallery includes 16 vertical layouts and works offline.
+Open the [style gallery](docs/demo/index.html) locally to preview 30 lyric
+styles with music. The gallery includes 22 vertical layouts and works offline.
+Toggle **Transparent background** (**T**) for any style. Click **Your image**
+or drop a picture onto the player to preview it behind the lyrics and thumbnails.
+The picture stays in your browser until you remove it or reload the page.
 
 Lyra renders time-synced lyrics on Windows. It reads playback state from the
 system media session (SMTC) instead of from a player plugin. One core serves two
@@ -447,25 +450,28 @@ style takes the family's bold face; a family without one, such as SimHei or
 KaiTi, is drawn with thicker strokes, as Windows draws it. Picking a font also
 sets its size in pixels.
 
-The background is transparent by default: the canvas keeps zero alpha around the
-text, so the source composites over the scene without painting a panel. Turn
-*Transparent background* off to put the track's cover behind the text. The
-background colour is painted instead while there is no cover, or always when
-*Show the artwork as background* is off. The text block sits in the middle of the
-source, down its height in horizontal writing and across its width in vertical
-writing.
+Choose a **Style package** from the folders under the plugin's `data/styles`.
+The dialog shows the style's defaults. A manual edit overrides that setting
+for this source, even after switching styles. The sung colour picker shows
+the first gradient stop. Picking a colour replaces the gradient. Outline width
+and colour are available when **Outline the text** is on.
 
-The **Style** list shows the folders under the plugin's `data/styles` by folder
-name. A style package brings its own colours, sizes, face, and panel, and
-properties left untouched do not paint over it. A property changed by hand wins
-over the package: a font size takes the translation along, a sung colour
-replaces the package's gradient, and *Transparent background* switched on by
-hand hides its panel. *Outline the text* switched by hand adds a stroke or
-removes the package's, and an outline width or colour changed by hand restyles
-the package's own stroke. The dialog's *Defaults* button clears every change,
-including the chosen style. A package can select vertical writing with
-`layout.writing_mode`; the *Vertical text* switch left untouched keeps that
-choice, and worked by hand it overrides the package in either direction.
+**Transparent background** works with every package. It hides the panel,
+its border and album artwork while keeping decorations, particles, motion and
+audio effects. Styles can adjust the outline and secondary text colours for
+contrast over video. Your manual overrides take priority over those package
+values.
+Turn it off to restore the style panel or choose a background
+colour. **Show the artwork as background** uses the cover when available,
+with the panel or colour as a fallback. A source without a style starts
+transparent, as do styles with no fill or a fully transparent fill.
+
+**Reset font, colours, outline and background** restores the current style's
+appearance and keeps the selected package, dimensions, timing and writing
+direction. OBS's **Defaults** resets the entire source. The **Vertical text**
+switch overrides the package's `layout.writing_mode`. Lyra centres the text
+block in the source: down the height in horizontal writing, across the width
+in vertical writing.
 
 The OBS cache lives at `%LOCALAPPDATA%\lyra\obs\lyrics`, separate from the
 standalone overlay's cache because they are separate programs. The path needs no

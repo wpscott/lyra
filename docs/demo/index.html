@@ -21,15 +21,15 @@
   </header>
   <main class="wrap">
     <section id="player" aria-label="Style preview">
+      <div class="top">
+        <h2><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="title" aria-live="polite"></span></h2>
+        <div class="modes" role="group" aria-label="Layout">
+          <button id="wide" data-icon="wide" aria-pressed="true" aria-label="Horizontal" title="Horizontal lyrics"><span>Horizontal</span></button>
+          <button id="tall" data-icon="tall" aria-pressed="false" aria-label="Vertical" title="Vertical lyrics"><span>Vertical</span></button>
+        </div>
+      </div>
       <div class="stage">
         <video id="clip" muted playsinline loop preload="auto"></video>
-        <div class="top">
-          <h2><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="title" aria-live="polite"></span></h2>
-          <div class="modes" role="group" aria-label="Layout">
-            <button id="wide" data-icon="wide" aria-pressed="true" aria-label="Horizontal" title="Horizontal lyrics"><span>Horizontal</span></button>
-            <button id="tall" data-icon="tall" aria-pressed="false" aria-label="Vertical" title="Vertical lyrics"><span>Vertical</span></button>
-          </div>
-        </div>
         <p id="error" role="alert" hidden>Couldn’t play this clip. <button id="retry">Try again</button></p>
       </div>
       <div class="controls">
@@ -43,10 +43,26 @@
         <button id="expand" aria-label="Enter fullscreen"></button>
       </div>
     </section>
+    <div id="backdrops" role="group" aria-label="Preview background">
+      <button id="transparent" role="switch" aria-checked="false" aria-keyshortcuts="T" title="Toggle transparent background (T)">
+        <span class="switch" aria-hidden="true"></span>Transparent background
+      </button>
+      <div class="surfaces">
+        <button data-bg="grid" aria-pressed="false" title="Checkerboard">Grid</button>
+        <button data-bg="dark" aria-pressed="false">Dark</button>
+        <button data-bg="light" aria-pressed="false">Light</button>
+        <button data-bg="picture" id="my-image" aria-pressed="false" title="Use your selected image" hidden>My image</button>
+      </div>
+      <button id="choose-image" data-icon="photo" title="Preview a local picture on this device"><span>Your image</span></button>
+      <button id="remove-image" aria-label="Remove your image" title="Remove your image" data-icon="close" hidden></button>
+      <input id="picture" type="file" accept="image/png,image/jpeg,image/webp,image/avif" hidden>
+      <span id="image-error" role="alert" hidden>Couldn’t read this picture. Try a PNG or JPEG.</span>
+    </div>
     <div class="tools">
       <nav aria-label="Style categories">
         <button data-filter="All" aria-pressed="true">All styles <span id="total"></span></button>
         <button data-filter="Signature" data-icon="stars">Signature</button>
+        <button data-filter="Minimal" data-icon="layers">Minimal</button>
         <button data-filter="Holidays" data-icon="gift">Holidays</button>
         <button data-filter="Seasons" data-icon="leaf">Seasons</button>
         <button data-filter="Essentials" data-icon="type">Essentials</button>

@@ -19,6 +19,12 @@ const styles = [
   ["glass-summer", "Glass Summer", "Seasons", "夏 风铃 sea hydrangea"],
   ["lijiang-nocturne", "Lijiang Nocturne", "Signature", "丽江 古城 lantern"],
   ["frostbound", "Frostbound", "Seasons", "冬 snow winter"],
+  ["star-thread", "Star Thread", "Minimal", "透明 星光 gold stars sparkle"],
+  ["petal-post", "Petal Post", "Minimal", "透明 樱花 pink sakura blossom"],
+  ["mint-signal", "Mint Signal", "Minimal", "透明 频谱 spectrum audio meter"],
+  ["sunprint", "Sunprint", "Minimal", "透明 复古 pop retro text only"],
+  ["inkstone", "Inkstone", "Minimal", "透明 水墨 brush calligraphy text only"],
+  ["clear-voice", "Clear Voice", "Minimal", "透明 字幕 subtitles captions text only"],
   ["folia-night", "Folia Night", "Essentials"],
   ["apple-music", "Apple Music-like", "Essentials"],
   ["pink-outline", "Pink Outline", "Essentials"],
@@ -33,6 +39,9 @@ const styles = [
 });
 
 const paths = {
+  close: '<path d="m6 6 12 12M6 18 18 6"/>',
+  layers: '<path d="m2 7 10-5 10 5-10 5Zm0 5 10 5 10-5M2 17l10 5 10-5"/>',
+  photo: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5-11 11"/>',
   wide: '<rect x="2" y="5" width="20" height="14" rx="2"/>',
   tall: '<rect x="5" y="2" width="14" height="20" rx="2"/>',
   heart: '<path d="M20.5 5.4a5.55 5.55 0 0 0-7.9 0l-.6.7-.6-.7a5.55 5.55 0 0 0-7.9 7.8l8.5 8 8.5-8a5.55 5.55 0 0 0 0-7.8Z"/>',
@@ -66,6 +75,88 @@ try {
 } catch { /* Private windows can disable local storage. */ }
 let active, category = "All", visible = styles, touring = false, preferVertical = false;
 
+// Minimal styles draw alpha over a studio swatch. Other packages use a second
+// native render with the OBS transparency switch enabled.
+const backgrounds = $("backdrops").querySelectorAll("[data-bg]");
+let transparent = location.hash === "#transparent";
+let surface = "grid", pictureURL, pictureRequest = 0;
+function thumbnail(style) {
+  return media(style.id + (transparent && style.category !== "Minimal" ? "-overlay.webp" : ".webp"));
+}
+function showSurface() {
+  document.body.dataset.bg = transparent ? surface : "studio";
+  $("transparent").setAttribute("aria-checked", transparent);
+  backgrounds.forEach(b => b.setAttribute("aria-pressed", transparent && b.dataset.bg === surface));
+  $("my-image").hidden = $("remove-image").hidden = !pictureURL;
+  const label = pictureURL ? "Replace image" : "Your image";
+  $("choose-image").querySelector("span").textContent = label;
+  $("choose-image").setAttribute("aria-label", label);
+  $("image-error").hidden = true;
+}
+function background(enabled, name = surface) {
+  const changed = transparent !== enabled;
+  transparent = enabled;
+  surface = name;
+  showSurface();
+  if (!changed) return;
+  // Switching between swatches or pictures never restarts the media.
+  if (active.category !== "Minimal") load(active, video.currentTime, !video.paused);
+  $("cards").querySelectorAll("img").forEach((img, i) => {
+    img.src = thumbnail(visible[i]);
+  });
+}
+$("transparent").onclick = () => background(!transparent);
+backgrounds.forEach(button => button.onclick = () => background(true, button.dataset.bg));
+$("choose-image").onclick = () => $("picture").click();
+$("remove-image").onclick = () => {
+  ++pictureRequest;
+  URL.revokeObjectURL(pictureURL);
+  pictureURL = null;
+  document.body.style.removeProperty("--picture");
+  background(transparent, surface === "picture" ? "grid" : surface);
+};
+async function useImage(file) {
+  const request = ++pictureRequest;
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  image.src = url;
+  try {
+    await image.decode();
+  } catch {
+    URL.revokeObjectURL(url);
+    if (request === pictureRequest) $("image-error").hidden = false;
+    return;
+  }
+  if (request !== pictureRequest) {
+    URL.revokeObjectURL(url);
+    return;
+  }
+  if (pictureURL) URL.revokeObjectURL(pictureURL);
+  pictureURL = url;
+  document.body.style.setProperty("--picture", 'url("' + url + '")');
+  $("my-image").title = file.name;
+  background(true, "picture");
+}
+$("picture").onchange = event => {
+  const file = event.target.files[0];
+  if (file) useImage(file);
+  event.target.value = "";
+};
+player.ondragover = event => {
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  player.classList.add("drop");
+};
+player.ondragleave = event => {
+  if (!player.contains(event.relatedTarget)) player.classList.remove("drop");
+};
+player.ondrop = event => {
+  event.preventDefault();
+  player.classList.remove("drop");
+  const file = event.dataTransfer.files[0];
+  if (file) useImage(file);
+};
+
 function control(id, glyph, name, shortcut) {
   const button = $(id);
   button.innerHTML = icon(glyph);
@@ -97,8 +188,9 @@ function filter() {
     const card = document.createElement("div");
     card.className = "card";
     card.dataset.id = style.id;
+    if (style.category === "Minimal") card.classList.add("minimal");
     card.innerHTML = '<button class="choose"><span class="art"><img alt="" loading="lazy" src="' +
-      media(style.id + ".webp") + '"></span><span class="caption">' + style.name +
+      thumbnail(style) + '"></span><span class="caption">' + style.name +
       '</span></button><button class="save">' + icon("heart") + '</button>';
     card.querySelector(".choose").onclick = () => select(style);
     const save = card.querySelector(".save");
@@ -125,7 +217,10 @@ function filter() {
   $("tour").disabled = !visible.length;
   if (touring && !visible.length) tour(false);
 }
-filters.forEach(button => button.onclick = () => { category = button.dataset.filter; filter(); });
+filters.forEach(button => button.onclick = () => {
+  category = button.dataset.filter;
+  filter();
+});
 $("query").oninput = filter;
 $("reset").onclick = () => { $("query").value = ""; category = "All"; filter(); };
 
@@ -167,9 +262,12 @@ function load(style, position, autoplay) {
   $("tall").disabled = !style.vertical;
   $("tall").title = style.vertical ? "Vertical lyrics" : "Horizontal layout only";
   player.classList.toggle("portrait", portrait);
+  const minimal = style.category === "Minimal";
+  player.classList.toggle("minimal", minimal);
+  player.dataset.id = style.id;
   player.style.setProperty("--back", 'url("' + media(style.id + ".webp") + '")');
   video.setAttribute("aria-label", style.name + (portrait ? " vertical" : " horizontal") + " preview");
-  video.src = media(style.id + (portrait ? "-v" : "") + ".mp4");
+  video.src = media(style.id + (portrait ? "-v" : "") + (transparent || minimal ? ".webm" : ".mp4"));
   video.currentTime = position;
   if (autoplay) play();
   playback();
@@ -233,7 +331,7 @@ document.addEventListener("keydown", event => {
   if (event.metaKey || event.ctrlKey || event.altKey || event.target.matches("input")) return;
   const key = event.key.toLowerCase();
   if (key === " " && event.target.matches("button")) return;
-  const action = {" ": "toggle", arrowleft: "prev", arrowright: "next", m: "sound", f: "expand"}[key];
+  const action = {" ": "toggle", arrowleft: "prev", arrowright: "next", m: "sound", f: "expand", t: "transparent"}[key];
   if (action && !$(action).hidden) {
     event.preventDefault();
     $(action).click();
@@ -242,5 +340,6 @@ document.addEventListener("keydown", event => {
 tour(false);
 sound();
 fullscreen();
+showSurface();
 load(styles[0], reduced ? 2.15 : 0.7, !reduced);
 filter();

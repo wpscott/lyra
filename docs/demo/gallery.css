@@ -44,11 +44,11 @@ h1 { margin-right: auto; margin-left: 21px; border-left: 1px solid #3b3a41; padd
   content: ""; position: absolute; inset: 0; pointer-events: none;
 }
 #player::after { border-radius: inherit; border: 1px solid #ffffff17 }
-.stage { position: relative; aspect-ratio: 1200 / 408; cursor: pointer; isolation: isolate }
+.stage { position: relative; aspect-ratio: 1200 / 408; cursor: pointer; isolation: isolate; overflow: hidden }
 .stage::before { background: var(--back) center / cover; filter: blur(40px) brightness(.43); transform: scale(1.2); z-index: -1 }
 .stage::after { background: linear-gradient(0deg, #040409c9, transparent 23%); z-index: 1 }
 video { width: 100%; height: 100%; display: block; position: absolute; object-fit: contain }
-#player.portrait .stage { aspect-ratio: auto; height: clamp(420px, 69vh, 760px) }
+#player.portrait .stage { aspect-ratio: auto }
 .top { position: absolute; z-index: 2; left: var(--inset); right: var(--inset); top: 21px; justify-content: space-between; pointer-events: none }
 h2,.modes {
   border-radius: 30px; background: rgb(15 15 23 / 58%); backdrop-filter: blur(18px);
@@ -108,6 +108,61 @@ nav svg { width: 16px; height: 16px }
 .choose { display: block; width: 100%; text-align: left; border-radius: 13px; font-size: 15px; font-weight: 550; letter-spacing: -.12px }
 .art { display: block; position: relative; border-radius: 13px; aspect-ratio: 720 / 312; background: var(--raised); transition: box-shadow .18s }
 .art img { width: 100%; height: 100%; border-radius: inherit; display: block; object-fit: cover }
+[data-id="star-thread"] { --studio: radial-gradient(ellipse at 80% 10%,#675693,transparent 62%),linear-gradient(145deg,#101a37,#322552,#914f68) }
+[data-id="petal-post"] { --studio: radial-gradient(ellipse at top left,#fff8e3,transparent 60%),linear-gradient(130deg,#fcc2be,#f9d2dd,#cabacd) }
+[data-id="mint-signal"] { --studio: radial-gradient(ellipse at bottom left,#086f72,transparent 70%),linear-gradient(150deg,#00253e,#07152f,#343075) }
+[data-id="sunprint"] { --studio: linear-gradient(132deg,#2775db,#6e67e7 62%,#ec8ec5) }
+[data-id="inkstone"] { --studio: linear-gradient(145deg,#9cbdbb,#f7edd3 58%,#e2bf99) }
+[data-id="clear-voice"] { --studio: linear-gradient(120deg,#223046 49.9%,#dddfe3 50%) }
+[data-bg="dark"] { --surface: #15151a }
+[data-bg="light"] { --surface: #faf9f6 }
+[data-bg="grid"] { --surface: repeating-conic-gradient(#858690 0 25%,#9596a0 0 50%) center / 32px 32px }
+[data-bg="picture"] { --surface: var(--picture) center / cover no-repeat }
+:is(body:not([data-bg="studio"]),.minimal) .art,
+:is(body:not([data-bg="studio"]),.minimal) video { background: var(--surface, var(--studio)) }
+:is(body:not([data-bg="studio"]),.minimal) .stage::before { display: none }
+#player.portrait video {
+  position: relative; margin-inline: auto; width: auto; max-width: 100%; height: 100%; aspect-ratio: 3 / 4;
+}
+#player.portrait:not(:fullscreen) .stage { height: min(69vh,760px,117.33vw) }
+#player.drop::after { border: 2px dashed var(--lilac); background: #ba9eff28; z-index: 5 }
+#backdrops,.surfaces { display: flex; gap: 6px; align-items: center }
+#backdrops { flex-wrap: wrap; margin: -15px 0 25px; color: #dddde4; font-size: 13px }
+#backdrops button { font-size: inherit; border-radius: 20px; height: 34px }
+#transparent { gap: 10px; margin-right: 10px }
+#transparent:hover { color: white }
+.switch { background: #42424b; width: 34px; border-radius: 20px; padding: 3px }
+.switch::before { content: ""; display: block; width: 14px; height: 14px; background: white; border-radius: 50% }
+[aria-checked=true] .switch { background: var(--lilac) }
+[aria-checked=true] .switch::before { transform: translateX(14px); background: #211831 }
+.surfaces { border-left: 1px solid #35353e; padding-left: 16px }
+.surfaces button,#choose-image,#remove-image { padding-inline: 11px; border: 1px solid #393940 }
+.surfaces button::before {
+  content: ""; width: 15px; height: 15px; background: var(--surface);
+  border-radius: 4px; box-shadow: inset 0 0 0 1px #ffffff38;
+}
+.surfaces [data-bg="grid"]::before { background: repeating-conic-gradient(#777882 0 25%,#cdcdd5 0 50%) center / 8px 8px }
+#backdrops button:not(#transparent):hover { background: #25252e }
+.surfaces [aria-pressed=true] { color: var(--lilac); border-color: var(--lilac); background: #c2acff0c }
+#choose-image { margin-left: auto }
+#remove-image { width: 34px; padding: 0 }
+#choose-image svg { width: 16px; height: 16px }
+#image-error { color: #ffaaa9; width: 100% }
+@media (min-width: 801px) {
+  /* Keep the player chrome clear of artwork along all four edges. */
+  #player:not(:fullscreen) {
+    display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center;
+    background: var(--raised);
+  }
+  #player:not(:fullscreen) .stage { grid-column: 1 / -1; grid-row: 1; width: 100%; background: #0d0d11 }
+  #player:not(:fullscreen) .stage::after { display: none }
+  #player:not(:fullscreen) .top { display: contents }
+  #player:not(:fullscreen) h2 { grid-area: 2 / 1; background: none; box-shadow: none; padding-inline: 20px }
+  #player:not(:fullscreen) .modes { grid-area: 2 / 3; margin-right: 14px }
+  #player:not(:fullscreen) .controls { grid-area: 2 / 2; position: relative; inset: auto; margin: 11px 20px 11px 0 }
+  #player:not(:fullscreen) #toggle { height: 38px; flex-basis: 38px }
+  main:has([data-filter="Minimal"][aria-pressed="true"]) #cards { grid-template-columns: repeat(3,minmax(0,1fr)) }
+}
 .art::after { content:""; position:absolute; inset:0; border-radius:inherit; border:1px solid #ffffff10 }
 .choose[aria-current=true] .art { box-shadow: 0 0 0 2px var(--ground),0 0 0 4px var(--lilac) }
 .choose[aria-current=true] { color: var(--lilac) }
@@ -125,12 +180,12 @@ nav svg { width: 16px; height: 16px }
 footer { justify-content: space-between; padding-block: 24px; margin-top: 40px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px }
 footer a { color: inherit; text-decoration: none }
 footer a:hover { color: white }
-@media (max-width: 1180px) {
+@media (max-width: 1280px) {
   .wrap { width: 92% }
   nav button { padding-inline: 12px }
   #cards { gap: 22px 17px }
 }
-@media (max-width: 1000px) {
+@media (max-width: 1120px) {
   #cards { grid-template-columns: repeat(3,minmax(0,1fr)) }
   .tools { flex-wrap: wrap }
   nav { gap: 6px; flex-wrap: wrap }
@@ -138,7 +193,19 @@ footer a:hover { color: white }
   .controls { gap: 8px; bottom: 12px }
   .top { top: 14px }
 }
+@media (min-width: 801px) and (max-width: 960px) {
+  #player:not(:fullscreen) .modes span { display: none }
+  #player:not(:fullscreen) .modes button { width: 42px }
+  #backdrops { font-size: 12px }
+  #transparent { margin-right: 4px }
+  .surfaces { padding-left: 10px }
+  .surfaces button,#choose-image { gap: 5px; padding-inline: 8px }
+  nav button { font-size: 13px; gap: 5px; padding-inline: 9px }
+}
 @media (max-width: 800px) {
+  #backdrops { margin: -6px 0 19px; font-size: 12px }
+  .surfaces { order: 1; width: 100%; border: 0; padding: 0; flex-wrap: wrap }
+  #player.portrait:not(:fullscreen) .stage { height: calc(min(65vh,122.66vw) + 51px) }
   .bar { height: 66px }
   #player { margin: 18px 0 20px; border-radius: 16px; background: #1b1b21 }
   .stage::after,.stage::before { display: none }
@@ -162,6 +229,11 @@ footer a:hover { color: white }
   #cards { grid-template-columns: repeat(2,minmax(0,1fr)) }
 }
 @media (max-width: 560px) {
+  #player.portrait:not(:fullscreen) .stage { height: calc(min(65vh,122.66vw) + 48px) }
+  .surfaces button,#choose-image { padding-inline: 8px; gap: 5px }
+  #transparent { margin-right: 0; gap: 6px }
+  #backdrops:has(#my-image:not([hidden])) #choose-image span { display: none }
+  #backdrops:has(#my-image:not([hidden])) #choose-image { width: 34px }
   .mark { width: 27px; margin-right: 5px }
   strong { font-size: 22px }
   h1 { font-size: 14px; padding-left: 11px; margin-left: 11px }
@@ -174,7 +246,8 @@ footer a:hover { color: white }
   .controls button { flex-basis: 28px }
   time { font-size: 11px; padding-inline: 3px }
   .modes button { width: 39px }
-  nav { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 7px }
+  nav { flex-wrap: wrap; gap: 6px }
+  nav button { flex: 1 0 auto; min-width: 22% }
   nav button { padding: 0 3px; gap: 5px }
   nav svg { width: 14px; height: 14px }
   #cards { gap: 18px 14px }
@@ -187,6 +260,7 @@ footer a:hover { color: white }
   footer { font-size: 11px }
 }
 @media (max-width: 365px) {
+  nav button { min-width: 29% }
   nav button { font-size: 12px }
   #shuffle { display: none }
   #duration { display: none }
