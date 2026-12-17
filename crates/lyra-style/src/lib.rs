@@ -83,6 +83,7 @@ pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
     pub glow: Option<f32>,
+    pub beat_glow: Option<f32>,
     pub shadow: Option<Option<Shadow>>,
     pub outline: Option<Outline>,
     pub gradient: Vec<Color>,
@@ -155,6 +156,10 @@ pub struct Decoration {
     /// `under-text` or `over-text`.
     pub layer: DecorationLayer,
     pub opacity: f32,
+    /// One colour per frequency band, low to high. Hosts without a mix draw the image.
+    pub spectrum: Vec<Color>,
+    pub flight: Option<lyra_scene::Flight>,
+    pub motion: Option<lyra_scene::Motion>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,6 +354,7 @@ impl Style {
         if let Some(color) = self.palette.translation {
             theme.translation = color;
         }
+        theme.beat_glow = self.text.beat_glow.unwrap_or(0.0).clamp(0.0, 1.0);
         if let Some(glow) = self.text.glow {
             theme.glow = glow.clamp(0.0, 1.0);
         }
@@ -394,6 +400,8 @@ impl Style {
                 size_px: decoration.size_px,
                 over_text: decoration.layer == DecorationLayer::OverText,
                 opacity: decoration.opacity,
+                flight: decoration.flight,
+                motion: decoration.motion,
             })
             .collect();
         theme.decorations_frame_px = self.layout.frame_px;
@@ -681,6 +689,7 @@ fn parse_text(value: Option<&serde_json::Value>) -> Result<TextStyle, StyleError
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     text.glow = object.get("glow").and_then(number);
+    text.beat_glow = object.get("beat_glow").and_then(number);
     text.shadow = match object.get("shadow") {
         Some(serde_json::Value::Bool(false)) => Some(None),
         Some(serde_json::Value::Bool(true)) => Some(Some(Shadow::default())),
@@ -792,6 +801,10 @@ fn parse_layout(
             warnings.push("layout.vertical.margin_pct is clamped to 0..49".into());
         }
         layout.vertical = Some(lyra_scene::VerticalLayout {
+            fit_flights: v
+                .get("fit_flights")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             margin_pct: margin_pct.map(|pct| pct.clamp(0.0, 49.0)),
             lines_ahead: v
                 .get("lines_ahead")
@@ -1117,6 +1130,94 @@ fn outside(image: &str) -> String {
     format!("was dropped: {image:?} is not a file inside the package folder")
 }
 
+fn parse_flight(
+    value: &serde_json::Value,
+    warnings: &mut Vec<String>,
+) -> Option<lyra_scene::Flight> {
+    if value.get("kind").and_then(|v| v.as_str()) != Some("flight") {
+        warnings.push("this decoration animation is not drawn yet".into());
+        return None;
+    }
+    let ms = |key: &str| u32::try_from(value.get(key)?.as_u64()?).ok();
+    let flight = || {
+        let xy = value.get("travel_px")?.as_array()?;
+        let duration_ms = ms("duration_ms")?;
+        let period_ms = ms("period_ms")?;
+        if duration_ms == 0 || period_ms < duration_ms {
+            return None;
+        }
+        Some(lyra_scene::Flight {
+            travel_px: (number(xy.first()?)?, number(xy.get(1)?)?),
+            delay_ms: ms("delay_ms").unwrap_or(0),
+            duration_ms,
+            period_ms,
+        })
+    };
+    let result = flight();
+    if result.is_none() {
+        warnings.push("flight needs travel_px and 0 < duration_ms <= period_ms".into());
+    }
+    result
+}
+
+fn parse_motion(
+    value: &serde_json::Value,
+    warnings: &mut Vec<String>,
+) -> Option<lyra_scene::Motion> {
+    use lyra_scene::AudioBand;
+    let t = value.as_object()?;
+    let amount = |key: &str, limit: f32| {
+        t.get(key)
+            .and_then(number)
+            .unwrap_or(0.0)
+            .clamp(-limit, limit)
+    };
+    let pivot = |i: usize| {
+        t.get("pivot")
+            .and_then(|v| v.get(i))
+            .and_then(number)
+            .unwrap_or(0.5)
+            .clamp(0.0, 1.0)
+    };
+    let audio = t.get("audio").and_then(|v| v.as_object());
+    let band = audio.and_then(
+        |a| match a.get("band").and_then(|v| v.as_str()).unwrap_or("beat") {
+            "bass" => Some(AudioBand::Bass),
+            "mid" => Some(AudioBand::Mid),
+            "treble" => Some(AudioBand::Treble),
+            "beat" => Some(AudioBand::Beat),
+            other => {
+                warnings.push(format!(
+                    "unknown audio band {other:?}; use bass, mid, treble or beat"
+                ));
+                None
+            }
+        },
+    );
+    let gain = |key: &str| {
+        audio
+            .and_then(|a| a.get(key))
+            .and_then(number)
+            .unwrap_or(0.0)
+            .clamp(-1.0, 2.0)
+    };
+    Some(lyra_scene::Motion {
+        pivot: (pivot(0), pivot(1)),
+        spin_rpm: amount("spin_rpm", 300.0),
+        swing_deg: amount("swing_deg", 180.0),
+        float_px: amount("float_px", 4096.0),
+        pulse: amount("pulse", 0.9),
+        period_ms: t
+            .get("period_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(3000)
+            .clamp(100, u32::MAX as u64) as u32,
+        band,
+        audio_scale: gain("scale"),
+        audio_brightness: gain("brightness"),
+    })
+}
+
 fn parse_decorations(
     value: Option<&serde_json::Value>,
     warnings: &mut Vec<String>,
@@ -1176,6 +1277,20 @@ fn parse_decorations(
             }
         };
         let opacity = object.get("opacity").and_then(number).unwrap_or(1.0);
+        let mut spectrum = object.get("spectrum").and_then(stops).unwrap_or_default();
+        if !spectrum.is_empty() && (size_px.0 <= 0.0 || size_px.1 <= 0.0 || spectrum.len() > 128) {
+            warnings.push(format!(
+                "spectrum on {image:?} needs positive size_px and at most 128 bands"
+            ));
+            spectrum.clear();
+        }
+        let mut motion = object
+            .get("transform")
+            .and_then(|v| parse_motion(v, warnings));
+        if !spectrum.is_empty() && motion.is_some() {
+            warnings.push("spectrum bars replace the picture and cannot use transform".into());
+            motion = None;
+        }
         out.push(Decoration {
             image: image.to_string(),
             anchor,
@@ -1183,6 +1298,11 @@ fn parse_decorations(
             size_px,
             layer,
             opacity,
+            spectrum,
+            motion,
+            flight: object
+                .get("animation")
+                .and_then(|v| parse_flight(v, warnings)),
         });
     }
 
@@ -1384,7 +1504,7 @@ mod tests {
             assert!(romanization < translation, "{what:?}: {theme:?}");
             seen += 1;
         }
-        assert_eq!(seen, 8);
+        assert_eq!(seen, 9);
     }
 
     #[test]
@@ -1422,7 +1542,7 @@ mod tests {
     fn vertical_settings_do_not_switch_a_package_to_vertical_writing() {
         let style = Style::from_json(
             r#"{"layout":{"vertical":{
-            "frame_px":[500,600],"margin_pct":15,"lines_ahead":1
+            "frame_px":[500,600],"margin_pct":15,"lines_ahead":1,"fit_flights":true
         }}}"#,
         )
         .unwrap();
@@ -1433,6 +1553,7 @@ mod tests {
         assert_eq!(vertical.frame_px, Some((500.0, 600.0)));
         assert_eq!(vertical.margin_pct, Some(15.0));
         assert_eq!(vertical.lines_ahead, Some(1));
+        assert!(vertical.fit_flights);
     }
 
     #[test]
@@ -1584,6 +1705,55 @@ mod tests {
         // `null` is a way to leave something out.
         let nothing = serde_json::json!({ "version": 1, "name": null, "text": { "bold": null } });
         assert!(warnings(nothing).is_empty());
+    }
+
+    #[test]
+    fn transform_and_audio_settings_reach_the_theme() {
+        let style = Style::from_json(
+            r#"{"text":{"beat_glow":0.4},"decorations":[{
+            "image":"chime.png","size_px":[40,60],"offset_px":[0,12],
+            "transform":{"pivot":[0.5,0],"spin_rpm":30,"swing_deg":5,
+                "float_px":10,"period_ms":2000,"pulse":0.05,
+                "audio":{"band":"bass","scale":0.2,"brightness":0.4}}
+        }]}"#,
+        )
+        .unwrap();
+        assert!(style.warnings.is_empty());
+        let theme = style.to_theme(50.0);
+        assert_eq!(theme.beat_glow, 0.4);
+        let motion = theme.decorations[0].motion.unwrap();
+        assert_eq!(motion.band, Some(lyra_scene::AudioBand::Bass));
+        assert_eq!(motion.pivot, (0.5, 0.0));
+        assert_eq!(motion.period_ms, 2000);
+        assert_eq!(motion.audio_brightness, 0.4);
+        let invalid = Style::from_json(
+            r#"{"decorations":[{"image":"a.png",
+            "transform":{"audio":{"band":"typo"}}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(invalid.warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_flight_requires_a_period_at_least_as_long_as_the_duration() {
+        let parse = |period: u32| {
+            let json = serde_json::json!({
+                "decorations": [{
+                    "image": "meteor.png",
+                    "animation": { "kind": "flight", "travel_px": [-200, 40],
+                        "duration_ms": 1000, "period_ms": period }
+                }]
+            });
+            Style::from_json(&json.to_string()).unwrap()
+        };
+        let valid = parse(4000);
+        assert!(valid.warnings.is_empty());
+        let flight = valid.to_theme(54.0).decorations[0].flight.unwrap();
+        assert_eq!(flight.travel_px, (-200.0, 40.0));
+        assert_eq!(flight.delay_ms, 0);
+        let invalid = parse(500);
+        assert!(invalid.decorations[0].flight.is_none());
+        assert_eq!(invalid.warnings.len(), 1);
     }
 
     #[test]

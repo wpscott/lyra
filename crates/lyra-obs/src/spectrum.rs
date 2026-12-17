@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use lyra_render::spectrum::Bars;
 use lyra_render::Canvas;
-use lyra_scene::Color;
+use lyra_scene::{Cmd, Color, Rect, Scene};
 use lyra_spectrum::Analyzer;
 
 use crate::log::{self, guarded};
@@ -129,6 +129,90 @@ impl Shared {
             bands.len(),
             std::mem::take(&mut self.loudest)
         ));
+    }
+}
+
+/// A decoration in the lyric source. It keeps the scene's placement and layer,
+/// and replaces the preview image with mirrored LED columns that render the
+/// same mix as the standalone spectrum source.
+pub(crate) struct Meter {
+    image: usize,
+    colors: Vec<Color>,
+    bands: Vec<f32>,
+}
+
+impl Meter {
+    pub(crate) fn from_style(style: &lyra_style::Style) -> Vec<Self> {
+        style
+            .decorations
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| !d.spectrum.is_empty())
+            .map(|(image, d)| Self {
+                image,
+                colors: d.spectrum.clone(),
+                bands: vec![0.0; d.spectrum.len()],
+            })
+            .collect()
+    }
+
+    pub(crate) fn tick(meters: &mut [Self], now: Instant) -> lyra_scene::AudioLevels {
+        let mut mix = Shared::lock();
+        let levels = mix.levels(now);
+        let d = mix.analyzer.dynamics();
+        drop(mix);
+        for meter in meters {
+            meter.bands = lyra_spectrum::resample(&levels, meter.colors.len());
+        }
+        lyra_scene::AudioLevels {
+            bass: d.bass,
+            mid: d.mid,
+            treble: d.treble,
+            beat: d.beat,
+        }
+    }
+
+    pub(crate) fn draw(&self, scene: &mut Scene) {
+        let Some((index, rect, opacity)) =
+            scene
+                .cmds
+                .iter()
+                .enumerate()
+                .find_map(|(i, cmd)| match *cmd {
+                    Cmd::Sprite {
+                        image,
+                        rect,
+                        opacity,
+                        ..
+                    } if image == self.image => Some((i, rect, opacity)),
+                    _ => None,
+                })
+        else {
+            return;
+        };
+
+        // Snap both edges independently so the gaps survive downscaling.
+        let column = rect.w / self.bands.len() as f32;
+        let rows = ((rect.h / 6.0).floor() as i32).clamp(1, 37);
+        let pitch = rect.h / (2 * rows + 1) as f32;
+        let mid = rect.y + rect.h * 0.5;
+        let blocks = self.bands.iter().enumerate().flat_map(|(i, &level)| {
+            let x = rect.x + i as f32 * column;
+            let width = ((x + column * 0.75).round() - x.round()).max(1.0);
+            let color = self.colors[i].with_alpha(self.colors[i].a * opacity);
+            // One row stays lit at rest, like the baseline of a hardware meter.
+            let lit = (level * rows as f32).round() as i32;
+            (-lit..=lit).map(move |row| {
+                let y = mid + row as f32 * pitch;
+                let top = (y - pitch * 0.35).round();
+                let height = ((y + pitch * 0.35).round() - top).max(1.0);
+                Cmd::Rect {
+                    rect: Rect::new(x.round(), top, width, height),
+                    color,
+                }
+            })
+        });
+        scene.cmds.splice(index..=index, blocks);
     }
 }
 
@@ -588,6 +672,17 @@ mod tests {
             half.data.swap(0, 1);
             audio_callback(null_mut(), 0, &mut half);
             assert_eq!(*INBOX.lock().unwrap(), tone);
+            // The overlay can be the only listener, or share a frame with the
+            // standalone sources below without taking their samples away.
+            let mut meters = Meter::from_style(
+                &lyra_style::Style::from_json(include_str!("../../../styles/side-a/style.json"))
+                    .unwrap(),
+            );
+            let audio = Meter::tick(&mut meters, Instant::now());
+            assert!(audio.treble > 0.5 && audio.bass < 0.05 && audio.beat < 0.05);
+            assert_eq!(meters[0].bands.len(), 10);
+            assert!(meters[0].bands[9] > 0.5);
+            assert!(meters[0].bands[0] < 0.1);
             for source in sources {
                 source_tick(source, 0.016);
                 assert!(INBOX.lock().unwrap().is_empty(), "heard once");

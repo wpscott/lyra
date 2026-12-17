@@ -24,6 +24,17 @@ pub struct Analyzer {
     levels: Vec<f32>,
     bands: Vec<f32>,
     ranges: Vec<(usize, usize)>,
+    dynamics: Dynamics,
+    previous_bass: f32,
+}
+
+/// Smoothed frequency levels and a short envelope for bass attacks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Dynamics {
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub beat: f32,
 }
 
 const LOW_HZ: f32 = 30.0;
@@ -63,6 +74,8 @@ impl Analyzer {
             levels: vec![0.0; band_count.max(1)],
             bands: vec![0.0; band_count.max(1)],
             ranges: Vec::new(),
+            dynamics: Dynamics::default(),
+            previous_bass: 0.0,
         };
         analyzer.ranges = band_ranges(sample_rate, size, analyzer.bands.len());
         analyzer
@@ -135,6 +148,35 @@ impl Analyzer {
                 level + (*band - level) * rest
             };
         }
+        // Use the actual bin edges: at low frequencies FFT resolution
+        // prevents the logarithmic bands from being spaced uniformly.
+        let mut dynamics = Dynamics::default();
+        let mut bass = 0.0_f32;
+        let hz_per_bin = self.sample_rate / self.size as f32;
+        for (i, &(start, _)) in self.ranges.iter().enumerate() {
+            let hz = start as f32 * hz_per_bin;
+            // Suppress quiet background energy in the logarithmic display.
+            let level = self.bands[i].powi(2);
+            if hz < 250.0 {
+                dynamics.bass = dynamics.bass.max(level);
+                bass = bass.max(self.levels[i]);
+            } else if hz < 4000.0 {
+                dynamics.mid = dynamics.mid.max(level);
+            } else {
+                dynamics.treble = dynamics.treble.max(level);
+            }
+        }
+        // A rising edge, not a sustained note, triggers a hit. Ignore rises
+        // under 4 dB and let the pulse decay even on frames without a block.
+        let attack = ((bass - self.previous_bass - 0.05) * 5.0).clamp(0.0, 1.0);
+        self.previous_bass = bass;
+        dynamics.beat =
+            (attack * bass).max(self.dynamics.beat * (-elapsed.as_secs_f32() / 0.15).exp());
+        self.dynamics = dynamics;
+    }
+
+    pub fn dynamics(&self) -> Dynamics {
+        self.dynamics
     }
 
     /// Read the level of every band out of the window.
@@ -299,6 +341,31 @@ mod tests {
             .iter()
             .position(|(start, end)| bin >= *start && bin < *end)
             .expect("a band covers this frequency")
+    }
+
+    #[test]
+    fn dynamics_separate_tones_and_do_not_retrigger_a_held_bass_note() {
+        let mut analyzer = Analyzer::new(48_000.0, 2048, 64);
+        let dt = Duration::from_millis(20);
+        let bass = sine(93.75, 2048, 48_000.0);
+        analyzer.push(&bass, 1);
+        analyzer.tick(dt);
+        let d = analyzer.dynamics();
+        assert!(d.bass > 0.5 && d.beat > 0.5 && d.mid < 0.05 && d.treble < 0.05);
+        for _ in 0..60 {
+            analyzer.push(&bass, 1);
+            analyzer.tick(dt);
+        }
+        let held = analyzer.dynamics();
+        assert!(held.bass > 0.5 && held.beat < 0.01);
+        for _ in 0..60 {
+            analyzer.tick(dt);
+        }
+        assert!(analyzer.dynamics().bass < 0.01);
+        analyzer.push(&sine(1500.0, 2048, 48_000.0), 1);
+        analyzer.tick(dt);
+        let mid = analyzer.dynamics();
+        assert!(mid.mid > 0.5 && mid.beat < 0.01 && mid.treble < 0.05);
     }
 
     #[test]

@@ -67,6 +67,7 @@ array is a gradient.
 | `text.outline` | `{px, color}`: a stroke around the glyphs, thinner around smaller text |
 | `text.gradient` | two stops; wins over `palette.sung` |
 | `text.glow` | `0.0..=1.0` strength of a halo in the sung colour around the portion already sung |
+| `text.beat_glow` | Extra halo strength on bass hits in OBS, from 0 to 1. The combined glow is capped at 1. |
 | `text.letter_spacing_px` | parsed, not applied |
 | `panel.fill` | panel colour; omit for no panel. The panel is as large as the overlay or the source |
 | `panel.radius_px` | corner radius, half the shorter side at most |
@@ -136,15 +137,15 @@ OBS, leaving the switch untouched keeps the package's choice.
 
 ### One package for both directions
 
-A package can keep its horizontal layout by default. For a portrait source,
-try 360 × 760 with **Vertical text** enabled. The same package switches back
-to its horizontal settings for mixed-language lyrics.
+The holiday and seasonal packages keep their horizontal layout by default.
+For a portrait source, try 360 × 760 with **Vertical text** enabled. The same
+package switches back to its horizontal settings for mixed-language lyrics.
 
 ```json
 "layout": {
   "margin_px": 139, "frame_px": [960, 300], "lines_ahead": 0,
   "vertical": {
-    "margin_pct": 15, "lines_ahead": 1, "frame_px": [500, 600]
+    "margin_pct": 15, "lines_ahead": 1, "frame_px": [500, 600], "fit_flights": true
   }
 }
 ```
@@ -153,7 +154,10 @@ Adding `layout.vertical` centres the column block across the frame. It does
 not enable vertical writing by itself. Each omitted field inherits its usual
 layout setting. `margin_pct` sets each top and bottom margin as a percentage
 of source height (0 to 49). `lines_ahead` counts preview columns to the left.
-`frame_px` sizes the decorations for the vertical design.
+`frame_px` sizes the decorations for the vertical design. With `fit_flights`
+enabled, flying sprites keep their proportions while their offsets and travel
+scale independently by width and height from the original `layout.frame_px`.
+Leave it off for shooting stars that need to keep a fixed angle.
 
 ## Per-line overrides
 
@@ -206,6 +210,83 @@ keeps them at their size, and a picture drawn at its own size never changes.
 is fine. Since packages are shared, any image path that uses a drive, a leading
 slash, or `..` is dropped with a warning. The same applies to the particle
 `sprite` below.
+
+### Shooting stars and other moving pictures
+
+Perseid sends small shooting stars across the sky. A decoration can fly in a
+straight line from its normal anchor and offset, then disappear until the next
+pass. For example:
+
+```json
+{
+  "image": "meteor.png", "anchor": "panel.top-right", "layer": "under-text",
+  "offset_px": [-32, -18], "size_px": [128, 40],
+  "animation": {
+    "kind": "flight", "travel_px": [-436, 84],
+    "delay_ms": 300, "duration_ms": 1100, "period_ms": 6000
+  }
+}
+```
+
+The first flight starts at `delay_ms` in the song (default zero). The picture
+fades in and out over the flight, moving by `travel_px` in `duration_ms`.
+The next flight starts one `period_ms` after the first. Both times must be
+positive and the period must be at least the duration. Travel scales with
+the decoration. Pausing and seeking the song also pauses and seeks the flight.
+
+### Native motion and audio response
+
+Add `transform` to a decoration to animate a single image. For example, this
+carp swings from its hanging loop and brightens with the midrange in OBS.
+
+```json
+{
+  "image": "carp.png", "anchor": "panel.top-left", "layer": "under-text",
+  "offset_px": [8, 6], "size_px": [138, 138],
+  "transform": {
+    "pivot": [0.54, 0.08], "swing_deg": 5.5, "period_ms": 2800,
+    "audio": {"band": "mid", "brightness": 0.42}
+  }
+}
+```
+
+| Field inside `transform` | Effect |
+| --- | --- |
+| `pivot` | Centre of rotation and scaling as fractions of image width and height, measured from the top left. Defaults to `[0.5, 0.5]`. |
+| `spin_rpm` | Revolutions per minute. Positive values turn clockwise. |
+| `swing_deg` | Maximum angle to either side of the resting angle, in degrees. |
+| `float_px` | Vertical travel to either side of the resting position, in design pixels. |
+| `pulse` | Scale variation. A value of 0.05 cycles between 95% and 105% of the original size. |
+| `period_ms` | Cycle length for swing, float and pulse. Defaults to 3000 ms, with a minimum of 100 ms. |
+| `audio.band` | One of `bass`, `mid`, `treble` or `beat` (default). A beat is a short pulse triggered by a sudden increase in bass. |
+| `audio.scale`, `audio.brightness` | Fractional changes at full signal, from −1 to 2. For example, 0.04 adds up to 4% and −0.2 takes away up to 20%. |
+
+Timed transforms follow playback and can run alongside `animation.kind: "flight"`.
+Give each its own period to make a falling leaf turn several times on the way
+down. Spectrum bars replace the image and ignore its transform.
+
+Both `transform.audio` and `text.beat_glow` listen to OBS mix 1 without a
+separate spectrum source. They follow live sound even when the song clock
+is paused. In silence or in an offline preview, the audio contribution falls
+to zero and the timed effects still follow the song position.
+
+### Live spectrum in OBS
+
+Add `spectrum` to a sized decoration to replace its picture in Lyra Overlay
+with mirrored, segmented bars. Each colour is one band, from bass on the left
+to treble on the right (up to 128). For example, Side A uses ten bands:
+
+```json
+{
+  "image": "meter.png", "anchor": "panel.right", "offset_px": [-12, 0],
+  "size_px": [93, 240], "layer": "under-text",
+  "spectrum": ["#EA4823", "#EA4823", "#F89521", "#F89521", "#EFC24D", "#EFC24D", "#10837D", "#10837D", "#182834", "#182834"]
+}
+```
+
+The bars listen to OBS mix 1, just like Lyra Spectrum, so you do not need a
+second source. In silence the centre row stays lit. The image is required for
+previews and other hosts without access to the OBS mix.
 
 ## Particles
 
@@ -284,5 +365,6 @@ vertical room. Render at the size you intend to use. A new OBS source is 600 by
 - `parts.bottom_line` and `parts.interlude` are parsed and not drawn.
 - `layout.max_width_pct`, `layout.overflow`, `layout.fade_range_px`,
   `text.letter_spacing_px`, and `panel.padding` are parsed and not applied.
-- Decorations do not animate; the `animation` field is ignored.
-  `effects.line_in` accepts only `fade` and `fade-slide`.
+- Live audio input is available in OBS. The only supported `animation.kind` is
+  `flight`. Use `transform` for rotation, floating, pulsing and audio response.
+- `effects.line_in` accepts only `fade` and `fade-slide`.

@@ -112,6 +112,7 @@ pub struct VerticalLayout {
     pub margin_pct: Option<f32>,
     pub lines_ahead: Option<usize>,
     pub frame_px: Option<(f32, f32)>,
+    pub fit_flights: bool,
 }
 
 /// Which box a decoration is positioned against.
@@ -126,6 +127,80 @@ pub enum PlaceBox {
     Line,
     /// The text block, active line plus the lines after it.
     Block,
+}
+
+/// A straight flight that fades in and out, scheduled on the song clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flight {
+    pub travel_px: (f32, f32),
+    pub delay_ms: u32,
+    pub duration_ms: u32,
+    pub period_ms: u32,
+}
+
+/// Normalised mix levels supplied once per video frame. A host without
+/// audio uses the default, which leaves timed motion running on its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AudioLevels {
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub beat: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AudioBand {
+    Bass,
+    Mid,
+    Treble,
+    Beat,
+}
+
+/// Parameters shared by the periodic and audio-driven parts of a motion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    pub pivot: (f32, f32),
+    pub spin_rpm: f32,
+    pub swing_deg: f32,
+    pub float_px: f32,
+    pub pulse: f32,
+    pub period_ms: u32,
+    pub band: Option<AudioBand>,
+    pub audio_scale: f32,
+    pub audio_brightness: f32,
+}
+
+/// The pose of one sprite for a single frame. The rasteriser consumes it
+/// directly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpritePose {
+    pub pivot: (f32, f32),
+    pub radians: f32,
+    pub scale: f32,
+    pub brightness: f32,
+}
+
+impl Motion {
+    fn sample(self, ms: i64, audio: AudioLevels) -> (f32, SpritePose) {
+        let period = i64::from(self.period_ms.max(1));
+        let wave = (std::f32::consts::TAU * ms.rem_euclid(period) as f32 / period as f32).sin();
+        let turns = (ms as f64 * f64::from(self.spin_rpm) / 60000.0).fract();
+        let level = match self.band {
+            Some(AudioBand::Bass) => audio.bass,
+            Some(AudioBand::Mid) => audio.mid,
+            Some(AudioBand::Treble) => audio.treble,
+            Some(AudioBand::Beat) => audio.beat,
+            None => 0.0,
+        }
+        .clamp(0.0, 1.0);
+        let pose = SpritePose {
+            pivot: self.pivot,
+            radians: turns as f32 * std::f32::consts::TAU + self.swing_deg.to_radians() * wave,
+            scale: (1.0 + self.pulse * wave + level * self.audio_scale).clamp(0.1, 3.0),
+            brightness: (1.0 + level * self.audio_brightness).clamp(0.0, 3.0),
+        };
+        (self.float_px * wave, pose)
+    }
 }
 
 /// A sprite placed against a layout box.
@@ -144,6 +219,8 @@ pub struct Decoration {
     /// Drawn under or over the text.
     pub over_text: bool,
     pub opacity: f32,
+    pub flight: Option<Flight>,
+    pub motion: Option<Motion>,
 }
 
 impl Default for Decoration {
@@ -156,6 +233,8 @@ impl Default for Decoration {
             size_px: (64.0, 64.0),
             over_text: true,
             opacity: 1.0,
+            flight: None,
+            motion: None,
         }
     }
 }
@@ -422,6 +501,7 @@ pub struct Theme {
     pub artwork_blur: f32,
     /// Halo strength around the sung text, `0.0` for none.
     pub glow: f32,
+    pub beat_glow: f32,
     /// Width of the wipe blend band, as a fraction of the font size.
     pub wipe_feather: f32,
     /// Darkening applied to the artwork, `0.0..=1.0`.
@@ -467,6 +547,7 @@ impl Default for Theme {
             artwork_scrim: 0.6,
             wipe_feather: 0.35,
             glow: 0.0,
+            beat_glow: 0.0,
         }
     }
 }
@@ -662,6 +743,7 @@ pub enum Cmd {
         at: (f32, f32),
         image: usize,
         opacity: f32,
+        pose: Option<SpritePose>,
     },
     /// A panel behind the text: a rounded rectangle, optionally with a border.
     /// A style package describes this; `radius` and `border_px` are in pixels.
@@ -1034,6 +1116,7 @@ impl Scene {
                     at,
                     image,
                     opacity,
+                    pose,
                 } => {
                     out.push_str(&format!(
                         "sprite {image} {:.1} {:.1} {:.1} {:.1} {:.2}",
@@ -1041,6 +1124,10 @@ impl Scene {
                     ));
                     if rect.w == 0.0 || rect.h == 0.0 {
                         out.push_str(&format!(" at {:.2} {:.2}", at.0, at.1));
+                    }
+                    if let Some(p) = pose {
+                        out.push_str(&format!(" pose {:.3} {:.3} {:.4} {:.3} {:.3}",
+                            p.pivot.0, p.pivot.1, p.radians, p.scale, p.brightness));
                     }
                     out.push('\n');
                 }
@@ -1132,6 +1219,7 @@ pub struct Builder<'a> {
     pub width: u32,
     pub height: u32,
     pub notice: Option<&'a str>,
+    pub audio: AudioLevels,
 }
 
 impl<'a> Builder<'a> {
@@ -1149,7 +1237,17 @@ impl<'a> Builder<'a> {
             width,
             height,
             notice: None,
+            audio: AudioLevels::default(),
         }
+    }
+
+    pub fn with_audio(mut self, audio: AudioLevels) -> Self {
+        self.audio = audio;
+        self
+    }
+
+    fn glow(&self) -> f32 {
+        (self.theme.glow + self.theme.beat_glow * self.audio.beat).clamp(0.0, 1.0)
     }
 
     /// Text to show while no line is active, e.g. why nothing resolved yet.
@@ -2037,9 +2135,9 @@ impl<'a> Builder<'a> {
         };
 
         // A halo around the sung part only, as in horizontal writing.
-        if glow && self.theme.glow > 0.0 {
+        if glow && self.glow() > 0.0 {
             let colour = wipe.map(|w| w.sung).unwrap_or(self.theme.sung);
-            let colour = colour.with_alpha(self.theme.glow * 0.25 * alpha);
+            let colour = colour.with_alpha(self.glow() * 0.25 * alpha);
             let radius = (size * 0.09).max(1.0);
             let rings = [
                 (ring_offsets(radius * 2.0), 0.4),
@@ -2164,6 +2262,13 @@ impl<'a> Builder<'a> {
         let frame = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
         let vertical = vertical.unwrap_or_default();
         let shrink = self.decoration_scale(vertical.frame_px.or(self.theme.decorations_frame_px));
+        // A falling leaf travels the height of a portrait frame even though
+        // its picture still scales uniformly. Paths use the original design.
+        let flight_scale = self
+            .theme
+            .decorations_frame_px
+            .filter(|&(w, h)| vertical.fit_flights && w > 0.0 && h > 0.0)
+            .map(|(w, h)| (frame.w / w, frame.h / h));
         let mut under = Vec::new();
         for decoration in &self.theme.decorations {
             let place = match (decoration.place, text) {
@@ -2180,17 +2285,37 @@ impl<'a> Builder<'a> {
             let scale = if sized { shrink } else { 1.0 };
             let width = decoration.size_px.0.max(0.0) * scale;
             let height = decoration.size_px.1.max(0.0) * scale;
-            let (dx, dy) = (
-                decoration.offset_px.0 * scale,
-                decoration.offset_px.1 * scale,
-            );
-            let x = place.x + (place.w - width) * decoration.at.0 + dx;
-            let y = place.y + (place.h - height) * decoration.at.1 + dy;
+            let (mut dx, mut dy) = decoration.offset_px;
+            let mut path = (scale, scale);
+            let mut opacity = decoration.opacity;
+            if let Some(flight) = decoration.flight {
+                let delay = i64::from(flight.delay_ms);
+                if scene.time_ms < delay || flight.period_ms == 0 {
+                    continue;
+                }
+                let age = (scene.time_ms - delay) % i64::from(flight.period_ms);
+                if age == 0 || age >= i64::from(flight.duration_ms) {
+                    continue;
+                }
+                let t = age as f32 / flight.duration_ms as f32;
+                path = flight_scale.unwrap_or(path);
+                dx += flight.travel_px.0 * t;
+                dy += flight.travel_px.1 * t;
+                opacity *= (t * 6.0).min(1.0).min((1.0 - t) * 3.0);
+            }
+            let x = place.x + (place.w - width) * decoration.at.0 + dx * path.0;
+            let mut y = place.y + (place.h - height) * decoration.at.1 + dy * path.1;
+            let pose = decoration.motion.map(|motion| {
+                let (rise, pose) = motion.sample(scene.time_ms, self.audio);
+                y -= rise * scale;
+                pose
+            });
             let cmd = Cmd::Sprite {
                 rect: Rect::new(x, y, width, height),
                 at: decoration.at,
                 image: decoration.image,
-                opacity: decoration.opacity,
+                opacity,
+                pose,
             };
             if decoration.over_text {
                 scene.cmds.push(cmd);
@@ -2419,6 +2544,7 @@ impl<'a> Builder<'a> {
                 at: (0.5, 0.5),
                 image: emit.image,
                 opacity: alpha,
+                pose: None,
             });
         }
     }
@@ -2614,9 +2740,9 @@ impl<'a> Builder<'a> {
         // A halo in the sung colour around what has been sung, drawn before the
         // shadow so the shadow sits over it. Eight copies at a wider radius read as a
         // glow at these sizes without a real blur pass.
-        if glow && self.theme.glow > 0.0 {
+        if glow && self.glow() > 0.0 {
             let colour = wipe.map(|w| w.sung).unwrap_or(self.theme.sung);
-            let colour = colour.with_alpha(self.theme.glow * 0.25 * alpha);
+            let colour = colour.with_alpha(self.glow() * 0.25 * alpha);
             let radius = (size * 0.09).max(1.0);
             // Two rings fade the halo out instead of drawing one band; a real
             // blur pass would be cheaper and is the next step for this path.
@@ -4076,6 +4202,88 @@ mod tests {
         );
     }
     #[test]
+    fn motion_uses_song_time_and_only_its_selected_band() {
+        let motion = Motion {
+            pivot: (0.5, 0.0),
+            spin_rpm: 30.0,
+            swing_deg: 5.0,
+            float_px: 10.0,
+            pulse: 0.05,
+            period_ms: 2000,
+            band: Some(AudioBand::Bass),
+            audio_scale: 0.2,
+            audio_brightness: 0.4,
+        };
+        let silent = AudioLevels::default();
+        let (rise, pose) = motion.sample(500, silent);
+        assert!((rise - 10.0).abs() < 0.001);
+        assert!((pose.radians.to_degrees() - 95.0).abs() < 0.001);
+        assert_eq!(pose.scale, 1.05);
+        assert_eq!(motion.sample(2500, silent), (rise, pose));
+        let (_, loud) = motion.sample(
+            500,
+            AudioLevels {
+                bass: 0.5,
+                ..silent
+            },
+        );
+        assert_eq!(loud.scale, 1.15);
+        assert_eq!(loud.brightness, 1.2);
+        assert_eq!(
+            motion.sample(
+                500,
+                AudioLevels {
+                    treble: 1.0,
+                    ..silent
+                }
+            ),
+            (rise, pose)
+        );
+    }
+
+    #[test]
+    fn a_flight_tracks_playback_and_scales_with_its_picture() {
+        let lyrics = Lyrics::new();
+        let metrics = ApproxMetrics::default();
+        let theme = Theme {
+            decorations_frame_px: Some((1200.0, 300.0)),
+            decorations: vec![Decoration {
+                offset_px: (400.0, 0.0),
+                size_px: (100.0, 20.0),
+                flight: Some(Flight {
+                    travel_px: (-200.0, 60.0),
+                    delay_ms: 300,
+                    duration_ms: 1000,
+                    period_ms: 3000,
+                }),
+                ..Decoration::default()
+            }],
+            ..Theme::default()
+        };
+        let builder = Builder::new(&lyrics, &theme, &metrics, 600, 300);
+        let mut cursor = lyrics.cursor();
+        let mut at = |ms| {
+            builder
+                .build(ms, &mut cursor)
+                .cmds
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    Cmd::Sprite { rect, opacity, .. } => Some((rect, opacity)),
+                    _ => None,
+                })
+        };
+        assert_eq!(at(200), None);
+        assert!(at(350).unwrap().1 < 0.5);
+        let middle = Some((Rect::new(150.0, 15.0, 50.0, 10.0), 1.0));
+        assert_eq!(at(800), middle);
+        assert_eq!(at(800), middle);
+        assert!(at(1250).unwrap().1 < 0.5);
+        assert_eq!(at(1300), None);
+        assert_eq!(at(3800), middle);
+        assert_eq!(at(800), middle);
+    }
+
+    #[test]
     fn the_pictures_of_the_frame_stay_when_there_is_no_line() {
         let at = |place, image, over_text| Decoration {
             place,
@@ -4232,6 +4440,8 @@ mod tests {
             size_px: (10.0, 10.0),
             over_text: true,
             opacity: 1.0,
+            flight: None,
+            motion: None,
         };
         let anchored = Theme {
             backdrop: Some(Color::rgb(0.0, 0.0, 0.0)),
@@ -4609,6 +4819,7 @@ mod tests {
                 border_px,
             };
         let sprite = |rect: Rect, image: usize, opacity: f32| Cmd::Sprite {
+            pose: None,
             rect,
             at: (0.5, 0.5),
             image,
@@ -4650,6 +4861,7 @@ mod tests {
         // One side or both of its own size, so it matters which of its points is at
         // the corner.
         let hung = |rect: Rect, at: (f32, f32)| Cmd::Sprite {
+            pose: None,
             rect,
             at,
             image: 0,
@@ -5440,10 +5652,23 @@ mod tests {
         theme.align = Align::Left;
         theme.margin_px = 139.0;
         theme.lines_ahead = 0;
+        theme.decorations_frame_px = Some((1000.0, 300.0));
+        theme.decorations.push(Decoration {
+            size_px: (20.0, 20.0),
+            offset_px: (100.0, 0.0),
+            flight: Some(Flight {
+                travel_px: (0.0, 300.0),
+                delay_ms: 0,
+                duration_ms: 1000,
+                period_ms: 2000,
+            }),
+            ..Decoration::default()
+        });
         theme.vertical = Some(VerticalLayout {
             margin_pct: Some(10.0),
             lines_ahead: Some(1),
             frame_px: Some((600.0, 600.0)),
+            fit_flights: true,
         });
         let scene = build_vertical(&lyrics, &theme, 300, 800, 500);
         let glyphs = vertical_glyphs(&scene);
@@ -5453,6 +5678,10 @@ mod tests {
         // extends above and below it, sharing the same centre.
         let first = glyphs[0].1;
         assert!((first.y + first.h * 0.5 - 100.0).abs() < 0.01);
+        assert!(scene.cmds.iter().any(|cmd| matches!(cmd,
+            Cmd::Sprite { rect, .. } if (rect.x - 30.0).abs() < 0.01
+                && rect.y == 400.0 && rect.w == 10.0 && rect.h == 10.0
+        )));
         lyrics.lines[1] = Line::plain("Latin", 1000, 2000);
         let fallback = build_vertical(&lyrics, &theme, 300, 800, 500);
         theme.vertical = None;

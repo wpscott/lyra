@@ -91,6 +91,7 @@ pub(crate) const PACKAGE: &[Key] = &[
             ("bold", Flag),
             ("italic", Flag),
             ("glow", Number),
+            ("beat_glow", Number),
             ("gradient", Colours),
             (
                 "shadow",
@@ -126,6 +127,7 @@ pub(crate) const PACKAGE: &[Key] = &[
                 "vertical",
                 Section(&[
                     ("margin_pct", Number),
+                    ("fit_flights", Flag),
                     ("lines_ahead", Whole),
                     ("frame_px", Pair(&Number)),
                 ]),
@@ -166,7 +168,32 @@ pub(crate) const PACKAGE: &[Key] = &[
             ("size_px", Pair(&Number)),
             ("layer", Text),
             ("opacity", Number),
-            ("animation", Unused("is not drawn yet")),
+            ("spectrum", Colours),
+            (
+                "transform",
+                Section(&[
+                    ("pivot", Pair(&Number)),
+                    ("spin_rpm", Number),
+                    ("swing_deg", Number),
+                    ("float_px", Number),
+                    ("period_ms", Whole),
+                    ("pulse", Number),
+                    (
+                        "audio",
+                        Section(&[("band", Text), ("scale", Number), ("brightness", Number)]),
+                    ),
+                ]),
+            ),
+            (
+                "animation",
+                Section(&[
+                    ("kind", Text),
+                    ("travel_px", Pair(&Number)),
+                    ("delay_ms", Whole),
+                    ("duration_ms", Whole),
+                    ("period_ms", Whole),
+                ]),
+            ),
         ]),
     ),
     ("effects", Section(EFFECTS)),

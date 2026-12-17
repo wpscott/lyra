@@ -861,9 +861,14 @@ impl Renderer {
                     at,
                     image,
                     opacity,
+                    pose,
                 } => {
                     if let Some(sprite) = sprites.get(image) {
-                        canvas.blit_sprite(sprite, *rect, *at, *opacity);
+                        if let Some(pose) = pose {
+                            canvas.blit_transformed(sprite, *rect, *at, *opacity, *pose);
+                        } else {
+                            canvas.blit_sprite(sprite, *rect, *at, *opacity);
+                        }
                         touched = true;
                     }
                 }
@@ -1783,6 +1788,7 @@ mod tests {
             time_ms: 0,
             line_index: None,
             cmds: vec![Cmd::Sprite {
+                pose: None,
                 rect,
                 at: (0.0, 0.0),
                 image: 0,

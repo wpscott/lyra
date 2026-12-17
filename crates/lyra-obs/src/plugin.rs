@@ -23,6 +23,7 @@ use lyra_style::Style;
 
 use crate::log::{self, guarded};
 use crate::obs::*;
+use crate::spectrum::Meter;
 use crate::{locale, style::Package};
 
 const ID: &[u8] = b"lyra_overlay_source\0";
@@ -125,6 +126,8 @@ struct Inner {
     width: u32,
     height: u32,
     theme: Theme,
+    meters: Vec<Meter>,
+    audio: lyra_scene::AudioLevels,
     renderer: Option<Renderer>,
     bgra: Vec<u8>,
     texture: *mut c_void,
@@ -484,6 +487,8 @@ impl Inner {
             height,
             sung: (theme.sung, theme.gradient),
             theme,
+            meters: Vec::new(),
+            audio: lyra_scene::AudioLevels::default(),
             renderer,
             bgra: Vec::new(),
             texture: std::ptr::null_mut(),
@@ -623,6 +628,8 @@ impl Inner {
     /// Load the package's images, which live beside its manifest. A missing one
     /// is a log line, not a failed update.
     unsafe fn load_sprites(&mut self, package: Option<&(Style, PathBuf)>) {
+        self.meters.clear();
+        self.audio = lyra_scene::AudioLevels::default();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -630,6 +637,7 @@ impl Inner {
         let Some((style, directory)) = package else {
             return;
         };
+        self.meters = Meter::from_style(style);
         for (index, image) in style.image_files().iter().enumerate() {
             let file = directory.join(image);
             match std::fs::read(&file) {
@@ -717,14 +725,18 @@ impl Inner {
         };
 
         let notice = self.session.notice();
-        let scene = {
+        let mut scene = {
             let empty = Lyrics::new();
             let document = self.session.lyrics.as_deref().unwrap_or(&empty);
             let metrics = renderer.metrics();
             let builder = Builder::new(document, &self.theme, &metrics, self.width, self.height)
+                .with_audio(self.audio)
                 .with_notice(notice.as_deref());
             builder.build(now, &mut self.session.cursor)
         };
+        for meter in &self.meters {
+            meter.draw(&mut scene);
+        }
         renderer.render(&scene);
 
         let canvas = renderer.canvas();
@@ -1098,7 +1110,18 @@ unsafe extern "C" fn source_tick(data: *mut c_void, _seconds: f32) {
         };
         let source = &mut *guard;
         let out = source.session.tick();
-        source.take_cover(out, Instant::now());
+        let now = Instant::now();
+        source.take_cover(out, now);
+        if !source.meters.is_empty()
+            || source.theme.beat_glow > 0.0
+            || source
+                .theme
+                .decorations
+                .iter()
+                .any(|d| d.motion.and_then(|m| m.band).is_some())
+        {
+            source.audio = Meter::tick(&mut source.meters, now);
+        }
     });
 }
 
@@ -1511,6 +1534,42 @@ mod tests {
             .source(None);
         let lines = log::tests::written("style another-4711 is not installed");
         assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn side_a_replaces_only_the_meter_and_drops_it_on_a_style_change() {
+        use lyra_scene::Cmd;
+        log::tests::listen();
+        let settings = Settings::new();
+        let mut inner = settings.source(Some(&shipped("side-a")));
+        let Some(renderer) = inner.renderer.as_ref() else {
+            return;
+        };
+        assert_eq!(inner.meters.len(), 1);
+        let metrics = renderer.metrics();
+        let mut scene = Builder::new(&Lyrics::new(), &inner.theme, &metrics, 600, 300)
+            .build(0, &mut Cursor::new());
+        inner.meters[0].draw(&mut scene);
+        assert!(scene
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::Sprite { image: 0, .. })));
+        assert!(!scene
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::Sprite { image: 1, .. })));
+        let baseline: Vec<_> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Rect { rect, .. } if rect.x > 540.0 => Some(rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(baseline.len(), 10);
+        assert!(baseline.iter().all(|r| r.y < 150.0 && r.bottom() > 150.0));
+        unsafe { inner.apply_look(settings.0, Some(&shipped("rose-garden"))) };
+        assert!(inner.meters.is_empty());
     }
 
     #[test]

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Side A",
+  "palette": {"sung": "#DC3214", "unsung": "#1A2332", "idle": "#485467", "translation": "#056B67"},
+  "text": {"family": "Arial Black", "size_px": 56, "italic": true, "shadow": false},
+  "panel": {"fill": "#FFF1CF", "radius_px": 0},
+  "decorations": [
+    {"image": "record.png", "anchor": "panel.left", "offset_px": [-115, 0], "size_px": [230, 230], "layer": "under-text",
+      "transform": {"spin_rpm": 33.333333, "audio": {"band": "beat", "scale": 0.045, "brightness": 0.24}}},
+    {
+      "image": "meter.png", "anchor": "panel.right", "offset_px": [-12, 0],
+      "size_px": [93, 240], "layer": "under-text",
+      "spectrum": ["#EA4823", "#EA4823", "#F89521", "#F89521", "#EFC24D", "#EFC24D", "#10837D", "#10837D", "#182834", "#182834"]
+    }
+  ],
+  "layout": {"lines_ahead": 0, "anchor": 0.34, "margin_px": 124, "align": "center", "frame_px": [1200, 300]},
+  "parts": {"translation": {"size_pct": 52}},
+  "effects": {
+    "emphasis": {"kind": "travelling", "scale": 1.12, "neighbour_scale": 0.96, "neighbour_opacity": 0.87}
+  }
+}

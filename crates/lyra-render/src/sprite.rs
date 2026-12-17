@@ -8,7 +8,7 @@
 //! the copy that is nearest to the size, where every pixel still counts. Reading a
 //! few pixels of the large one and skipping the rest would make thin lines break up.
 
-use lyra_scene::Rect;
+use lyra_scene::{Rect, SpritePose};
 
 use crate::{artwork, Canvas};
 
@@ -127,6 +127,95 @@ fn places(from: f64, length: f64, side: usize, canvas: u32) -> Vec<Place> {
 }
 
 impl Canvas {
+    /// Inverse-map pixel centres inside the clipped, rotated bounding box.
+    /// Motion samples subpixel positions between frames, so slow rotations and
+    /// pulses stay smooth.
+    pub(crate) fn blit_transformed(
+        &mut self,
+        sprite: &Sprite,
+        rect: Rect,
+        at: (f32, f32),
+        opacity: f32,
+        pose: SpritePose,
+    ) {
+        if !(opacity > 0.0 && pose.scale > 0.0) {
+            return;
+        }
+        let own = &sprite.levels[0];
+        let axis = |start: f32, size: f32, native: usize, anchor: f32, pivot: f32| {
+            if size > 0.0 {
+                (start + size * pivot, size * pose.scale)
+            } else {
+                (
+                    start + native as f32 * (pivot - anchor),
+                    native as f32 * pose.scale,
+                )
+            }
+        };
+        let (cx, w) = axis(rect.x, rect.w, own.width, at.0, pose.pivot.0);
+        let (cy, h) = axis(rect.y, rect.h, own.height, at.1, pose.pivot.1);
+        let (sin, cos) = pose.radians.sin_cos();
+        let dx = w * (0.5 - pose.pivot.0);
+        let dy = h * (0.5 - pose.pivot.1);
+        let mx = cx + dx * cos - dy * sin;
+        let my = cy + dx * sin + dy * cos;
+        let extent = |center: f32, span: f32, limit: u32| {
+            let half = 0.5 * span + 1.0;
+            (center - half).floor().clamp(0.0, limit as f32) as usize
+                ..(center + half).ceil().clamp(0.0, limit as f32) as usize
+        };
+        let cols = extent(mx, w * cos.abs() + h * sin.abs(), self.width);
+        let rows = extent(my, w * sin.abs() + h * cos.abs(), self.height);
+        let level = sprite.level_for(w as f64, h as f64);
+        let sx = level.width as f32 / w;
+        let sy = level.height as f32 / h;
+        let opacity = opacity.min(1.0);
+        for y in rows {
+            let dy = y as f32 + 0.5 - my;
+            for x in cols.clone() {
+                let dx = x as f32 + 0.5 - mx;
+                let u = (dx * cos + dy * sin + 0.5 * w) * sx - 0.5;
+                let v = (dy * cos - dx * sin + 0.5 * h) * sy - 0.5;
+                if !(u > -1.0 && v > -1.0 && u < level.width as f32 && v < level.height as f32) {
+                    continue;
+                }
+                let (i, j) = (u.floor() as isize, v.floor() as isize);
+                let (a, b) = (u - i as f32, v - j as f32);
+                let sample = |x: isize, y: isize| {
+                    if (x as usize) < level.width && (y as usize) < level.height {
+                        level.at(x as usize, y as usize)
+                    } else {
+                        [0; 4]
+                    }
+                };
+                let (p, q, r, s) = (
+                    sample(i, j),
+                    sample(i + 1, j),
+                    sample(i, j + 1),
+                    sample(i + 1, j + 1),
+                );
+                let blend = |k: usize| {
+                    let top = p[k] as f32 * (1.0 - a) + q[k] as f32 * a;
+                    let bottom = r[k] as f32 * (1.0 - a) + s[k] as f32 * a;
+                    (top * (1.0 - b) + bottom * b) * opacity
+                };
+                let alpha = blend(3);
+                if alpha == 0.0 {
+                    continue;
+                }
+                let offset = (y * self.width as usize + x) * 4;
+                for (k, under) in self.pixels[offset..offset + 4].iter_mut().enumerate() {
+                    let over = if k == 3 {
+                        alpha
+                    } else {
+                        (blend(k) * pose.brightness).min(alpha)
+                    };
+                    *under = (over + f32::from(*under) * (1.0 - alpha / 255.0) + 0.5) as u8;
+                }
+            }
+        }
+    }
+
     /// Draw a picture, scaled to `rect`, with its alpha multiplied by `opacity`.
     ///
     /// A zero width or height means the picture's own, and the corner of `rect` marks
@@ -176,5 +265,28 @@ impl Canvas {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_keeps_the_pivot_and_gain_preserves_premultiplied_alpha() {
+        let png = crate::png::encode(2, 1, &[200, 0, 0, 128, 0, 100, 0, 255]);
+        let sprite = Sprite::decode(&png).unwrap();
+        let mut canvas = Canvas::new(3, 3);
+        let rect = Rect::new(1.0, 1.0, 2.0, 1.0);
+        let pose = SpritePose {
+            pivot: (0.25, 0.5),
+            radians: std::f32::consts::FRAC_PI_2,
+            scale: 1.0,
+            brightness: 2.0,
+        };
+        canvas.blit_transformed(&sprite, rect, (0.0, 0.0), 0.5, pose);
+        assert_eq!(&canvas.pixels[16..20], &[0, 0, 64, 64]);
+        assert_eq!(&canvas.pixels[28..32], &[0, 100, 0, 128]);
+        assert_eq!(&canvas.pixels[20..24], &[0; 4]);
     }
 }
