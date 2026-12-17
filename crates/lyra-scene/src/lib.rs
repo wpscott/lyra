@@ -86,6 +86,34 @@ pub enum Align {
     Right,
 }
 
+/// The direction lyrics flow in the frame.
+///
+/// Horizontal writing is the default: each line reads left to right and the
+/// following lines are stacked below. Vertical writing reads each line from top
+/// to bottom, puts the following lines in columns to the left of the active one,
+/// and turns CJK punctuation the way Japanese and Chinese typesetting expects.
+///
+/// Vertical writing is used only for a Japanese or Chinese document, or a mix
+/// of the two: its displayed text must contain at least one Han or kana
+/// character and consist solely of Han, kana, CJK punctuation, digits and
+/// whitespace. A document with Latin letters, Hangul or any other script stays
+/// horizontal as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WritingMode {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+/// Optional settings for a centred block of CJK columns. These apply only
+/// after the document has passed the vertical writing eligibility check.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct VerticalLayout {
+    pub margin_pct: Option<f32>,
+    pub lines_ahead: Option<usize>,
+    pub frame_px: Option<(f32, f32)>,
+}
+
 /// Which box a decoration is positioned against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaceBox {
@@ -246,22 +274,26 @@ impl Default for Emphasis {
 
 /// A two-stop colour ramp across a line of text.
 ///
-/// The stops are absolute canvas positions rather than per-glyph ones, so every
-/// glyph of a line samples the same ramp and the colour runs continuously
-/// through the words.
+/// The stops are absolute canvas positions along the flow axis rather than
+/// per-glyph ones, so every glyph of a line samples the same ramp and the
+/// colour runs continuously through the words. For horizontal glyphs `x0` and
+/// `x1` are canvas x positions; for vertical glyphs they are canvas y
+/// positions, from the top of the column to its bottom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gradient {
     pub from: Color,
     pub to: Color,
+    /// First stop along the flow axis (canvas x, or canvas y when vertical).
     pub x0: f32,
+    /// Last stop along the flow axis (canvas x, or canvas y when vertical).
     pub x1: f32,
 }
 
 impl Gradient {
-    /// The colour at `x`, clamped to the ramp's ends.
-    pub fn at(&self, x: f32) -> Color {
+    /// The colour at a position along the flow axis, clamped to the ramp's ends.
+    pub fn at(&self, position: f32) -> Color {
         let span = (self.x1 - self.x0).max(1.0);
-        let t = ((x - self.x0) / span).clamp(0.0, 1.0);
+        let t = ((position - self.x0) / span).clamp(0.0, 1.0);
         Color::lerp(self.from, self.to, t)
     }
 }
@@ -306,11 +338,14 @@ impl Default for Shadow {
 
 /// The karaoke boundary inside a glyph.
 ///
-/// `x` is canvas space, so one value serves every glyph on the line. The
-/// renderer blends from the glyph colour to `sung` across `feather` pixels,
-/// which is what turns a stepped highlight into a sweep.
+/// `x` is canvas space along the flow axis, so one value serves every glyph on
+/// the line: it is an x coordinate for horizontal glyphs and a y coordinate
+/// for vertical ones. The renderer blends from the glyph colour to `sung`
+/// across `feather` pixels, which is what turns a stepped highlight into a
+/// sweep.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Wipe {
+    /// Boundary along the flow axis (canvas x, or canvas y when vertical).
     pub x: f32,
     pub feather: f32,
     pub sung: Color,
@@ -340,7 +375,7 @@ pub struct Theme {
     /// The frame the decorations were sized for. In a smaller one they shrink with
     /// it, offsets included; in a larger one they keep their size.
     pub decorations_frame_px: Option<(f32, f32)>,
-    /// Two-stop ramp applied to every line's fill, left to right.
+    /// Two-stop ramp applied to every line's fill, along its flow axis.
     pub gradient: Option<(Color, Color)>,
     /// Travelling emphasis on the active line.
     pub emphasis: Option<Emphasis>,
@@ -353,10 +388,16 @@ pub struct Theme {
     /// How a line arrives (see [`Transition`]).
     pub transition: Option<Transition>,
     pub align: Align,
+    /// Direction the lyrics flow in. Horizontal unless a style or host asks
+    /// for vertical writing.
+    pub writing_mode: WritingMode,
+    pub vertical: Option<VerticalLayout>,
     pub margin_px: f32,
     /// How many upcoming lines to show under the active one.
     pub lines_ahead: usize,
-    /// Vertical position of the active line, as a fraction of the height.
+    /// Position of the active line along the flow axis, as a fraction of the
+    /// frame. In horizontal writing this is its top, down the height; in
+    /// vertical writing it is its right edge, across the width.
     ///
     /// Ignored when `center_vertically` is set.
     pub anchor: f32,
@@ -411,6 +452,8 @@ impl Default for Theme {
             transition: None,
             line_styles: Vec::new(),
             align: Align::Center,
+            writing_mode: WritingMode::Horizontal,
+            vertical: None,
             margin_px: 80.0,
             lines_ahead: 1,
             anchor: 0.62,
@@ -580,6 +623,21 @@ pub enum Layer {
     Chrome,
 }
 
+/// How a glyph is oriented and which way its wipe and gradient travel.
+///
+/// [`Self::Horizontal`] is the ordinary inline glyph. [`Self::Vertical`] is an
+/// upright glyph in a vertical column: its wipe and colour ramp run top to
+/// bottom. [`Self::VerticalRotated`] is the same column glyph turned 90 degrees
+/// clockwise, as vertical typesetting does for brackets, dashes and ellipses;
+/// its wipe and ramp still run along the column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GlyphOrientation {
+    #[default]
+    Horizontal,
+    Vertical,
+    VerticalRotated,
+}
+
 /// One drawable primitive.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
@@ -626,6 +684,8 @@ pub enum Cmd {
         stroke_px: f32,
         /// Colour ramp over the line, sampled per pixel by the backend.
         gradient: Option<Gradient>,
+        /// Orientation of the glyph, and the axis its wipe and ramp use.
+        orientation: GlyphOrientation,
     },
 }
 
@@ -649,6 +709,196 @@ fn shift_down(cmds: &mut [Cmd], offset: f32) {
             | Cmd::Glyph { rect, .. } => rect.y += offset,
             Cmd::Backdrop { .. } => {}
         }
+    }
+}
+
+/// Move drawn commands across the frame.
+fn shift_across(cmds: &mut [Cmd], offset: f32) {
+    for cmd in cmds {
+        match cmd {
+            Cmd::Rect { rect, .. }
+            | Cmd::Panel { rect, .. }
+            | Cmd::Sprite { rect, .. }
+            | Cmd::Glyph { rect, .. } => rect.x += offset,
+            Cmd::Backdrop { .. } => {}
+        }
+    }
+}
+
+/// How a glyph is set inside a vertical column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerticalForm {
+    /// Centred in its em cell, as Han, kana and digits are.
+    Upright,
+    /// An ideographic comma or full stop, moved from the lower-left of the
+    /// horizontal glyph cell to the upper-right of the vertical one (JLReq).
+    TopRight,
+    /// Turned a quarter turn clockwise: brackets, dashes, the long vowel mark
+    /// and ellipses. UAX #50 calls this Rotated or Transformed-Rotated.
+    Rotated,
+}
+
+/// Whether `ch` is one of the characters vertical CJK typography can set.
+fn is_vertical_char(ch: char) -> bool {
+    if ch.is_ascii_digit() || ch.is_whitespace() {
+        return true;
+    }
+    matches!(
+        ch as u32,
+        // Han: unified ideographs, compatibility ideographs and the extensions.
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x323AF
+            // Hiragana, katakana and the kana extensions.
+            | 0x3041..=0x309F
+            | 0x30A0..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0xFF66..=0xFF9F
+            // CJK symbols and punctuation: ideographic space, 、。〃々〆〇,
+            // brackets, the wave dash and the iteration marks.
+            | 0x3000..=0x303F
+            // Fullwidth punctuation and digits. Fullwidth Latin letters are
+            // deliberately absent: they stay horizontal.
+            | 0xFF01..=0xFF0F
+            | 0xFF10..=0xFF19
+            | 0xFF1A..=0xFF20
+            | 0xFF3B..=0xFF40
+            | 0xFF5B..=0xFF65
+            | 0xFFE0..=0xFFE6
+            // Dashes, quotation marks and ellipses used in vertical text.
+            | 0x2010..=0x2015
+            | 0x2018..=0x2027
+            | 0x2212
+            // CJK compatibility forms and the already-vertical forms.
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE4F
+    )
+}
+
+/// Whether `ch` is a Han or kana letter that identifies Japanese or Chinese
+/// text.
+///
+/// Punctuation, digits, whitespace and sound marks such as `ー` or `゛` do not
+/// identify a language on their own. Without one of these letters, a document
+/// has no Japanese or Chinese text to set vertically.
+fn is_vertical_letter(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        // Han ideographs and their extensions, plus the ideographic iteration
+        // and closing marks and the ideographic number zero.
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x323AF
+            | 0x3005..=0x3007
+            | 0x303B
+            // Hiragana and katakana letters, including the iteration marks,
+            // voiced iteration marks and the katakana phonetic extensions.
+            | 0x3041..=0x3096
+            | 0x309D..=0x309F
+            | 0x30A1..=0x30FA
+            | 0x30FD..=0x30FF
+            | 0x31F0..=0x31FF
+            // Halfwidth katakana letters. FF70 is the prolonged sound mark,
+            // and FF9E..=FF9F are voicing marks, not letters.
+            | 0xFF66..=0xFF6F
+            | 0xFF71..=0xFF9D
+    )
+}
+
+/// Whether `text` is Japanese or Chinese text that may appear in a vertical
+/// CJK column.
+///
+/// Every character must be Han, kana, CJK punctuation, a digit or whitespace,
+/// and at least one character must be a Han or kana letter. A string made only
+/// of digits, punctuation or whitespace is not enough to choose vertical
+/// writing, and any letter from another language keeps it horizontal.
+pub fn supports_vertical_text(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(is_vertical_char) && text.chars().any(is_vertical_letter)
+}
+
+/// Whether the document can be set vertically as a whole when translations
+/// and romanisations are shown.
+///
+/// Every displayed part counts: the lyric lines, translations, romanisations
+/// and ruby readings. The document must be Japanese, Chinese or a mix of the
+/// two, so at least one displayed part has to contain a Han or kana letter.
+/// Digits, punctuation and whitespace are allowed inside such a document but
+/// do not qualify on their own. One Latin letter, Hangul syllable, letter from
+/// another language or unsupported symbol keeps the document horizontal, where
+/// it reads normally.
+pub fn supports_vertical_layout(lyrics: &Lyrics) -> bool {
+    supports_vertical_layout_with(lyrics, true, true)
+}
+
+/// Whether the document can be set vertically with the given parts visible.
+///
+/// A translation or romanisation the style hides with a size of zero is not
+/// drawn and therefore does not count against eligibility. Ruby readings are
+/// always drawn.
+fn supports_vertical_layout_with(
+    lyrics: &Lyrics,
+    translation_visible: bool,
+    romanization_visible: bool,
+) -> bool {
+    let mut any_letter = false;
+    let fits = |text: &str, any_letter: &mut bool| {
+        if text.is_empty() {
+            return true;
+        }
+        *any_letter |= text.chars().any(is_vertical_letter);
+        text.chars().all(is_vertical_char)
+    };
+    for line in &lyrics.lines {
+        if !fits(&line.text, &mut any_letter)
+            || (translation_visible
+                && !fits(line.translation.as_deref().unwrap_or(""), &mut any_letter))
+            || (romanization_visible
+                && !fits(line.romanization.as_deref().unwrap_or(""), &mut any_letter))
+            || line
+                .ruby
+                .iter()
+                .any(|ruby| !fits(&ruby.reading, &mut any_letter))
+        {
+            return false;
+        }
+    }
+    any_letter
+}
+
+/// How one vertical character is drawn inside its cell.
+fn vertical_form(ch: char) -> VerticalForm {
+    match ch {
+        // The commas and full stops of Japanese and Chinese vertical text sit
+        // in the upper-right quadrant of the character square.
+        '\u{3001}' | '\u{3002}' | '\u{FF0C}' | '\u{FF0E}' | '\u{FF61}' | '\u{FF64}' => {
+            VerticalForm::TopRight
+        }
+        // UAX #50 Rotated or Transformed-Rotated, with rotation as fallback.
+        '\u{2010}'..='\u{2015}'
+        | '\u{2018}'..='\u{201F}'
+        | '\u{2024}'..='\u{2027}'
+        | '\u{2212}'
+        | '\u{3008}'..='\u{3011}'
+        | '\u{3014}'..='\u{301F}'
+        | '\u{3030}'
+        | '\u{30A0}'
+        | '\u{30FC}'
+        | '\u{FF08}'..='\u{FF09}'
+        | '\u{FF0D}'
+        | '\u{FF3B}'
+        | '\u{FF3D}'
+        | '\u{FF3F}'
+        | '\u{FF5B}'
+        | '\u{FF5C}'
+        | '\u{FF5D}'
+        | '\u{FF5E}'
+        | '\u{FF5F}'..='\u{FF60}'
+        | '\u{FF62}'..='\u{FF63}'
+        | '\u{FF70}'
+        | '\u{FFE3}' => VerticalForm::Rotated,
+        _ => VerticalForm::Upright,
     }
 }
 // The layout of one line and of one plain run, grouped so the helpers take
@@ -678,6 +928,35 @@ struct PlainText<'a> {
     align: Align,
     /// Strength of everything drawn for it, shadow and outline included.
     alpha: f32,
+}
+
+/// Where one lyric column sits and how it is timed.
+struct VerticalLineSlot<'a> {
+    line: &'a Line,
+    index: usize,
+    /// Right edge of the column at the line's full size.
+    right: f32,
+    time_ms: i64,
+    max_height: f32,
+    karaoke: bool,
+    /// Centre of the ruby column, to the right of the base glyphs.
+    ruby_center: f32,
+    presence: Presence,
+}
+
+/// One piece of plain text drawn as a vertical column.
+struct VerticalPlainText<'a> {
+    text: &'a str,
+    /// Right edge of the column at its requested size.
+    right: f32,
+    size: f32,
+    color: Color,
+    layer: Layer,
+    max_height: f32,
+    align: Align,
+    alpha: f32,
+    /// Along-column offset of a line sliding into place.
+    slide: f32,
 }
 
 /// How much of a line is there at one moment.
@@ -797,6 +1076,7 @@ impl Scene {
                     wipe,
                     stroke_px,
                     gradient,
+                    orientation,
                 } => {
                     let colour = |color: &Color| {
                         format!(
@@ -820,8 +1100,13 @@ impl Scene {
                         ),
                         None => "none".to_string(),
                     };
+                    let orientation = match orientation {
+                        GlyphOrientation::Horizontal => "",
+                        GlyphOrientation::Vertical => " flow vertical",
+                        GlyphOrientation::VerticalRotated => " flow vertical-rotated",
+                    };
                     out.push_str(&format!(
-                        "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {} {:.1} {:.1} wipe {wipe} ramp {ramp}\n",
+                        "glyph {:?} {:?} {:.1} {:.1} {:.1} {:.1} {} {:.1} {:.1} wipe {wipe} ramp {ramp}{orientation}\n",
                         layer,
                         ch,
                         rect.x,
@@ -963,49 +1248,16 @@ impl<'a> Builder<'a> {
 
     /// Build the scene for `time_ms`, advancing `cursor` in place.
     pub fn build(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
-        let mut scene = Scene {
-            width: self.width,
-            height: self.height,
-            time_ms,
-            line_index: None,
-            cmds: Vec::new(),
-        };
-
-        if self.theme.artwork {
-            scene.cmds.push(Cmd::Backdrop {
-                opacity: 1.0,
-                blur: self.theme.artwork_blur,
-                scrim: self.theme.artwork_scrim,
-            });
+        if self.theme.writing_mode == WritingMode::Vertical
+            && supports_vertical_layout_with(
+                self.lyrics,
+                self.theme.translation_px > 0.0,
+                self.theme.romanization_px > 0.0,
+            )
+        {
+            return self.build_vertical(time_ms, cursor);
         }
-
-        // Under-text sprites go above the panel and below the glyphs; the
-        // panel's index is the insertion point.
-        let mut under_index = scene.cmds.len();
-        if let Some(backdrop) = self.theme.backdrop {
-            let rect = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
-            let border = self.theme.panel_border.unwrap_or(Color::TRANSPARENT);
-            let border_px = if self.theme.panel_border.is_some() {
-                self.theme.panel_border_px
-            } else {
-                0.0
-            };
-            if self.theme.panel_radius > 0.0 || border_px > 0.0 {
-                scene.cmds.push(Cmd::Panel {
-                    rect,
-                    radius: self.theme.panel_radius,
-                    fill: backdrop,
-                    border,
-                    border_px,
-                });
-            } else {
-                scene.cmds.push(Cmd::Rect {
-                    rect,
-                    color: backdrop,
-                });
-            }
-            under_index = scene.cmds.len();
-        }
+        let (mut scene, under_index) = self.begin_scene(time_ms);
 
         scene.line_index = cursor.active(&self.lyrics.lines, time_ms);
         let gap = self.interlude_gap(time_ms);
@@ -1021,7 +1273,7 @@ impl<'a> Builder<'a> {
                 self.push_notice(&mut scene, top)
             };
             self.centre(&mut scene, under_index, top, bottom);
-            self.decorate(&mut scene, under_index, None);
+            self.decorate(&mut scene, under_index, None, None);
             return scene;
         };
 
@@ -1163,16 +1415,755 @@ impl<'a> Builder<'a> {
             (self.width as f32 - margin * 2.0).max(1.0),
             (self.height as f32 - line_top).max(1.0),
         );
-        self.decorate(&mut scene, under_index, Some((line_rect, block_rect)));
+        self.decorate(&mut scene, under_index, Some((line_rect, block_rect)), None);
         scene
+    }
+
+    /// The frame with its artwork request and panel, before any text.
+    fn begin_scene(&self, time_ms: i64) -> (Scene, usize) {
+        let mut scene = Scene {
+            width: self.width,
+            height: self.height,
+            time_ms,
+            line_index: None,
+            cmds: Vec::new(),
+        };
+
+        if self.theme.artwork {
+            scene.cmds.push(Cmd::Backdrop {
+                opacity: 1.0,
+                blur: self.theme.artwork_blur,
+                scrim: self.theme.artwork_scrim,
+            });
+        }
+
+        // Under-text sprites go above the panel and below the glyphs; the
+        // panel's index is the insertion point.
+        let mut under_index = scene.cmds.len();
+        if let Some(backdrop) = self.theme.backdrop {
+            let rect = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+            let border = self.theme.panel_border.unwrap_or(Color::TRANSPARENT);
+            let border_px = if self.theme.panel_border.is_some() {
+                self.theme.panel_border_px
+            } else {
+                0.0
+            };
+            if self.theme.panel_radius > 0.0 || border_px > 0.0 {
+                scene.cmds.push(Cmd::Panel {
+                    rect,
+                    radius: self.theme.panel_radius,
+                    fill: backdrop,
+                    border,
+                    border_px,
+                });
+            } else {
+                scene.cmds.push(Cmd::Rect {
+                    rect,
+                    color: backdrop,
+                });
+            }
+            under_index = scene.cmds.len();
+        }
+        (scene, under_index)
+    }
+
+    /// How far a character moves down the column at `size_px`.
+    ///
+    /// CJK glyphs use their own advance, which is one em wide. A digit is drawn
+    /// upright in a full em cell even though its horizontal advance is narrower,
+    /// so numbers keep the rhythm of the kana around them.
+    fn vertical_advance_px(&self, ch: char, size_px: f32) -> f32 {
+        if is_wide(ch) || ch.is_whitespace() {
+            self.metrics.advance_px(ch, size_px)
+        } else {
+            size_px
+        }
+    }
+
+    /// The size one column of `text` is drawn at: `size_px`, or less when the
+    /// column would run past `max_height`, the room between the margins.
+    fn fitted_px_vertical(&self, text: &str, size_px: f32, max_height: f32) -> f32 {
+        let height = |size: f32| -> f32 {
+            text.chars()
+                .map(|ch| self.vertical_advance_px(ch, size))
+                .sum()
+        };
+        let natural = height(size_px);
+        if natural <= max_height || !natural.is_finite() {
+            return size_px;
+        }
+        let mut size = size_px * max_height / natural;
+        let fitted = height(size);
+        if fitted > max_height {
+            size *= max_height / fitted;
+        }
+        size.max(SMALLEST_PX.min(size_px))
+    }
+
+    /// Centre what was drawn, across the frame rather than down it.
+    fn centre_across(&self, scene: &mut Scene, first: usize, right: f32, left: f32) -> f32 {
+        if !self.theme.center_vertically && self.theme.vertical.is_none() {
+            return 0.0;
+        }
+        let offset = ((self.width as f32 - (right - left)) / 2.0 - left).round();
+        shift_across(&mut scene.cmds[first..], offset);
+        offset
+    }
+
+    fn vertical_margin(&self) -> f32 {
+        match self.theme.vertical.and_then(|v| v.margin_pct) {
+            Some(pct) => self.height as f32 * pct.clamp(0.0, 49.0) / 100.0,
+            None => self.theme.margin_px.max(0.0),
+        }
+    }
+
+    /// Where the glyphs of one vertical column start and end along its length.
+    fn start_y(&self, total: f32, max_height: f32, align: Align) -> f32 {
+        let margin = self.vertical_margin();
+        let inner = max_height.min(total.max(1.0));
+        let top = (self.height as f32 - inner) * 0.5;
+        match align {
+            // Left and right are the start and end of the inline axis, which in
+            // vertical writing is the top and bottom of the column.
+            Align::Left => margin,
+            Align::Right => self.height as f32 - margin - total,
+            Align::Center => top + (inner - total) * 0.5,
+        }
+    }
+
+    /// Build a frame in vertical writing: columns read top to bottom and the
+    /// active column is the rightmost, with preview columns to its left.
+    fn build_vertical(&self, time_ms: i64, cursor: &mut Cursor) -> Scene {
+        let vertical = self.theme.vertical.unwrap_or_default();
+        let (mut scene, under_index) = self.begin_scene(time_ms);
+        scene.line_index = cursor.active(&self.lyrics.lines, time_ms);
+        let gap = self.interlude_gap(time_ms);
+        let line = scene.line_index.map(|idx| (idx, &self.lyrics.lines[idx]));
+        let Some((idx, line)) = line.filter(|(_, line)| !gap || has_words(line)) else {
+            if gap {
+                let right = self.width as f32 * self.theme.anchor;
+                let left = self.push_vertical_interlude(&mut scene, time_ms, right);
+                self.centre_across(&mut scene, under_index, right, left);
+            } else {
+                // A notice is interface text rather than a lyric; it keeps the
+                // horizontal face even when the lyric will be vertical.
+                let top = self.height as f32 * self.theme.anchor;
+                let bottom = self.push_notice(&mut scene, top);
+                self.centre(&mut scene, under_index, top, bottom);
+            }
+            self.decorate(&mut scene, under_index, None, self.theme.vertical);
+            return scene;
+        };
+
+        let margin = self.vertical_margin();
+        let max_height = (self.height as f32 - margin * 2.0).max(1.0);
+        let font_px = self.line_px(idx);
+        let line_h = self.metrics.line_height_px(font_px);
+        let presence = self.presence(line, time_ms);
+        let overhang = self.overhang(line, line_h, time_ms);
+        let small_ruby_px = ruby_px(font_px);
+        let ruby_line_h = self.metrics.line_height_px(small_ruby_px);
+        let ruby_w = if line.ruby.is_empty() {
+            0.0
+        } else {
+            ruby_line_h + self.theme.line_gap_px * 0.1 + overhang
+        };
+        let duet_left = line.role == Role::DuetLeft;
+        let duet_right = line.role == Role::DuetRight;
+        let anchor_right = self.width as f32 * self.theme.anchor;
+        let side_margin = self.theme.margin_px.max(0.0);
+        // A duet line hugs the physical side of its singer, as it does in
+        // horizontal writing. A left singer's columns run inward to the right;
+        // every other block runs right to left.
+        let (base_right, right_extent) = if duet_left {
+            let base_left = side_margin + overhang;
+            let base_right = base_left + line_h;
+            (
+                base_right,
+                base_right
+                    + if line.ruby.is_empty() {
+                        overhang
+                    } else {
+                        ruby_w
+                    },
+            )
+        } else if duet_right {
+            let outer = (self.width as f32 - side_margin).max(0.0);
+            if line.ruby.is_empty() {
+                let base_right = outer - overhang;
+                (base_right, base_right + overhang)
+            } else {
+                (outer - ruby_w, outer)
+            }
+        } else if line.ruby.is_empty() {
+            // The enlarged glyph reaches past the right edge of its column too.
+            (anchor_right, anchor_right + overhang)
+        } else {
+            (anchor_right - ruby_w, anchor_right)
+        };
+        let ruby_center = base_right + self.theme.line_gap_px * 0.1 + overhang + ruby_line_h * 0.5;
+        self.push_vertical_line(
+            &mut scene,
+            VerticalLineSlot {
+                line,
+                index: idx,
+                right: base_right,
+                time_ms,
+                max_height,
+                karaoke: true,
+                ruby_center,
+                presence,
+            },
+        );
+        // `edge` moves away from the active column as each following column is
+        // placed: leftwards normally, rightwards for a duet-left line.
+        let mut edge = if duet_left {
+            right_extent
+        } else {
+            base_right - line_h - overhang
+        };
+
+        let translation = line.translation.as_deref().filter(|t| !t.is_empty());
+        if let Some(translation) = translation.filter(|_| self.theme.translation_px > 0.0) {
+            let th = self.metrics.line_height_px(self.theme.translation_px);
+            let color = self.theme.translation.with_alpha(
+                self.theme.translation.a * self.theme.translation_opacity.clamp(0.0, 1.0),
+            );
+            let right = if duet_left {
+                edge += self.theme.line_gap_px * 0.35;
+                edge += th;
+                edge
+            } else {
+                edge -= self.theme.line_gap_px * 0.35;
+                edge
+            };
+            self.push_vertical_plain(
+                &mut scene,
+                VerticalPlainText {
+                    text: translation,
+                    right,
+                    size: self.theme.translation_px,
+                    color,
+                    layer: Layer::Translation,
+                    max_height,
+                    align: self.theme.align,
+                    alpha: presence.alpha,
+                    slide: presence.dy,
+                },
+            );
+            if !duet_left {
+                edge -= th;
+            }
+        }
+
+        if self.theme.romanization_px > 0.0 {
+            if let Some(romanization) = line.romanization.as_deref().filter(|t| !t.is_empty()) {
+                let rh = self.metrics.line_height_px(self.theme.romanization_px);
+                let color = self.theme.translation.with_alpha(
+                    self.theme.translation.a * self.theme.romanization_opacity.clamp(0.0, 1.0),
+                );
+                let right = if duet_left {
+                    edge += self.theme.line_gap_px * 0.2;
+                    edge += rh;
+                    edge
+                } else {
+                    edge -= self.theme.line_gap_px * 0.2;
+                    edge
+                };
+                self.push_vertical_plain(
+                    &mut scene,
+                    VerticalPlainText {
+                        text: romanization,
+                        right,
+                        size: self.theme.romanization_px,
+                        color,
+                        layer: Layer::Translation,
+                        max_height,
+                        align: self.theme.align,
+                        alpha: presence.alpha,
+                        slide: presence.dy,
+                    },
+                );
+                if !duet_left {
+                    edge -= rh;
+                }
+            }
+        }
+
+        for offset in 1..=vertical.lines_ahead.unwrap_or(self.theme.lines_ahead) {
+            if gap {
+                break;
+            }
+            let Some(next) = self.lyrics.lines.get(idx + offset) else {
+                break;
+            };
+            if !has_words(next) {
+                continue;
+            }
+            let column_w = self.metrics.line_height_px(self.theme.font_px);
+            let right = if duet_left {
+                edge += self.theme.line_gap_px;
+                edge += column_w;
+                edge
+            } else {
+                edge -= self.theme.line_gap_px;
+                edge
+            };
+            self.push_vertical_plain(
+                &mut scene,
+                VerticalPlainText {
+                    text: &next.text,
+                    right,
+                    size: self.theme.font_px,
+                    color: self.theme.idle,
+                    layer: Layer::Text,
+                    max_height,
+                    align: self.theme.align,
+                    alpha: 1.0,
+                    slide: 0.0,
+                },
+            );
+            if !duet_left {
+                edge -= column_w;
+            }
+        }
+
+        if gap {
+            if duet_left {
+                let size = (self.theme.font_px * 0.22).clamp(5.0, 48.0);
+                let dots_right = edge + self.theme.line_gap_px * 0.5 + size;
+                self.push_vertical_interlude(&mut scene, time_ms, dots_right);
+                edge = dots_right;
+            } else {
+                let dots_right = edge - self.theme.line_gap_px * 0.5;
+                edge = self.push_vertical_interlude(&mut scene, time_ms, dots_right);
+            }
+        }
+        let offset = if duet_left || duet_right {
+            0.0
+        } else {
+            self.centre_across(&mut scene, under_index, right_extent, edge)
+        };
+        let line_left = base_right - line_h + offset;
+        let line_rect = Rect::new(line_left, margin, line_h, max_height);
+        let block_rect = if duet_left {
+            Rect::new(
+                line_left,
+                margin,
+                (self.width as f32 - line_left).max(1.0),
+                max_height,
+            )
+        } else {
+            Rect::new(0.0, margin, (line_left + line_h).max(1.0), max_height)
+        };
+        self.decorate(
+            &mut scene,
+            under_index,
+            Some((line_rect, block_rect)),
+            self.theme.vertical,
+        );
+        scene
+    }
+
+    /// Draw one column of plain text, such as a translation or a preview line.
+    fn push_vertical_plain(&self, scene: &mut Scene, plain: VerticalPlainText<'_>) {
+        let VerticalPlainText {
+            text,
+            right,
+            size,
+            color,
+            layer,
+            max_height,
+            align,
+            alpha,
+            slide,
+        } = plain;
+        let column_w = self.metrics.line_height_px(size);
+        let fitted = self.fitted_px_vertical(text, size, max_height);
+        let advances: Vec<f32> = text
+            .chars()
+            .map(|ch| self.vertical_advance_px(ch, fitted))
+            .collect();
+        let total: f32 = advances.iter().sum();
+        let center_x = right - column_w * 0.5;
+        let y0 = self.start_y(total, max_height, align) + slide;
+        let colors = vec![color; text.chars().count()];
+        self.emit_vertical_text(
+            scene, text, &advances, center_x, y0, fitted, &colors, layer, 0.5, None, false, None,
+            alpha,
+        );
+    }
+
+    /// Draw the active line as one vertical column, with its ruby column to the
+    /// right when the line carries readings.
+    fn push_vertical_line(&self, scene: &mut Scene, slot: VerticalLineSlot<'_>) {
+        let VerticalLineSlot {
+            line,
+            index,
+            right,
+            time_ms,
+            max_height,
+            karaoke,
+            ruby_center,
+            presence,
+        } = slot;
+        if line.text.is_empty() {
+            return;
+        }
+        let style = self.line_style(index);
+        let full = self.line_px(index);
+        let column_w = self.metrics.line_height_px(full);
+        let size = self.fitted_px_vertical(&line.text, full, max_height);
+        let center_x = right - column_w * 0.5;
+        let scales = if karaoke {
+            self.emphasis_scales(line, time_ms)
+        } else {
+            None
+        };
+        let scale_at = |index: usize| scales.as_ref().map(|values| values[index]).unwrap_or(1.0);
+        let advances: Vec<f32> = line
+            .text
+            .chars()
+            .enumerate()
+            .map(|(index, ch)| self.vertical_advance_px(ch, size * scale_at(index)))
+            .collect();
+        let total: f32 = advances.iter().sum();
+        let align = self.theme.align;
+        let y0 = self.start_y(total, max_height, align) + presence.dy;
+
+        let count = line.text.chars().count();
+        let (colors, wipe) = if karaoke {
+            let states = self.glyph_states(line, time_ms);
+            let local: f32 = advances
+                .iter()
+                .zip(states.iter())
+                .map(|(advance, state)| advance * state)
+                .sum();
+            let feather = (size * self.theme.wipe_feather).max(0.0);
+            let wipe = Wipe {
+                x: y0 + wipe_offset(local, total, feather),
+                feather,
+                sung: style
+                    .and_then(|style| style.sung)
+                    .unwrap_or(self.theme.sung),
+            };
+            let unsung = style
+                .and_then(|style| style.unsung)
+                .unwrap_or(self.theme.unsung);
+            let mut colors = vec![unsung; count];
+            if let Some(emphasis) = self.theme.emphasis {
+                if let Some(focus) = self.emphasis_focus(line, time_ms) {
+                    for (index, color) in colors.iter_mut().enumerate() {
+                        if index != focus {
+                            *color = color.with_alpha(color.a * emphasis.neighbour_opacity);
+                        }
+                    }
+                }
+            }
+            (colors, Some(wipe))
+        } else {
+            (vec![self.theme.idle; count], None)
+        };
+
+        self.emit_vertical_text(
+            scene,
+            &line.text,
+            &advances,
+            center_x,
+            y0,
+            size,
+            &colors,
+            Layer::Text,
+            1.0,
+            wipe,
+            karaoke,
+            scales.as_deref(),
+            presence.alpha,
+        );
+        self.push_emit(
+            scene,
+            line,
+            Rect::new(center_x - column_w * 0.5, y0, column_w, total),
+            time_ms,
+        );
+        if !line.ruby.is_empty() {
+            let small = ruby_px(size);
+            self.push_vertical_ruby(
+                scene,
+                line,
+                &advances,
+                ruby_center,
+                y0,
+                small,
+                presence.alpha,
+            );
+        }
+    }
+
+    /// Draw furigana beside the base column, as their own small vertical column
+    /// centred on the run of characters each reading annotates.
+    #[allow(clippy::too_many_arguments)]
+    fn push_vertical_ruby(
+        &self,
+        scene: &mut Scene,
+        line: &Line,
+        advances: &[f32],
+        center_x: f32,
+        y0: f32,
+        size: f32,
+        alpha: f32,
+    ) {
+        let colour = self.theme.translation;
+        for ruby in &line.ruby {
+            let start = ruby.start.min(advances.len());
+            let end = (ruby.start + ruby.len).min(advances.len());
+            if end <= start {
+                continue;
+            }
+            let span: f32 = advances[start..end].iter().sum();
+            let run_start: f32 = advances[..start].iter().sum();
+            let reading: Vec<char> = ruby.reading.chars().collect();
+            let radv: Vec<f32> = reading
+                .iter()
+                .map(|ch| self.vertical_advance_px(*ch, size))
+                .collect();
+            let length: f32 = radv.iter().sum();
+            let mut y = y0 + run_start + (span - length) * 0.5;
+            if length > span {
+                y = y0 + run_start;
+            }
+            let colours = vec![colour; reading.len()];
+            self.emit_vertical_text(
+                scene,
+                &ruby.reading,
+                &radv,
+                center_x,
+                y,
+                size,
+                &colours,
+                Layer::Translation,
+                1.0,
+                None,
+                false,
+                None,
+                alpha,
+            );
+        }
+    }
+
+    /// The gap dots stacked down a column, to the left of the lyric columns.
+    /// `right` is the column's right edge; returns its left edge.
+    fn push_vertical_interlude(&self, scene: &mut Scene, time_ms: i64, right: f32) -> f32 {
+        let interlude = self.theme.interlude.unwrap_or_default();
+        let dots = interlude.dots.clamp(1, 8);
+        let size = (self.theme.font_px * 0.22).clamp(5.0, 48.0);
+        let spread = size * 2.0;
+        let total = spread * (dots as f32 - 1.0) + size;
+        let centre = self.height as f32 * 0.5;
+        let period = interlude.period_ms.max(120);
+        let phase = (time_ms.rem_euclid(period as i64)) as f32 / period as f32;
+        let x = right - size;
+        for index in 0..dots {
+            let offset = index as f32 * 0.18;
+            let wave = ((phase - offset) * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+            let alpha = 0.35 + 0.65 * wave;
+            let y = centre - total * 0.5 + index as f32 * spread;
+            scene.cmds.push(Cmd::Panel {
+                rect: Rect::new(x, y, size, size),
+                radius: size * 0.5,
+                fill: self.theme.idle.with_alpha(self.theme.idle.a * alpha),
+                border: Color::TRANSPARENT,
+                border_px: 0.0,
+            });
+        }
+        x
+    }
+
+    /// The vertical counterpart of [`Self::emit_text`]: glyphs stacked down a
+    /// column, with the shadow, outline and glow passes following the same
+    /// cells. `advances` are the cell heights at the possibly emphasised size.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_vertical_text(
+        &self,
+        scene: &mut Scene,
+        text: &str,
+        advances: &[f32],
+        center_x: f32,
+        y0: f32,
+        size: f32,
+        colors: &[Color],
+        layer: Layer,
+        shadow_strength: f32,
+        wipe: Option<Wipe>,
+        glow: bool,
+        scales: Option<&[f32]>,
+        alpha: f32,
+    ) {
+        let scale_at = |index: usize| scales.map(|values| values[index]).unwrap_or(1.0);
+        // The top of each character's cell, walking down the column.
+        let mut tops = Vec::with_capacity(advances.len());
+        let mut cursor = y0;
+        for advance in advances {
+            tops.push(cursor);
+            cursor += *advance;
+        }
+        let glyph = |index: usize,
+                     ch: char,
+                     ox: f32,
+                     oy: f32,
+                     scale: f32|
+         -> (Rect, f32, GlyphOrientation) {
+            let glyph_size = size * scale;
+            let draw_w = self.metrics.advance_px(ch, glyph_size);
+            let line_h = self.metrics.line_height_px(glyph_size);
+            let cell_h = advances[index];
+            let cell_top = tops[index];
+            let form = vertical_form(ch);
+            let (dx, dy) = match form {
+                VerticalForm::TopRight => (glyph_size * 0.42, -glyph_size * 0.42),
+                VerticalForm::Upright | VerticalForm::Rotated => (0.0, 0.0),
+            };
+            let rect = Rect::new(
+                center_x - draw_w * 0.5 + dx + ox,
+                cell_top + (cell_h - line_h) * 0.5 + dy + oy,
+                draw_w,
+                line_h,
+            );
+            let orientation = match form {
+                VerticalForm::Rotated => GlyphOrientation::VerticalRotated,
+                VerticalForm::Upright | VerticalForm::TopRight => GlyphOrientation::Vertical,
+            };
+            (rect, glyph_size, orientation)
+        };
+
+        // A halo around the sung part only, as in horizontal writing.
+        if glow && self.theme.glow > 0.0 {
+            let colour = wipe.map(|w| w.sung).unwrap_or(self.theme.sung);
+            let colour = colour.with_alpha(self.theme.glow * 0.25 * alpha);
+            let radius = (size * 0.09).max(1.0);
+            let rings = [
+                (ring_offsets(radius * 2.0), 0.4),
+                (ring_offsets(radius), 1.0),
+            ];
+            for (offsets, weight) in rings {
+                let tint = colour.with_alpha(colour.a * weight);
+                let wipe = wipe.map(|wipe| Wipe { sung: tint, ..wipe });
+                let color = match wipe {
+                    Some(_) => tint.with_alpha(0.0),
+                    None => tint,
+                };
+                for (ox, oy) in offsets {
+                    for (index, ch) in text.chars().enumerate() {
+                        let scale = scale_at(index);
+                        let near = scale.min(1.0);
+                        let (rect, glyph_size, orientation) =
+                            glyph(index, ch, ox * near, oy * near, scale);
+                        scene.cmds.push(Cmd::Glyph {
+                            rect,
+                            ch,
+                            color,
+                            layer: Layer::Shadow,
+                            size_px: glyph_size,
+                            wipe,
+                            stroke_px: 0.0,
+                            gradient: None,
+                            orientation,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(shadow) = self.theme.shadow {
+            let color = Color::rgba(
+                shadow.color.r,
+                shadow.color.g,
+                shadow.color.b,
+                shadow.color.a * shadow_strength * alpha,
+            );
+            for (ox, oy) in shadow_offsets(shadow) {
+                for (index, ch) in text.chars().enumerate() {
+                    let scale = scale_at(index);
+                    let (rect, glyph_size, orientation) = glyph(index, ch, ox, oy, scale);
+                    scene.cmds.push(Cmd::Glyph {
+                        rect,
+                        ch,
+                        color,
+                        layer: Layer::Shadow,
+                        size_px: glyph_size,
+                        wipe: None,
+                        stroke_px: 0.0,
+                        gradient: None,
+                        orientation,
+                    });
+                }
+            }
+        }
+
+        if let Some(outline) = self.theme.outline {
+            let share = (size / self.theme.font_px.max(1.0)).min(1.0);
+            let width = outline.px.max(0.0) * share;
+            if width > 0.0 && outline.color.a > 0.0 {
+                for (index, ch) in text.chars().enumerate() {
+                    let scale = scale_at(index);
+                    let (rect, glyph_size, orientation) = glyph(index, ch, 0.0, 0.0, scale);
+                    scene.cmds.push(Cmd::Glyph {
+                        rect,
+                        ch,
+                        color: outline.color.with_alpha(outline.color.a * alpha),
+                        layer,
+                        size_px: glyph_size,
+                        wipe: None,
+                        stroke_px: width,
+                        gradient: None,
+                        orientation,
+                    });
+                }
+            }
+        }
+
+        // The ramp runs down the column: `x0`/`x1` of the gradient are its top
+        // and bottom, which the renderer samples by y for vertical glyphs.
+        let total: f32 = advances.iter().sum();
+        let gradient = self.theme.gradient.map(|(from, to)| Gradient {
+            from: from.with_alpha(from.a * alpha),
+            to: to.with_alpha(to.a * alpha),
+            x0: y0,
+            x1: y0 + total,
+        });
+        for (index, (ch, color)) in text.chars().zip(colors.iter()).enumerate() {
+            let scale = scale_at(index);
+            let (rect, glyph_size, orientation) = glyph(index, ch, 0.0, 0.0, scale);
+            scene.cmds.push(Cmd::Glyph {
+                rect,
+                ch,
+                color: color.with_alpha(color.a * alpha),
+                layer,
+                size_px: glyph_size,
+                wipe: wipe.map(|wipe| Wipe {
+                    sung: wipe.sung.with_alpha(wipe.sung.a * alpha),
+                    ..wipe
+                }),
+                stroke_px: 0.0,
+                gradient,
+                orientation,
+            });
+        }
     }
 
     /// Place the pictures of the package. `text` is the box of the line and that of
     /// the block: what hangs on them comes and goes with the words, while the
     /// pictures of the frame stay as long as the frame does.
-    fn decorate(&self, scene: &mut Scene, under_index: usize, text: Option<(Rect, Rect)>) {
+    fn decorate(
+        &self,
+        scene: &mut Scene,
+        under_index: usize,
+        text: Option<(Rect, Rect)>,
+        vertical: Option<VerticalLayout>,
+    ) {
         let frame = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
-        let shrink = self.decoration_scale();
+        let vertical = vertical.unwrap_or_default();
+        let shrink = self.decoration_scale(vertical.frame_px.or(self.theme.decorations_frame_px));
         let mut under = Vec::new();
         for decoration in &self.theme.decorations {
             let place = match (decoration.place, text) {
@@ -1213,8 +2204,8 @@ impl<'a> Builder<'a> {
     /// How large the decorations are drawn, against their `size_px`: as much smaller
     /// as the frame is than the one they were sized for, by the tighter of its width
     /// and its height, and never larger.
-    fn decoration_scale(&self) -> f32 {
-        let Some((width, height)) = self.theme.decorations_frame_px else {
+    fn decoration_scale(&self, frame_px: Option<(f32, f32)>) -> f32 {
+        let Some((width, height)) = frame_px else {
             return 1.0;
         };
         let ratio = |have: u32, meant: f32| {
@@ -1625,7 +2616,7 @@ impl<'a> Builder<'a> {
         // glow at these sizes without a real blur pass.
         if glow && self.theme.glow > 0.0 {
             let colour = wipe.map(|w| w.sung).unwrap_or(self.theme.sung);
-            let colour = colour.with_alpha((self.theme.glow * 0.25).clamp(0.0, 1.0) * alpha);
+            let colour = colour.with_alpha(self.theme.glow * 0.25 * alpha);
             let radius = (size * 0.09).max(1.0);
             // Two rings fade the halo out instead of drawing one band; a real
             // blur pass would be cheaper and is the next step for this path.
@@ -1661,6 +2652,7 @@ impl<'a> Builder<'a> {
                             wipe,
                             stroke_px: 0.0,
                             gradient: None,
+                            orientation: GlyphOrientation::Horizontal,
                         });
                         x += adv;
                     }
@@ -1689,6 +2681,7 @@ impl<'a> Builder<'a> {
                         wipe: None,
                         stroke_px: 0.0,
                         gradient: None,
+                        orientation: GlyphOrientation::Horizontal,
                     });
                     x += adv;
                 }
@@ -1714,6 +2707,7 @@ impl<'a> Builder<'a> {
                         wipe: None,
                         stroke_px: width,
                         gradient: None,
+                        orientation: GlyphOrientation::Horizontal,
                     });
                     x += adv;
                 }
@@ -1746,6 +2740,7 @@ impl<'a> Builder<'a> {
                 }),
                 stroke_px: 0.0,
                 gradient,
+                orientation: GlyphOrientation::Horizontal,
             });
             x += adv;
         }
@@ -3629,6 +4624,7 @@ mod tests {
                 wipe: Some(wipe),
                 stroke_px: 1.0,
                 gradient: Some(ramp),
+                orientation: GlyphOrientation::Horizontal,
             };
             change(&mut cmd);
             cmd
@@ -3707,6 +4703,16 @@ mod tests {
             glyph(&|cmd| {
                 if let Cmd::Glyph { stroke_px, .. } = cmd {
                     *stroke_px = 2.0;
+                }
+            }),
+            glyph(&|cmd| {
+                if let Cmd::Glyph { orientation, .. } = cmd {
+                    *orientation = GlyphOrientation::Vertical;
+                }
+            }),
+            glyph(&|cmd| {
+                if let Cmd::Glyph { orientation, .. } = cmd {
+                    *orientation = GlyphOrientation::VerticalRotated;
                 }
             }),
         ];
@@ -4251,5 +5257,1122 @@ mod tests {
         };
         let rect = Rect::new(600.0 - 308.0, 300.0 - 206.0, 300.0, 200.0);
         assert_eq!(placed(&fixed, 600, 300)[0], rect);
+    }
+
+    fn vertical_theme(font_px: f32) -> Theme {
+        Theme {
+            writing_mode: WritingMode::Vertical,
+            artwork: false,
+            backdrop: None,
+            shadow: None,
+            transition: None,
+            margin_px: 20.0,
+            anchor: 0.8,
+            lines_ahead: 1,
+            ..Theme::sized(font_px)
+        }
+    }
+
+    fn build_vertical(
+        lyrics: &Lyrics,
+        theme: &Theme,
+        width: u32,
+        height: u32,
+        time_ms: i64,
+    ) -> Scene {
+        let metrics = ApproxMetrics::default();
+        Builder::new(lyrics, theme, &metrics, width, height).build(time_ms, &mut lyrics.cursor())
+    }
+
+    /// The upright or turned glyphs of the main text pass.
+    fn vertical_glyphs(scene: &Scene) -> Vec<(char, Rect, GlyphOrientation, f32)> {
+        scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    rect,
+                    ch,
+                    layer: Layer::Text,
+                    orientation,
+                    size_px,
+                    ..
+                } => Some((*ch, *rect, *orientation, *size_px)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn center_of(rect: &Rect) -> (f32, f32) {
+        (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+    }
+
+    #[test]
+    fn vertical_text_accepts_cjk_and_rejects_other_scripts() {
+        // Japanese, Chinese, and a document mixing the two are all eligible.
+        assert!(supports_vertical_text("東京の夜、１２３。"));
+        assert!(supports_vertical_text("床前明月光，疑是地上霜。"));
+        assert!(supports_vertical_text("「さようなら」と 2024 年…ー"));
+        assert!(supports_vertical_text("カタカナ"));
+        assert!(supports_vertical_text("你好、こんにちは"));
+        assert!(supports_vertical_text("2024年"));
+        for refused in [
+            // Mixing Japanese or Chinese with another language is horizontal.
+            "Tokyo 東京",
+            "東京 nights",
+            "你好世界 Hello",
+            "東京―서울",
+            "東京と서울",
+            "東京Ω",
+            "東京Ж",
+            "東京مرحبا",
+            "東京שלום",
+            "東京ไทย",
+            "東京नमस्ते",
+            "注音ㄅ",
+            "ＡＢＣ",
+            // Symbols, emoji and non-CJK punctuation are not vertical CJK.
+            "東京♪",
+            "東京!",
+            "東京。\u{1F600}",
+        ] {
+            assert!(!supports_vertical_text(refused), "{refused:?}");
+        }
+        // Digits, punctuation, whitespace and kana sound marks do not make a
+        // document Japanese or Chinese on their own.
+        for no_language in [
+            "",
+            "0123456789",
+            "２０２４",
+            "123 ４５６",
+            "、。！？「」『』",
+            "，．：；…ー・～",
+            " \t\u{3000}",
+            "ーーー",
+            "゛゜",
+            "｡､",
+        ] {
+            assert!(!supports_vertical_text(no_language), "{no_language:?}");
+        }
+        assert!(!supports_vertical_text(" "));
+
+        // The whole document decides: a Latin translation or an unexpected
+        // reading keeps even an otherwise Japanese document horizontal.
+        let mut lyrics = Lyrics {
+            lines: vec![Line::plain("東京の夜", 0, 2_000)],
+            ..Lyrics::new()
+        };
+        assert!(supports_vertical_layout(&lyrics));
+        lyrics.lines[0].translation = Some("Tokyo night".into());
+        assert!(!supports_vertical_layout(&lyrics));
+        lyrics.lines[0].translation = Some("东京之夜".into());
+        assert!(supports_vertical_layout(&lyrics));
+        lyrics.lines[0].romanization = Some("Toronto".into());
+        assert!(!supports_vertical_layout(&lyrics));
+        lyrics.lines[0].romanization = None;
+        lyrics.lines[0].ruby.push(lyra_model::Ruby {
+            start: 0,
+            len: 2,
+            reading: "とうきょう".into(),
+        });
+        assert!(supports_vertical_layout(&lyrics));
+        lyrics.lines[0].ruby[0].reading = "Tōkyō".into();
+        assert!(!supports_vertical_layout(&lyrics));
+
+        // A digits-only or punctuation-only document is not a Japanese or
+        // Chinese lyric, even though every character would fit a column.
+        for lines in [
+            vec![Line::plain("0123456789", 0, 2_000)],
+            vec![
+                Line::plain("２０２４", 0, 2_000),
+                Line::plain("2025", 2_000, 3_000),
+            ],
+            vec![Line::plain("、。！？…ー", 0, 2_000)],
+            vec![Line::plain("\u{3000}", 0, 500), Line::plain("", 500, 1_000)],
+        ] {
+            let lyrics = Lyrics {
+                lines,
+                ..Lyrics::new()
+            };
+            assert!(!supports_vertical_layout(&lyrics), "{lyrics:?}");
+        }
+
+        // A Japanese or Chinese document may contain a line of digits or
+        // punctuation; the document as a whole still has its language.
+        let with_numerals = Lyrics {
+            lines: vec![
+                Line::plain("東京の夜", 0, 2_000),
+                Line::plain("１２３", 2_000, 3_000),
+                Line::plain("、。", 3_000, 4_000),
+            ],
+            ..Lyrics::new()
+        };
+        assert!(supports_vertical_layout(&with_numerals));
+
+        // Chinese and Japanese lines may mix, but another language anywhere in
+        // the displayed lyric makes the whole document horizontal.
+        let mut mixed = Lyrics {
+            lines: vec![
+                Line::plain("你好、月は美しい", 0, 2_000),
+                Line::plain("こんにちは世界", 2_000, 4_000),
+            ],
+            ..Lyrics::new()
+        };
+        assert!(supports_vertical_layout(&mixed));
+        for other in ["Hello", "안녕하세요", "Привет", "مرحبا", "Γειά", "♪"] {
+            mixed.lines.push(Line::plain(other, 4_000, 5_000));
+            assert!(!supports_vertical_layout(&mixed), "{other:?}");
+            mixed.lines.pop();
+        }
+        // A document with nothing to show keeps the horizontal notice layout.
+        assert!(!supports_vertical_layout(&Lyrics::new()));
+    }
+
+    #[test]
+    fn vertical_settings_follow_the_actual_writing_direction() {
+        let mut lyrics = Lyrics {
+            lines: vec![Line::plain("好", 0, 1000), Line::plain("月", 1000, 2000)],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let mut theme = vertical_theme(40.0);
+        theme.anchor = 0.2;
+        theme.align = Align::Left;
+        theme.margin_px = 139.0;
+        theme.lines_ahead = 0;
+        theme.vertical = Some(VerticalLayout {
+            margin_pct: Some(10.0),
+            lines_ahead: Some(1),
+            frame_px: Some((600.0, 600.0)),
+        });
+        let scene = build_vertical(&lyrics, &theme, 300, 800, 500);
+        let glyphs = vertical_glyphs(&scene);
+        assert_eq!(glyphs.len(), 2);
+        assert!(glyphs[0].1.x > 150.0 && glyphs[1].1.x < 150.0);
+        // The em cell starts at 10% of the height. The font's line box
+        // extends above and below it, sharing the same centre.
+        let first = glyphs[0].1;
+        assert!((first.y + first.h * 0.5 - 100.0).abs() < 0.01);
+        lyrics.lines[1] = Line::plain("Latin", 1000, 2000);
+        let fallback = build_vertical(&lyrics, &theme, 300, 800, 500);
+        theme.vertical = None;
+        theme.writing_mode = WritingMode::Horizontal;
+        assert_eq!(fallback, build_vertical(&lyrics, &theme, 300, 800, 500));
+    }
+
+    #[test]
+    fn vertical_columns_run_top_to_bottom_and_right_to_left() {
+        let mut lyrics = Lyrics {
+            lines: vec![
+                Line::plain("春の夜を歩く", 0, 1_000),
+                Line::plain("月がきれいですね", 1_000, 2_000),
+            ],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = vertical_theme(80.0);
+        let scene = build_vertical(&lyrics, &theme, 500, 800, 100);
+        assert_eq!(scene.line_index, Some(0));
+        let glyphs: Vec<_> = vertical_glyphs(&scene)
+            .into_iter()
+            .filter(|(_, _, orientation, _)| *orientation == GlyphOrientation::Vertical)
+            .collect();
+        let active_text: String = glyphs
+            .iter()
+            .filter(|(_, _, _, size)| (*size - 80.0).abs() < 0.01)
+            .filter_map(|(ch, _, _, _)| Some(*ch))
+            .collect();
+        // The active line and the preview line may have different colours but
+        // both are in Layer::Text; split them by their colour instead.
+        let active: Vec<_> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    rect,
+                    ch,
+                    color,
+                    layer: Layer::Text,
+                    orientation: GlyphOrientation::Vertical,
+                    ..
+                } if *color == theme.unsung => Some((*ch, *rect)),
+                _ => None,
+            })
+            .collect();
+        let upcoming: Vec<_> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    rect,
+                    ch,
+                    color,
+                    layer: Layer::Text,
+                    orientation: GlyphOrientation::Vertical,
+                    ..
+                } if *color == theme.idle => Some((*ch, *rect)),
+                _ => None,
+            })
+            .collect();
+        let _ = active_text;
+        assert_eq!(active.len(), 6, "the active column is complete");
+        assert_eq!(upcoming.len(), 8, "the preview column is complete");
+        let active_chars: String = active.iter().map(|(ch, _)| *ch).collect();
+        let upcoming_chars: String = upcoming.iter().map(|(ch, _)| *ch).collect();
+        assert_eq!(active_chars, "春の夜を歩く");
+        assert_eq!(upcoming_chars, "月がきれいですね");
+        for column in [&active, &upcoming] {
+            let centers: Vec<(f32, f32)> = column.iter().map(|(_, r)| center_of(r)).collect();
+            for pair in centers.windows(2) {
+                assert!(
+                    pair[1].1 > pair[0].1,
+                    "each character sits below the previous one: {centers:?}"
+                );
+                // ApproxMetrics advances a wide glyph by one em: 80 pixels.
+                assert!(
+                    (pair[1].1 - pair[0].1 - 80.0).abs() < 0.01,
+                    "centres {centers:?}"
+                );
+            }
+            let center_x = centers[0].0;
+            assert!(
+                centers.iter().all(|(x, _)| (*x - center_x).abs() < 0.01),
+                "a column keeps one centre line"
+            );
+        }
+        let active_center = center_of(&active[0].1).0;
+        let upcoming_center = center_of(&upcoming[0].1).0;
+        assert!(
+            active_center > upcoming_center,
+            "the active column is right of the following line: {active_center} against {upcoming_center}"
+        );
+        // The active column's glyphs and the preview line share the default
+        // centre alignment, so both runs are centred on the same height.
+        let span = |column: &[(char, Rect)]| {
+            let first = center_of(&column[0].1).1;
+            let last = center_of(&column[column.len() - 1].1).1;
+            (first + last) * 0.5
+        };
+        assert!((span(&active) - span(&upcoming)).abs() < 0.01);
+        assert!(glyphs.len() >= 14);
+    }
+
+    #[test]
+    fn vertical_karaoke_wipes_and_ramps_down_the_column() {
+        let mut lyrics = Lyrics {
+            lines: vec![Line::plain("春夏秋冬", 0, 1_000)],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let mut theme = vertical_theme(80.0);
+        theme.lines_ahead = 0;
+        theme.gradient = Some((Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)));
+        let read = |time_ms| {
+            let scene = build_vertical(&lyrics, &theme, 400, 700, time_ms);
+            let main: Vec<(Rect, f32, Option<Gradient>, GlyphOrientation)> = scene
+                .cmds
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    Cmd::Glyph {
+                        rect,
+                        layer: Layer::Text,
+                        color,
+                        orientation,
+                        wipe,
+                        gradient,
+                        ..
+                    } if *color == theme.unsung => Some((
+                        *rect,
+                        wipe.expect("a karaoke wipe").x,
+                        *gradient,
+                        *orientation,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            (main, scene)
+        };
+        let (early, early_scene) = read(100);
+        let (late, _) = read(800);
+        assert_eq!(early.len(), 4);
+        assert!(early
+            .iter()
+            .all(|(_, _, _, o)| *o == GlyphOrientation::Vertical));
+        let early_boundary = early[0].1;
+        let late_boundary = late[0].1;
+        assert!(
+            late_boundary > early_boundary + 100.0,
+            "the boundary travels down: {early_boundary} to {late_boundary}"
+        );
+        assert!(
+            early
+                .iter()
+                .all(|(_, x, _, _)| (*x - early_boundary).abs() < 0.01),
+            "one boundary serves the whole column"
+        );
+        let first = early[0].0;
+        let last = early[3].0;
+        // The first cell's centre starts above the boundary; by 800 ms the
+        // boundary has passed several whole cells.
+        assert!(early_boundary > first.y && early_boundary < first.y + first.h);
+        assert!(late_boundary > center_of(&early[2].0).1);
+        assert!(late_boundary < last.y + last.h);
+        // The ramp spans the column from its top to its bottom and is sampled
+        // by y, which the glyphs' vertical orientation asks the renderer to do.
+        let ramp = early
+            .iter()
+            .map(|(_, _, gradient, _)| gradient.expect("a gradient"))
+            .fold(None, |agreed: Option<Gradient>, next| {
+                if let Some(previous) = agreed {
+                    assert_eq!(previous, next);
+                }
+                Some(next)
+            })
+            .unwrap();
+        assert!(ramp.x0 < ramp.x1);
+        assert!((ramp.x1 - ramp.x0 - 320.0).abs() < 0.01);
+        let text = early_scene.digest();
+        assert!(text.contains("flow vertical"), "{text}");
+        assert!(!text.contains("flow vertical-rotated"));
+    }
+
+    #[test]
+    fn vertical_punctuation_turns_and_commas_move_to_the_upper_right() {
+        let mut lyrics = Lyrics {
+            lines: vec![Line::plain("あ、い。「う」ー…12３", 0, 2_000)],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = vertical_theme(80.0);
+        let scene = build_vertical(&lyrics, &theme, 800, 1_000, 100);
+        let main: Vec<(char, Rect, GlyphOrientation)> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    rect,
+                    ch,
+                    color,
+                    layer: Layer::Text,
+                    orientation,
+                    ..
+                } if *color == theme.unsung => Some((*ch, *rect, *orientation)),
+                _ => None,
+            })
+            .collect();
+        let get = |wanted: char| {
+            main.iter()
+                .find(|(ch, _, _)| *ch == wanted)
+                .unwrap_or_else(|| panic!("{wanted:?} is drawn"))
+        };
+        let (normal_x, normal_y) = center_of(&get('あ').1);
+        let normal_h = get('あ').1.h;
+        for ch in ['、', '。'] {
+            let (_, rect, orientation) = get(ch);
+            assert_eq!(*orientation, GlyphOrientation::Vertical, "{ch}");
+            let (x, y) = center_of(&rect);
+            assert!(
+                x > normal_x + 20.0,
+                "{ch} moves right: {x} against {normal_x}"
+            );
+            let cell = main
+                .iter()
+                .position(|(candidate, _, _)| *candidate == ch)
+                .unwrap();
+            let cell_center = normal_y + cell as f32 * 80.0;
+            assert!(
+                y < cell_center - 20.0,
+                "{ch} moves up from its cell: {y} against {cell_center}"
+            );
+            assert!(rect.h == normal_h);
+        }
+        for ch in ['「', '」', 'ー', '…'] {
+            assert_eq!(get(ch).2, GlyphOrientation::VerticalRotated, "{ch}");
+        }
+        assert_eq!(get('あ').2, GlyphOrientation::Vertical);
+        for ch in ['1', '2', '３'] {
+            let (_, rect, orientation) = get(ch);
+            assert_eq!(
+                *orientation,
+                GlyphOrientation::Vertical,
+                "{ch} stands upright"
+            );
+            assert!((center_of(&rect).0 - normal_x).abs() < 0.01);
+            if ch != '３' {
+                // A narrow digit is centred in its em cell rather than left-aligned.
+                assert!(rect.w < normal_h);
+            }
+        }
+        assert!(main
+            .iter()
+            .all(|(_, _, o)| *o != GlyphOrientation::Horizontal));
+    }
+
+    #[test]
+    fn vertical_ruby_and_translations_are_ordered_columns() {
+        let mut line = Line::plain("東京", 0, 2_000);
+        line.translation = Some("月夜".into());
+        line.romanization = Some("とうきょう".into());
+        line.ruby.push(lyra_model::Ruby {
+            start: 0,
+            len: 2,
+            reading: "とうきょう".into(),
+        });
+        let mut lyrics = Lyrics {
+            lines: vec![line, Line::plain("星", 2_000, 3_000)],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let mut theme = vertical_theme(80.0);
+        theme.translation_px = 30.0;
+        theme.romanization_px = 20.0;
+        theme.translation_opacity = 1.0;
+        theme.romanization_opacity = 1.0;
+        let scene = build_vertical(&lyrics, &theme, 900, 900, 100);
+        let glyphs: Vec<(char, Rect, Layer, f32, Color)> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    rect,
+                    ch,
+                    layer,
+                    color,
+                    size_px,
+                    ..
+                } => Some((*ch, *rect, *layer, *size_px, *color)),
+                _ => None,
+            })
+            .collect();
+        let group = |wanted_layer: Layer, px: f32| -> Vec<(char, Rect)> {
+            glyphs
+                .iter()
+                .filter(|(_, _, layer, size, _)| {
+                    *layer == wanted_layer && (*size - px).abs() < 0.01
+                })
+                .map(|(ch, rect, _, _, _)| (*ch, *rect))
+                .collect()
+        };
+        let base = group(Layer::Text, 80.0);
+        let base: Vec<_> = base.into_iter().take(2).collect();
+        let reading = group(Layer::Translation, ruby_px(80.0));
+        let translation = group(Layer::Translation, 30.0);
+        let romanization = group(Layer::Translation, 20.0);
+        let upcoming = group(Layer::Text, 80.0)
+            .into_iter()
+            .filter(|(ch, _)| *ch == '星')
+            .collect::<Vec<_>>();
+        assert_eq!(base.iter().map(|(c, _)| *c).collect::<String>(), "東京");
+        assert_eq!(
+            reading.iter().map(|(c, _)| *c).collect::<String>(),
+            "とうきょう"
+        );
+        assert_eq!(
+            translation.iter().map(|(c, _)| *c).collect::<String>(),
+            "月夜"
+        );
+        let roman: String = romanization.iter().map(|(c, _)| *c).collect();
+        assert!(roman.starts_with("とうきょう"));
+        assert_eq!(upcoming.len(), 1);
+        let x = |column: &[(char, Rect)]| {
+            let x = center_of(&column[0].1).0;
+            assert!(
+                column
+                    .iter()
+                    .all(|(_, rect)| (center_of(rect).0 - x).abs() < 0.01),
+                "a column shares its centre line"
+            );
+            x
+        };
+        let (base_x, ruby_x) = (x(&base), x(&reading));
+        let (translation_x, roman_x, next_x) = (
+            x(&translation),
+            x(&romanization),
+            center_of(&upcoming[0].1).0,
+        );
+        assert!(
+            ruby_x > base_x,
+            "ruby sits right of its base: {ruby_x} > {base_x}"
+        );
+        assert!(base_x > translation_x);
+        assert!(translation_x > roman_x);
+        assert!(roman_x > next_x);
+        for column in [&reading, &translation, &romanization] {
+            let centers: Vec<f32> = column.iter().map(|(_, r)| center_of(r).1).collect();
+            assert!(centers.windows(2).all(|pair| pair[1] > pair[0]));
+        }
+        // A reading longer than the run it annotates starts at the run's top,
+        // with both first cells beginning at the same height.
+        let base_first = center_of(&base[0].1).1;
+        let ruby_first = center_of(&reading[0].1).1;
+        assert!(
+            (base_first - 40.0 - (ruby_first - 20.0)).abs() < 0.01,
+            "base {base_first}, ruby {ruby_first}"
+        );
+        assert!(center_of(&reading[reading.len() - 1].1).1 > center_of(&base[1].1).1);
+    }
+
+    #[test]
+    fn vertical_mode_falls_back_to_horizontal_for_a_mixed_document() {
+        let mut lyrics = Lyrics {
+            lines: vec![
+                Line::plain("東京の夜", 0, 1_000),
+                Line::plain("Tokyo nights", 1_000, 2_000),
+            ],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let mut theme = vertical_theme(80.0);
+        theme.shadow = Some(Shadow::default());
+        let mixed = build_vertical(&lyrics, &theme, 900, 700, 100);
+        assert_eq!(mixed.line_index, Some(0));
+        assert!(mixed.glyphs_in(Layer::Text).iter().all(|cmd| matches!(
+            cmd,
+            Cmd::Glyph {
+                orientation: GlyphOrientation::Horizontal,
+                ..
+            }
+        )));
+        // Horizontal lines run left to right within their row.
+        let active: Vec<f32> = mixed
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    rect,
+                    layer: Layer::Text,
+                    color,
+                    ..
+                } if *color == theme.unsung => Some(rect.x),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            active.windows(2).all(|pair| pair[1] > pair[0]),
+            "{active:?}"
+        );
+
+        // Hangul is refused for the same reason; a pure CJK document is vertical.
+        let hangul = Lyrics {
+            lines: vec![Line::plain("東京 서울", 0, 1_000)],
+            ..Lyrics::new()
+        };
+        assert!(!supports_vertical_layout(&hangul));
+        // Digits, punctuation or whitespace alone do not identify a language,
+        // so the builder keeps them horizontal even when vertical is requested.
+        let horizontal_only = |text: &str| {
+            let lyrics = Lyrics {
+                lines: vec![Line::plain(text, 0, 1_000)],
+                ..Lyrics::new()
+            };
+            let scene = build_vertical(&lyrics, &theme, 900, 700, 100);
+            !scene.cmds.is_empty()
+                && scene.glyphs_in(Layer::Text).iter().all(|cmd| {
+                    matches!(
+                        cmd,
+                        Cmd::Glyph {
+                            orientation: GlyphOrientation::Horizontal,
+                            ..
+                        }
+                    )
+                })
+        };
+        // Glyphs exist for these characters; an empty or whitespace-only line
+        // draws nothing, which is covered by the eligibility tests above.
+        for text in ["0123456789", "２０２４", "、。！？…ー", "你好 Hello"] {
+            assert!(horizontal_only(text), "{text:?}");
+        }
+        let japanese = Lyrics {
+            lines: vec![Line::plain("東京の夜", 0, 1_000)],
+            ..Lyrics::new()
+        };
+        let vertical = build_vertical(&japanese, &theme, 900, 700, 100);
+        assert!(vertical.glyphs_in(Layer::Text).iter().all(|cmd| matches!(
+            cmd,
+            Cmd::Glyph {
+                orientation: GlyphOrientation::Vertical,
+                ..
+            }
+        )));
+        // Chinese lyrics and lyrics mixing Japanese with Chinese are vertical too.
+        for text in ["床前明月光", "你好、こんにちは"] {
+            let lyrics = Lyrics {
+                lines: vec![Line::plain(text, 0, 1_000)],
+                ..Lyrics::new()
+            };
+            let scene = build_vertical(&lyrics, &theme, 900, 700, 100);
+            let main = vertical_glyphs(&scene);
+            assert!(!main.is_empty(), "{text:?}");
+            assert!(
+                main.iter()
+                    .all(|(_, _, orientation, _)| *orientation != GlyphOrientation::Horizontal),
+                "{text:?}"
+            );
+        }
+        // WritingMode::Horizontal keeps asking for horizontal even for CJK.
+        let horizontal = Theme {
+            writing_mode: WritingMode::Horizontal,
+            ..theme.clone()
+        };
+        let scene = build_vertical(&japanese, &horizontal, 900, 700, 100);
+        assert!(scene.glyphs_in(Layer::Text).iter().all(|cmd| matches!(
+            cmd,
+            Cmd::Glyph {
+                orientation: GlyphOrientation::Horizontal,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn vertical_columns_fit_and_centre_across_the_frame() {
+        let mut lyrics = Lyrics {
+            lines: vec![
+                Line::plain("春夏秋冬春夏秋冬", 0, 2_000),
+                Line::plain("月", 2_000, 3_000),
+            ],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let mut theme = vertical_theme(100.0);
+        theme.lines_ahead = 0;
+        theme.anchor = 0.9;
+        let scene = build_vertical(&lyrics, &theme, 400, 300, 100);
+        let main: Vec<_> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    rect,
+                    ch,
+                    color,
+                    layer: Layer::Text,
+                    size_px,
+                    ..
+                } if *color == theme.unsung && *ch != '月' => Some((*rect, *size_px)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(main.len(), 8);
+        let fitted = main[0].1;
+        assert!(
+            fitted < 100.0 && fitted >= 8.0,
+            "a long column shrinks: {fitted}"
+        );
+        // The eight cells fit into the 260 pixels between the margins.
+        assert!(fitted * 8.0 <= 260.0 + 0.01, "{} for eight cells", fitted);
+        assert!(fitted * 8.0 > 250.0);
+        let centers: Vec<(f32, f32)> = main.iter().map(|(r, _)| center_of(r)).collect();
+        assert!(centers.iter().all(|(_, y)| *y >= 20.0 && *y <= 280.0));
+        assert!(centers.windows(2).all(|pair| pair[1].1 > pair[0].1));
+
+        // A backend that owns its rectangle centres the column block across it,
+        // even when the theme's anchor would put it near the right edge.
+        let mut centred_theme = theme.clone();
+        centred_theme.center_vertically = true;
+        centred_theme.lines_ahead = 1;
+        let mut wide = lyrics.clone();
+        wide.lines[0] = Line::plain("春夏秋冬", 0, 2_000);
+        wide.normalize();
+        let before = build_vertical(&wide, &theme, 900, 900, 100);
+        let after = build_vertical(&wide, &centred_theme, 900, 900, 100);
+        let across = |scene: &Scene| {
+            let mut left = f32::MAX;
+            let mut right = f32::MIN;
+            for cmd in &scene.cmds {
+                if let Cmd::Glyph {
+                    rect,
+                    layer: Layer::Text,
+                    ..
+                } = cmd
+                {
+                    left = left.min(rect.x);
+                    right = right.max(rect.x + rect.w);
+                }
+            }
+            (left, right)
+        };
+        let (left_before, right_before) = across(&before);
+        let (left_after, right_after) = across(&after);
+        assert!(left_after < left_before - 10.0);
+        assert!((left_after + right_after) * 0.5 > 440.0);
+        assert!(
+            ((left_after + right_after) * 0.5 - 450.0).abs() <= 1.5,
+            "the block is centred across 900 px: {left_after}..{right_after}"
+        );
+        assert!((right_before - left_after) > 10.0);
+    }
+
+    #[test]
+    fn vertical_text_keeps_the_shadow_outline_glow_and_emphasis_passes() {
+        let line = Line::from_syllables(
+            vec![
+                Syllable::new("春", 1_000, 500),
+                Syllable::new("夏", 1_500, 500),
+                Syllable::new("秋", 2_000, 500),
+            ],
+            Role::Lead,
+        );
+        let mut lyrics = Lyrics {
+            lines: vec![line],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let mut theme = vertical_theme(80.0);
+        theme.lines_ahead = 0;
+        theme.shadow = Some(Shadow::default());
+        theme.outline = Some(Outline {
+            px: 3.0,
+            color: Color::WHITE,
+        });
+        theme.glow = 0.7;
+        theme.emphasis = Some(Emphasis::default());
+        theme.gradient = Some((Color::rgb(1.0, 0.8, 0.2), Color::rgb(1.0, 0.2, 0.2)));
+        let scene = build_vertical(&lyrics, &theme, 700, 900, 1_600);
+        let all: Vec<_> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    ch,
+                    layer,
+                    size_px,
+                    stroke_px,
+                    orientation,
+                    gradient,
+                    ..
+                } => Some((*ch, *layer, *size_px, *stroke_px, *orientation, *gradient)),
+                _ => None,
+            })
+            .collect();
+        assert!(!all.is_empty());
+        assert!(all
+            .iter()
+            .all(|entry| entry.4 != GlyphOrientation::Horizontal));
+        // The main pass follows the emphasis: the focused second character is
+        // twice the size, its neighbours 0.55 of it.
+        let main: Vec<_> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    ch,
+                    layer: Layer::Text,
+                    size_px,
+                    stroke_px,
+                    gradient: Some(_),
+                    ..
+                } if *stroke_px == 0.0 => Some((*ch, *size_px)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(main.len(), 3);
+        assert!((main[0].1 - 80.0 * 0.55).abs() < 0.01);
+        assert!((main[1].1 - 160.0).abs() < 0.01);
+        assert!((main[2].1 - 80.0 * 0.55).abs() < 0.01);
+        // Shadow copies (including the halo rings), the dilated outline pass and
+        // the main pass all survive in the vertical renderer path.
+        assert!(all.iter().filter(|entry| entry.1 == Layer::Shadow).count() > 3);
+        assert!(all
+            .iter()
+            .any(|entry| entry.3 > 0.0 && entry.1 == Layer::Text));
+        assert!(all
+            .iter()
+            .all(|entry| entry.5.is_none() || entry.1 == Layer::Text));
+        assert!(all.iter().any(|entry| entry.5.is_some()));
+    }
+
+    #[test]
+    fn vertical_compatibility_forms_follow_unicode_orientation() {
+        let mut lyrics = Lyrics {
+            lines: vec![Line::plain("日本語︰﹅﹆﹉｜￣", 0, 2_000)],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let theme = vertical_theme(80.0);
+        let scene = build_vertical(&lyrics, &theme, 800, 1_000, 100);
+        let orientation = |wanted: char| {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    Cmd::Glyph {
+                        ch,
+                        color,
+                        layer: Layer::Text,
+                        orientation,
+                        ..
+                    } if *ch == wanted && *color == theme.unsung => Some(*orientation),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{wanted:?} is drawn"))
+        };
+        // These are already vertical presentation forms: rotating them would
+        // turn the two-dot leader and sideline marks sideways.
+        for upright in ['︰', '﹅', '﹆', '﹉'] {
+            assert_eq!(
+                orientation(upright),
+                GlyphOrientation::Vertical,
+                "{upright:?}"
+            );
+        }
+        // UAX #50 marks these Transformed_Rotated; without font substitutions
+        // the renderer falls back to turning them clockwise.
+        for rotated in ['｜', '￣'] {
+            assert_eq!(
+                orientation(rotated),
+                GlyphOrientation::VerticalRotated,
+                "{rotated:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_layout_ignores_hidden_translations_and_romanisations() {
+        let mut line = Line::plain("東京の夜", 0, 2_000);
+        line.translation = Some("Tokyo night".into());
+        line.romanization = Some("Tōkyō night".into());
+        let mut lyrics = Lyrics {
+            lines: vec![line.clone()],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        assert!(!supports_vertical_layout(&lyrics));
+
+        let mut theme = vertical_theme(80.0);
+        theme.lines_ahead = 0;
+        // Both parts are visible, so their Latin text wins and the document is
+        // drawn horizontally.
+        let visible = build_vertical(&lyrics, &theme, 600, 800, 100);
+        let main = vertical_glyphs(&visible);
+        assert_eq!(main.len(), "東京の夜".chars().count());
+        assert!(main
+            .iter()
+            .all(|(_, _, orientation, _)| *orientation == GlyphOrientation::Horizontal));
+
+        // Hiding the translation leaves the Latin romanisation visible, which
+        // still keeps the document horizontal.
+        theme.translation_px = 0.0;
+        let romanised = build_vertical(&lyrics, &theme, 600, 800, 100);
+        let main = vertical_glyphs(&romanised);
+        assert_eq!(main.len(), "東京の夜".chars().count());
+        assert!(main
+            .iter()
+            .all(|(_, _, orientation, _)| *orientation == GlyphOrientation::Horizontal));
+
+        // Hide both Latin parts and only the Japanese base text is displayed.
+        theme.romanization_px = 0.0;
+        let japanese_only = build_vertical(&lyrics, &theme, 600, 800, 100);
+        let main = vertical_glyphs(&japanese_only);
+        assert_eq!(main.len(), "東京の夜".chars().count());
+        assert!(main
+            .iter()
+            .all(|(_, _, orientation, _)| *orientation != GlyphOrientation::Horizontal));
+        assert!(!japanese_only.cmds.iter().any(|cmd| matches!(
+            cmd,
+            Cmd::Glyph {
+                layer: Layer::Translation,
+                ..
+            }
+        )));
+
+        // A hidden Latin translation does not matter when the visible
+        // romanisation is kana; and a hidden Latin romanisation does not matter
+        // when the visible translation is Chinese.
+        let mut kana_reading = line.clone();
+        kana_reading.romanization = Some("とうきょう".into());
+        let mut kana_lyrics = Lyrics {
+            lines: vec![kana_reading],
+            ..Lyrics::new()
+        };
+        kana_lyrics.normalize();
+        theme.translation_px = 0.0;
+        theme.romanization_px = 30.0;
+        let scene = build_vertical(&kana_lyrics, &theme, 600, 800, 100);
+        assert!(vertical_glyphs(&scene)
+            .iter()
+            .all(|(_, _, orientation, _)| *orientation != GlyphOrientation::Horizontal));
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd,
+            Cmd::Glyph {
+                layer: Layer::Translation,
+                ..
+            }
+        )));
+
+        let mut chinese_translation = line;
+        chinese_translation.translation = Some("东京之夜".into());
+        let mut translated = Lyrics {
+            lines: vec![chinese_translation],
+            ..Lyrics::new()
+        };
+        translated.normalize();
+        theme.translation_px = 30.0;
+        theme.romanization_px = 0.0;
+        let scene = build_vertical(&translated, &theme, 600, 800, 100);
+        assert!(vertical_glyphs(&scene)
+            .iter()
+            .all(|(_, _, orientation, _)| *orientation != GlyphOrientation::Horizontal));
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd,
+            Cmd::Glyph {
+                layer: Layer::Translation,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn vertical_duets_keep_their_singer_side_and_centre_along_the_column() {
+        let mut left = Line::plain("春の夜", 0, 1_000);
+        left.role = Role::DuetLeft;
+        left.translation = Some("月夜".into());
+        let mut right = Line::plain("月の光", 1_000, 2_000);
+        right.role = Role::DuetRight;
+        let mut lyrics = Lyrics {
+            lines: vec![left, right],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let mut theme = vertical_theme(80.0);
+        theme.margin_px = 20.0;
+        theme.anchor = 0.5;
+        theme.center_vertically = true;
+        theme.lines_ahead = 1;
+        theme.translation_px = 30.0;
+        theme.romanization_px = 0.0;
+        let width = 600;
+        let height = 800;
+
+        let left_scene = build_vertical(&lyrics, &theme, width, height, 100);
+        let active = |scene: &Scene| -> Vec<(char, Rect)> {
+            scene
+                .cmds
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    Cmd::Glyph {
+                        rect,
+                        ch,
+                        color,
+                        layer: Layer::Text,
+                        ..
+                    } if *color == theme.unsung => Some((*ch, *rect)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let left_active = active(&left_scene);
+        assert_eq!(left_active.len(), 3);
+        let left_centres: Vec<(f32, f32)> = left_active
+            .iter()
+            .map(|(_, rect)| center_of(rect))
+            .collect();
+        let left_x = left_centres[0].0;
+        assert!(
+            (left_x - (20.0 + 108.0 * 0.5)).abs() < 0.01,
+            "the left singer's column hugs the left margin: {left_x}"
+        );
+        assert!(left_scene
+            .cmds
+            .iter()
+            .all(|cmd| { !matches!(cmd, Cmd::Glyph { rect, .. } if rect.x < 0.0) }));
+        // Along the column the duet follows the theme's alignment (centre),
+        // rather than being pushed to the top by its left role.
+        let left_mid = (left_centres[0].1 + left_centres[2].1) * 0.5;
+        assert!((left_mid - height as f32 * 0.5).abs() < 0.01, "{left_mid}");
+        // Its translation and the following preview continue inward to the
+        // right, so they stay on screen.
+        let part_x = |layer: Layer, color: Option<Color>| -> f32 {
+            left_scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    Cmd::Glyph {
+                        rect,
+                        layer: found,
+                        color: found_color,
+                        ..
+                    } if *found == layer && color.map_or(true, |wanted| *found_color == wanted) => {
+                        Some(center_of(rect).0)
+                    }
+                    _ => None,
+                })
+                .expect("a glyph in that column")
+        };
+        let translation_x = part_x(Layer::Translation, None);
+        let preview_x = part_x(Layer::Text, Some(theme.idle));
+        assert!(translation_x > left_x, "{translation_x} vs {left_x}");
+        assert!(preview_x > translation_x, "{preview_x} vs {translation_x}");
+        assert!(preview_x < width as f32);
+
+        let right_scene = build_vertical(&lyrics, &theme, width, height, 1_100);
+        let right_active = active(&right_scene);
+        assert_eq!(right_active.len(), 3);
+        let right_centres: Vec<(f32, f32)> = right_active
+            .iter()
+            .map(|(_, rect)| center_of(rect))
+            .collect();
+        let right_x = right_centres[0].0;
+        assert!(
+            right_x > width as f32 * 0.75,
+            "the right singer's column hugs the right margin: {right_x}"
+        );
+        let right_mid = (right_centres[0].1 + right_centres[2].1) * 0.5;
+        assert!(
+            (right_mid - height as f32 * 0.5).abs() < 0.01,
+            "{right_mid}"
+        );
+    }
+
+    #[test]
+    fn vertical_centring_accounts_for_emphasis_overhang_on_both_sides() {
+        let line = Line::from_syllables(
+            vec![
+                Syllable::new("春", 0, 1_000),
+                Syllable::new("夏", 1_000, 1_000),
+                Syllable::new("秋", 2_000, 1_000),
+            ],
+            Role::Lead,
+        );
+        let mut lyrics = Lyrics {
+            lines: vec![line],
+            ..Lyrics::new()
+        };
+        lyrics.normalize();
+        let mut theme = vertical_theme(80.0);
+        theme.lines_ahead = 0;
+        theme.anchor = 0.8;
+        theme.center_vertically = true;
+        theme.emphasis = Some(Emphasis::default());
+        let width = 900;
+        let scene = build_vertical(&lyrics, &theme, width, 800, 1_500);
+        let main: Vec<Rect> = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Glyph {
+                    rect,
+                    layer: Layer::Text,
+                    ..
+                } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(main.len(), 3, "only the active line's main pass");
+        let left = main.iter().map(|rect| rect.x).fold(f32::MAX, f32::min);
+        let right = main
+            .iter()
+            .map(|rect| rect.right())
+            .fold(f32::MIN, f32::max);
+        assert!(
+            main.iter().any(|rect| rect.w > 100.0),
+            "the focus is enlarged"
+        );
+        let middle = (left + right) * 0.5;
+        assert!(
+            (middle - width as f32 * 0.5).abs() < 0.01,
+            "the visual block is centred at {middle}, not {}",
+            width as f32 * 0.5
+        );
     }
 }

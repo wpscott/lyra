@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
 use faces::Faces;
-use lyra_scene::{Cmd, Color, Gradient, Rect, Scene, TextMetrics, Wipe};
+use lyra_scene::{Cmd, Color, GlyphOrientation, Gradient, Rect, Scene, TextMetrics, Wipe};
 use sprite::Sprite;
 
 /// Where a font is: a file, the face inside a collection, and what to look for
@@ -466,41 +466,7 @@ impl Canvas {
     ) {
         let origin_x = pen_x.round() as i32 + mask.left;
         let origin_y = baseline_y.round() as i32 + mask.top;
-        for gy in 0..mask.height {
-            for gx in 0..mask.width {
-                let coverage = mask.sample(gx, gy) as f32 / 255.0;
-                if coverage <= 0.0 {
-                    continue;
-                }
-                let x = (origin_x + gx as i32) as f32 + 0.5;
-                // The ramp is the sung colour: the elapsed part of the line wears
-                // the gradient, the rest keeps the unsung colour it was given.
-                let base = color;
-                let sung = gradient.at(x);
-                let left = origin_x as f32;
-                let right = (origin_x + mask.width as i32) as f32;
-                let pixel = match wipe {
-                    None => base,
-                    Some(wipe) if left > wipe.x + wipe.feather * 0.5 => base,
-                    Some(wipe) if right < wipe.x - wipe.feather * 0.5 => sung,
-                    Some(wipe) => {
-                        let edge = wipe.feather.max(0.0);
-                        let t = if edge <= 0.0 {
-                            if x >= wipe.x {
-                                1.0
-                            } else {
-                                0.0
-                            }
-                        } else {
-                            ((x - (wipe.x - edge * 0.5)) / edge).clamp(0.0, 1.0)
-                        };
-                        let t = t * t * (3.0 - 2.0 * t);
-                        Color::lerp(sung, base, t)
-                    }
-                };
-                self.blend(origin_x + gx as i32, origin_y + gy as i32, pixel, coverage);
-            }
-        }
+        self.blit_mask_at(mask, origin_x, origin_y, color, Some(gradient), wipe, false);
     }
 
     /// Draw a mask, blending from `color` to the wipe colour across the
@@ -515,41 +481,68 @@ impl Canvas {
     ) {
         let origin_x = pen_x.round() as i32 + mask.left;
         let origin_y = baseline_y.round() as i32 + mask.top;
+        self.blit_mask_at(mask, origin_x, origin_y, color, None, wipe, false);
+    }
+
+    /// Draw a mask at an absolute origin, with the wipe and gradient travelling
+    /// along x for horizontal glyphs or along y for vertical ones.
+    fn blit_mask_at(
+        &mut self,
+        mask: &GlyphMask,
+        origin_x: i32,
+        origin_y: i32,
+        color: Color,
+        gradient: Option<Gradient>,
+        wipe: Option<&Wipe>,
+        vertical: bool,
+    ) {
+        let (start, length) = if vertical {
+            (origin_y, mask.height as i32)
+        } else {
+            (origin_x, mask.width as i32)
+        };
         // A halo that the voice has not reached: nobody sees it.
-        let ahead = |wipe: &Wipe| origin_x as f32 > wipe.x + wipe.feather * 0.5;
+        let ahead = |wipe: &Wipe| start as f32 > wipe.x + wipe.feather * 0.5;
         if color.a <= 0.0 && wipe.map_or(true, ahead) {
             return;
         }
+        let base = color;
         for gy in 0..mask.height {
             for gx in 0..mask.width {
                 let coverage = mask.sample(gx, gy) as f32 / 255.0;
                 if coverage <= 0.0 {
                     continue;
                 }
-                // Glyphs wholly on one side of the band take the flat path.
-                let left = origin_x as f32;
-                let right = (origin_x + mask.width as i32) as f32;
+                let pos = if vertical {
+                    (origin_y + gy as i32) as f32 + 0.5
+                } else {
+                    (origin_x + gx as i32) as f32 + 0.5
+                };
+                let begin = start as f32;
+                let end = (start + length) as f32;
                 // The elapsed part of the line is the sung colour, so everything
-                // left of the boundary is sung and everything right of it is not.
+                // before the boundary (left of it in a row, above it in a column)
+                // is sung and everything after it is not.
+                let sung = |wipe: &Wipe| gradient.map_or(wipe.sung, |g| g.at(pos));
                 let pixel = match wipe {
-                    None => color,
-                    Some(wipe) if left > wipe.x + wipe.feather * 0.5 => color,
-                    Some(wipe) if right < wipe.x - wipe.feather * 0.5 => wipe.sung,
+                    None => base,
+                    Some(wipe) if begin > wipe.x + wipe.feather * 0.5 => base,
+                    Some(wipe) if end < wipe.x - wipe.feather * 0.5 => sung(wipe),
                     Some(wipe) => {
-                        let x = (origin_x + gx as i32) as f32 + 0.5;
+                        let from = sung(wipe);
                         let edge = wipe.feather.max(0.0);
                         let t = if edge <= 0.0 {
-                            if x >= wipe.x {
+                            if pos >= wipe.x {
                                 1.0
                             } else {
                                 0.0
                             }
                         } else {
-                            ((x - (wipe.x - edge * 0.5)) / edge).clamp(0.0, 1.0)
+                            ((pos - (wipe.x - edge * 0.5)) / edge).clamp(0.0, 1.0)
                         };
                         // Smoothstep keeps the leading and trailing edges soft.
                         let t = t * t * (3.0 - 2.0 * t);
-                        Color::lerp(wipe.sung, color, t)
+                        Color::lerp(from, base, t)
                     }
                 };
                 self.blend(origin_x + gx as i32, origin_y + gy as i32, pixel, coverage);
@@ -648,6 +641,8 @@ struct MaskKey {
     quarter_px: u32,
     /// Stroke width in quarter pixels; zero means the plain mask.
     stroke_quarter_px: u32,
+    /// Turned a quarter clockwise, for vertical punctuation.
+    rotated: bool,
 }
 
 /// Rasterises scenes into a reusable canvas.
@@ -775,7 +770,7 @@ impl Renderer {
 
     #[cfg(test)]
     fn mask(&mut self, ch: char, size_px: f32) -> Option<&GlyphMask> {
-        let key = mask_key(ch, size_px, 0.0);
+        let key = mask_key(ch, size_px, 0.0, false);
         self.masks
             .entry(key)
             .or_insert_with(|| rasterise(&self.faces, ch, size_px))
@@ -893,12 +888,13 @@ impl Renderer {
                     wipe,
                     stroke_px,
                     gradient,
+                    orientation,
                     ..
                 } => {
-                    let scaled = faces.main().as_scaled(PxScale::from(*size_px));
-                    let baseline = rect.y + scaled.ascent();
                     let stroke = stroke_px.max(0.0);
-                    let key = mask_key(*ch, *size_px, stroke);
+                    let rotated = *orientation == GlyphOrientation::VerticalRotated;
+                    let vertical = !matches!(orientation, GlyphOrientation::Horizontal);
+                    let key = mask_key(*ch, *size_px, stroke, rotated);
                     let mask = masks.entry(key).or_insert_with(|| {
                         let base = rasterise(faces, *ch, *size_px);
                         let mask = if stroke > 0.0 {
@@ -906,21 +902,41 @@ impl Renderer {
                         } else {
                             base
                         };
+                        let mask = if rotated {
+                            mask.map(|mask| rotate_clockwise(&mask))
+                        } else {
+                            mask
+                        };
                         *mask_bytes += mask.as_ref().map_or(0, |mask| mask.coverage.len());
                         mask
                     });
                     if let Some(mask) = mask.as_ref() {
-                        match gradient {
-                            Some(gradient) => canvas.blit_gradient(
-                                mask,
-                                rect.x,
-                                baseline,
-                                *color,
-                                *gradient,
-                                wipe.as_ref(),
-                            ),
-                            None => canvas.blit_wipe(mask, rect.x, baseline, *color, wipe.as_ref()),
-                        }
+                        let (origin_x, origin_y) = if rotated {
+                            // Turned glyphs are centred on the cell's middle rather
+                            // than on a horizontal pen and baseline.
+                            let cx = rect.x + rect.w * 0.5;
+                            let cy = rect.y + rect.h * 0.5;
+                            (
+                                (cx - mask.width as f32 * 0.5).round() as i32,
+                                (cy - mask.height as f32 * 0.5).round() as i32,
+                            )
+                        } else {
+                            let scaled = faces.main().as_scaled(PxScale::from(*size_px));
+                            let baseline = rect.y + scaled.ascent();
+                            (
+                                rect.x.round() as i32 + mask.left,
+                                baseline.round() as i32 + mask.top,
+                            )
+                        };
+                        canvas.blit_mask_at(
+                            mask,
+                            origin_x,
+                            origin_y,
+                            *color,
+                            *gradient,
+                            wipe.as_ref(),
+                            vertical,
+                        );
                     }
                 }
             }
@@ -952,16 +968,43 @@ fn rounded_span(rect: Rect, radius: f32, py: f32) -> (f32, f32) {
     };
     (rect.x + inset, rect.right() - inset)
 }
-fn mask_key(ch: char, size_px: f32, stroke_px: f32) -> MaskKey {
+fn mask_key(ch: char, size_px: f32, stroke_px: f32, rotated: bool) -> MaskKey {
     MaskKey {
         ch,
         quarter_px: (size_px * 4.0).round().max(4.0) as u32,
         stroke_quarter_px: (stroke_px * 4.0).round().max(0.0) as u32,
+        rotated,
     }
 }
 
 /// A stroke wider than this is a blob, and growing a mask by it takes too long.
 const MAX_STROKE_PX: f32 = 64.0;
+
+/// Turn a coverage mask a quarter clockwise about its own bounding box.
+///
+/// Vertical punctuation is the same glyph as the horizontal one turned around
+/// the centre of its character cell: brackets, long vowel marks and ellipses all
+/// follow the column instead of crossing it.
+fn rotate_clockwise(mask: &GlyphMask) -> GlyphMask {
+    let (width, height) = (mask.width, mask.height);
+    let mut coverage = vec![0u8; mask.coverage.len()];
+    let new_width = height;
+    for y in 0..height {
+        for x in 0..width {
+            let from = (y * width + x) as usize;
+            let nx = height - 1 - y;
+            let ny = x;
+            coverage[(ny * new_width + nx) as usize] = mask.coverage[from];
+        }
+    }
+    GlyphMask {
+        width: height,
+        height: width,
+        left: 0,
+        top: 0,
+        coverage,
+    }
+}
 
 /// Grow a glyph mask by `radius` pixels, so one blit draws a stroke.
 ///
@@ -1635,6 +1678,7 @@ mod tests {
                 wipe: Some(Wipe { x, feather, sung }),
                 stroke_px: 0.0,
                 gradient: None,
+                orientation: GlyphOrientation::Horizontal,
             }],
         }
     }
@@ -1959,5 +2003,265 @@ mod tests {
             }
             assert!(bgra == canvas.to_rgba());
         }
+    }
+
+    fn vertical_scene(
+        ch: char,
+        orientation: GlyphOrientation,
+        wipe: Option<Wipe>,
+        gradient: Option<Gradient>,
+    ) -> Scene {
+        Scene {
+            width: 160,
+            height: 180,
+            time_ms: 0,
+            line_index: None,
+            cmds: vec![Cmd::Glyph {
+                rect: Rect::new(40.0, 20.0, 80.0, 120.0),
+                ch,
+                color: Color::rgb(0.0, 0.0, 0.0),
+                layer: Layer::Text,
+                size_px: 80.0,
+                wipe,
+                stroke_px: 0.0,
+                gradient,
+                orientation,
+            }],
+        }
+    }
+
+    /// Where the drawn pixels are: left, right, top and bottom (exclusive).
+    fn ink_bounds(renderer: &mut Renderer, scene: &Scene) -> (u32, u32, u32, u32) {
+        let pixels = renderer.render(scene);
+        let (mut left, mut right) = (u32::MAX, 0);
+        let (mut top, mut bottom) = (u32::MAX, 0);
+        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+            if pixel[3] > 0 {
+                let x = index as u32 % scene.width;
+                let y = index as u32 / scene.width;
+                left = left.min(x);
+                right = right.max(x + 1);
+                top = top.min(y);
+                bottom = bottom.max(y + 1);
+            }
+        }
+        assert!(right > left && bottom > top, "something was drawn");
+        (left, right, top, bottom)
+    }
+
+    /// Sum channel `channel` over drawn pixels, split at row `split`.
+    fn split_sum(renderer: &mut Renderer, scene: &Scene, channel: usize, split: u32) -> (u32, u32) {
+        let pixels = renderer.render(scene);
+        let mut sums = [0u32; 2];
+        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+            if pixel[3] > 0 {
+                let y = (index / scene.width as usize) as u32;
+                sums[usize::from(y >= split)] += u32::from(pixel[channel]);
+            }
+        }
+        (sums[0], sums[1])
+    }
+
+    #[test]
+    fn a_vertical_wipe_lights_the_elapsed_side_from_the_top() {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let sung = Color::rgb(1.0, 0.0, 0.0);
+        for orientation in [
+            GlyphOrientation::Vertical,
+            GlyphOrientation::VerticalRotated,
+        ] {
+            let ch = if orientation == GlyphOrientation::VerticalRotated {
+                'ー'
+            } else {
+                'M'
+            };
+            let scene = |boundary| {
+                vertical_scene(
+                    ch,
+                    orientation,
+                    Some(Wipe {
+                        x: boundary,
+                        feather: 0.0,
+                        sung,
+                    }),
+                    None,
+                )
+            };
+            // A boundary below the glyph lights all of it; one above leaves the
+            // unsung colour. The boundary is a y coordinate for both forms.
+            let (_, _, top, bottom) = ink_bounds(&mut renderer, &scene(10_000.0));
+            let middle = (top + bottom) / 2;
+            let (lit, _) = split_sum(&mut renderer, &scene(10_000.0), 2, u32::MAX);
+            let (dark, _) = split_sum(&mut renderer, &scene(0.0), 2, u32::MAX);
+            assert!(lit > dark * 2 + 100, "{orientation:?}: {lit} vs {dark}");
+            // Through the middle, only the rows above the boundary are sung.
+            let (above, below) = split_sum(&mut renderer, &scene(middle as f32), 2, middle);
+            assert!(
+                above > below * 2 + 100,
+                "{orientation:?}: above {above}, below {below}"
+            );
+        }
+
+        let plain = vertical_scene(
+            'M',
+            GlyphOrientation::Vertical,
+            Some(Wipe {
+                x: 10_000.0,
+                feather: 0.0,
+                sung,
+            }),
+            None,
+        );
+        let (_, _, top, bottom) = ink_bounds(&mut renderer, &plain);
+        let middle = (top + bottom) as f32 * 0.5;
+        let feathered = vertical_scene(
+            'M',
+            GlyphOrientation::Vertical,
+            Some(Wipe {
+                x: middle,
+                feather: (bottom - top) as f32 * 0.8,
+                sung,
+            }),
+            None,
+        );
+        let pixels = renderer.render(&feathered);
+        let mut reds: Vec<u8> = pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel[3] > 0)
+            .map(|pixel| pixel[2])
+            .collect();
+        reds.sort_unstable();
+        reds.dedup();
+        assert!(
+            reds.len() > 10,
+            "the soft band has intermediate reds: {}",
+            reds.len()
+        );
+    }
+
+    #[test]
+    fn a_vertical_gradient_runs_down_the_column() {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let blue = Color::rgb(0.0, 0.0, 1.0);
+        let ramp = Gradient {
+            from: red,
+            to: blue,
+            // Filled in below, once the glyph's drawn rows are known.
+            x0: 0.0,
+            x1: 1.0,
+        };
+        let mut scene = vertical_scene(
+            'M',
+            GlyphOrientation::Vertical,
+            Some(Wipe {
+                x: 1_000.0,
+                feather: 0.0,
+                sung: red,
+            }),
+            Some(ramp),
+        );
+        let (_, _, top, bottom) = ink_bounds(&mut renderer, &scene);
+        let middle = (top + bottom) / 2;
+        // These are y positions for a vertical glyph: its top is red and its
+        // bottom is blue.
+        if let Cmd::Glyph {
+            gradient: Some(ramp),
+            ..
+        } = &mut scene.cmds[0]
+        {
+            ramp.x0 = top as f32;
+            ramp.x1 = bottom as f32;
+        }
+        // BGRA: red is channel 2, blue is channel 0.
+        let (red_top, red_bottom) = split_sum(&mut renderer, &scene, 2, middle);
+        let (blue_top, blue_bottom) = split_sum(&mut renderer, &scene, 0, middle);
+        assert!(
+            red_top > red_bottom * 2 + 100,
+            "{red_top} against {red_bottom}"
+        );
+        assert!(
+            blue_bottom > blue_top * 2 + 100,
+            "{blue_bottom} against {blue_top}"
+        );
+
+        // The same command with horizontal orientation samples by x: the left
+        // side is red and the right side blue.
+        let mut horizontal = scene.clone();
+        if let Cmd::Glyph {
+            orientation,
+            gradient,
+            ..
+        } = &mut horizontal.cmds[0]
+        {
+            *orientation = GlyphOrientation::Horizontal;
+            *gradient = Some(Gradient {
+                from: red,
+                to: blue,
+                x0: 10.0,
+                x1: 150.0,
+            });
+        }
+        let pixels = renderer.render(&horizontal);
+        let (mut left_red, mut right_red) = (0u32, 0u32);
+        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+            if pixel[3] > 0 {
+                if index % 160 < 80 {
+                    left_red += u32::from(pixel[2]);
+                } else {
+                    right_red += u32::from(pixel[2]);
+                }
+            }
+        }
+        assert!(
+            left_red > right_red * 2 + 100,
+            "{left_red} against {right_red}"
+        );
+    }
+
+    #[test]
+    fn vertical_punctuation_is_turned_clockwise_inside_its_cell() {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let bounds = |renderer: &mut Renderer, orientation: GlyphOrientation| -> (u32, u32) {
+            let scene = vertical_scene('ー', orientation, None, None);
+            let pixels = renderer.render(&scene);
+            let mut left = u32::MAX;
+            let mut right = 0u32;
+            let mut top = u32::MAX;
+            let mut bottom = 0u32;
+            for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+                if pixel[3] > 0 {
+                    let x = index as u32 % scene.width;
+                    let y = index as u32 / scene.width;
+                    left = left.min(x);
+                    right = right.max(x + 1);
+                    top = top.min(y);
+                    bottom = bottom.max(y + 1);
+                }
+            }
+            assert!(right > left, "the glyph drew pixels");
+            (right - left, bottom - top)
+        };
+        // Nothing has drawn yet, so both orientations get a fresh scene. The
+        // mask cache keys rotation separately.
+        let (wide, tall) = bounds(&mut renderer, GlyphOrientation::Horizontal);
+        let (rotated_wide, rotated_tall) = bounds(&mut renderer, GlyphOrientation::VerticalRotated);
+        assert!(
+            wide > tall,
+            "horizontal prolonged sound mark: {wide}x{tall}"
+        );
+        assert!(
+            rotated_tall > rotated_wide,
+            "vertical prolonged sound mark: {rotated_wide}x{rotated_tall}"
+        );
+        // Turning swaps the dimensions of the mask.
+        assert!((rotated_wide as i32 - tall as i32).abs() <= 1);
+        assert!((rotated_tall as i32 - wide as i32).abs() <= 1);
     }
 }
