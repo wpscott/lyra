@@ -226,7 +226,7 @@ OBS 按界面语言显示这两个源的名称。英文界面显示 **Lyra Overl
 向导提供英文和简体中文，并跟随 Windows 显示语言。也可以用 `/LANG=english` 或 `/LANG=chinesesimplified` 明确指定。`/OBSROOT=<folder>` 可以为无人值守安装预选 OBS 文件夹，例如：
 
 ```powershell
-Lyra-OBS-Setup-1.3.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OBSROOT="D:\OBS\obs-studio"
+Lyra-OBS-Setup-1.4.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OBSROOT="D:\OBS\obs-studio"
 ```
 
 安装程序没有 Authenticode 签名，因此 Windows SmartScreen 可能会要求确认。发行版附带 `SHA256SUMS.txt`，列出每个文件的 SHA-256 校验值。
@@ -297,7 +297,7 @@ NoticeMissing="没有找到带时间轴的歌词"
 
 ### GitHub Actions 发布
 
-推送类似 `v1.3.0` 的版本标签会启动 `.github/workflows/release.yml`，在 `windows-latest` 运行器上构建并发布 GitHub Release。要重新构建已有标签，打开 Actions，选择 **Release**，点击 **Run workflow** 并输入该标签。当标签与 `Cargo.toml` 中的 `v<version>` 不一致时，工作流会报错退出。
+推送类似 `v1.4.0` 的版本标签会启动 `.github/workflows/release.yml`，在 `windows-latest` 运行器上构建并发布 GitHub Release。要重新构建已有标签，打开 Actions，选择 **Release**，点击 **Run workflow** 并输入该标签。当标签与 `Cargo.toml` 中的 `v<version>` 不一致时，工作流会报错退出。
 
 工作流安装 Rust stable 和 Inno Setup 7.1.0，下载官方 OBS Studio 33.0.3 Windows x64 压缩包，并核对两个固定的 SHA-256 哈希值。它生成 `obs.lib`，运行 `cargo test --release --workspace`，然后调用 `scripts/release.ps1`。`scripts/collect-release.ps1` 汇总原始的 `lyra_overlay.dll` 和 `lyra_obs.dll`、三个压缩包、安装程序，以及列出这些文件 SHA-256 校验值的 `SHA256SUMS.txt`。正常安装 OBS 插件请使用压缩包或安装程序：单独的 `lyra_obs.dll` 不带界面翻译和样式包。
 

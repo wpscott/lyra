@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
+
+Lyra 1.4.0 contains vertical Japanese and Chinese layout, animated and
+audio-reactive decorations, seasonal style packages, and an offline style
+gallery.
 
 ### Vertical CJK writing
 
@@ -31,6 +35,22 @@
   localized *Vertical text* switch in the OBS source. An explicit host choice
   wins over the package.
 - Adds vertical Chinese and Japanese sample lyrics under `fixtures`.
+
+### Animated decorations
+
+- Decorations support straight-line flights, timed rotation, swing, float and
+  pulse. In OBS they also react to the mix with changes in scale and
+  brightness.
+- `text.beat_glow` boosts glow on bass hits, and sized decorations can show
+  live segmented spectrum bars in OBS.
+- The Side A style draws a live audio meter.
+
+### Styles and gallery
+
+- The release includes fifteen seasonal and festival style packages, and Rose
+  Garden uses animated decorations.
+- The offline gallery offers video and image previews for all 24 shipped
+  styles, including portrait vertical previews.
 
 ## 1.3.0
 
