@@ -17,7 +17,7 @@ use lyra_clock::MediaClock;
 use lyra_model::Cursor;
 use lyra_parse::Lyrics;
 use lyra_render::{FontSource, Renderer};
-use lyra_scene::{Builder, Color, Outline, Theme};
+use lyra_scene::{Builder, Color, Outline, Theme, WritingMode};
 use lyra_smtc::COVER_WAIT;
 use lyra_style::Style;
 
@@ -86,6 +86,8 @@ const KEY_STYLE: &[u8] = b"style_package\0";
 const DESC_BACKGROUND: &[u8] = b"Background colour (hidden behind the artwork)\0";
 const DESC_ACCENT: &[u8] = b"Take the sung colour from the artwork\0";
 const DESC_STYLE: &[u8] = b"Style package (colours, panel, stroke, gradient and decorations)\0";
+const KEY_VERTICAL: &[u8] = b"vertical\0";
+const DESC_VERTICAL: &[u8] = b"Vertical CJK text (Chinese and Japanese)\0";
 
 /// A static holding raw pointers needs an explicit `Sync` promise.
 struct SyncInfo(ObsSourceInfo);
@@ -524,6 +526,13 @@ impl Inner {
         if let Some(style) = style {
             style.apply_to(&mut theme);
         }
+        if counts(KEY_VERTICAL) {
+            theme.writing_mode = if read_bool(settings, KEY_VERTICAL) {
+                WritingMode::Vertical
+            } else {
+                WritingMode::Horizontal
+            };
+        }
 
         let font = if counts(KEY_FONT_SPEC) {
             read_font(settings, KEY_FONT_SPEC)
@@ -878,6 +887,7 @@ unsafe fn set_defaults(settings: *mut c_void) {
         KEY_BACKGROUND.as_ptr() as *const c_char,
         DEFAULT_BACKGROUND,
     );
+    obs_data_set_default_bool(settings, KEY_VERTICAL.as_ptr() as *const c_char, false);
 }
 
 unsafe extern "C" fn source_properties(data: *mut c_void) -> *mut c_void {
@@ -918,6 +928,11 @@ unsafe fn properties(data: *mut c_void) -> *mut c_void {
         props,
         KEY_FONT_SPEC.as_ptr() as *const c_char,
         locale::label("Font", DESC_FONT_SPEC),
+    );
+    let _ = obs_properties_add_bool(
+        props,
+        KEY_VERTICAL.as_ptr() as *const c_char,
+        locale::label("VerticalText", DESC_VERTICAL),
     );
     let _ = obs_properties_add_color(
         props,
@@ -1770,6 +1785,39 @@ mod tests {
         assert!(inner.theme.backdrop.is_some());
         assert!(!inner.theme.artwork);
         assert!(inner.theme.center_vertically, "still its own rectangle");
+    }
+
+    #[test]
+    fn vertical_text_is_a_switch_and_a_package_may_ask_for_it() {
+        // A source without a package starts horizontal, and the checkbox asks
+        // for vertical columns.
+        let inner = Settings::new().source(None);
+        assert_eq!(inner.theme.writing_mode, WritingMode::Horizontal);
+        let inner = Settings::new().bool(KEY_VERTICAL, true).source(None);
+        assert_eq!(inner.theme.writing_mode, WritingMode::Vertical);
+        assert!(
+            inner.theme.center_vertically,
+            "the block centres in the source"
+        );
+
+        let package = |layout: &str| {
+            let json = format!(r#"{{"version":1,"layout":{layout}}}"#);
+            (Style::from_json(&json).unwrap(), PathBuf::new())
+        };
+        let vertical = package(r#"{"writing_mode":"vertical"}"#);
+        let alone = Settings::new().source(Some(&vertical));
+        assert_eq!(alone.theme.writing_mode, WritingMode::Vertical);
+        // The switch left untouched leaves the package's layout in place, and
+        // worked by hand it wins over the package both ways.
+        let off = Settings::new()
+            .bool(KEY_VERTICAL, false)
+            .source(Some(&vertical));
+        assert_eq!(off.theme.writing_mode, WritingMode::Horizontal);
+        let horizontal = package("{}");
+        let on = Settings::new()
+            .bool(KEY_VERTICAL, true)
+            .source(Some(&horizontal));
+        assert_eq!(on.theme.writing_mode, WritingMode::Vertical);
     }
 
     #[test]

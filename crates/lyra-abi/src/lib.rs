@@ -32,7 +32,7 @@ use lyra_clock::MediaClock;
 use lyra_model::Cursor;
 use lyra_parse::Lyrics;
 use lyra_render::{FontSource, Renderer};
-use lyra_scene::{Builder, Theme};
+use lyra_scene::{Builder, Theme, WritingMode};
 
 /// Bump when the struct layouts or the function set change.
 pub const ABI_VERSION: u32 = 1;
@@ -61,6 +61,9 @@ pub const LYRA_FLAG_KEEP_TRANSLATION_LINES: u32 = 8;
 /// Create no window and keep the rendered frame available to
 /// [`lyra_render_frame`].
 pub const LYRA_FLAG_OFFSCREEN: u32 = 16;
+/// Set eligible lyrics in vertical columns, right to left. Documents with
+/// Latin letters or Hangul stay horizontal.
+pub const LYRA_FLAG_VERTICAL: u32 = 32;
 
 /// Event callback. `json` is UTF-8 and only valid for the duration of the call.
 pub type LyraEventFn =
@@ -128,6 +131,7 @@ struct Options {
     art_path: Option<String>,
     monitor: u32,
     merge_translations: bool,
+    vertical: bool,
 }
 
 impl Default for Options {
@@ -153,6 +157,7 @@ impl Default for Options {
             art_path: None,
             monitor: 0,
             merge_translations: true,
+            vertical: false,
         }
     }
 }
@@ -790,6 +795,7 @@ unsafe fn create_impl(options: *const LyraOptions) -> *mut LyraEngine {
         window: flags & LYRA_FLAG_WINDOW != 0,
         offscreen: flags & LYRA_FLAG_OFFSCREEN != 0 || flags & LYRA_FLAG_WINDOW == 0,
         merge_translations: flags & LYRA_FLAG_KEEP_TRANSLATION_LINES == 0,
+        vertical: flags & LYRA_FLAG_VERTICAL != 0,
         font_path: read_string((*options).font_path),
         cache_dir: read_string((*options).cache_dir),
         library_dir: read_string((*options).library_dir),
@@ -1236,6 +1242,9 @@ fn option_theme(opts: &Options) -> Theme {
         backdrop: None,
         ..Theme::sized(font_px)
     };
+    if opts.vertical {
+        theme.writing_mode = WritingMode::Vertical;
+    }
     if let Some(rgb) = opts.sung {
         theme.sung = color_from_rgb(rgb);
     }
@@ -1252,6 +1261,9 @@ fn option_theme(opts: &Options) -> Theme {
 /// host's last word, and the package wins over the rest.
 fn styled_theme(opts: &Options, base: &Theme, style: &lyra_style::Style) -> Theme {
     let mut theme = style.to_theme(base.font_px);
+    if opts.vertical {
+        theme.writing_mode = WritingMode::Vertical;
+    }
     if opts.font_px > 0.0 {
         theme.resize_text(base.font_px);
     }
@@ -1906,6 +1918,50 @@ mod tests {
         });
         let faint = white.with_alpha(Theme::default().idle.a);
         assert_eq!(colours(&by_idle), (sung, gradient, unsung, faint));
+    }
+
+    #[test]
+    fn the_vertical_flag_outranks_the_package_layout() {
+        let horizontal = lyra_style::Style::from_json(r#"{"version":1,"layout":{}}"#).unwrap();
+        let vertical =
+            lyra_style::Style::from_json(r#"{"version":1,"layout":{"writing_mode":"vertical"}}"#)
+                .unwrap();
+        let plain = Options::default();
+        let flagged = Options {
+            vertical: true,
+            ..Options::default()
+        };
+        // Without the flag the default is horizontal, and a package can choose.
+        assert_eq!(option_theme(&plain).writing_mode, WritingMode::Horizontal);
+        assert_eq!(
+            styled_theme(&plain, &option_theme(&plain), &horizontal).writing_mode,
+            WritingMode::Horizontal
+        );
+        assert_eq!(
+            styled_theme(&plain, &option_theme(&plain), &vertical).writing_mode,
+            WritingMode::Vertical
+        );
+        // The flag is the host's explicit choice and wins both ways.
+        assert_eq!(option_theme(&flagged).writing_mode, WritingMode::Vertical);
+        assert_eq!(
+            styled_theme(&flagged, &option_theme(&flagged), &horizontal).writing_mode,
+            WritingMode::Vertical
+        );
+        assert_eq!(
+            styled_theme(&flagged, &option_theme(&flagged), &vertical).writing_mode,
+            WritingMode::Vertical
+        );
+        // LYRA_FLAG_VERTICAL reaches the runtime options from C.
+        let options = LyraOptions {
+            flags: LYRA_FLAG_VERTICAL,
+            ..options()
+        };
+        let engine = unsafe { lyra_create(&options) };
+        assert!(!engine.is_null());
+        let opts = unsafe { (&(*engine).shared).opts.clone() };
+        assert!(opts.vertical);
+        assert_eq!(option_theme(&opts).writing_mode, WritingMode::Vertical);
+        unsafe { lyra_destroy(engine) };
     }
 
     #[test]

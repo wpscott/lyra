@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use lyra_clock::MediaClock;
 use lyra_parse::Lyrics;
 use lyra_render::{FontSource, Renderer};
-use lyra_scene::{Align, Builder, Color, Shadow, Theme};
+use lyra_scene::{Align, Builder, Color, Shadow, Theme, WritingMode};
 use lyra_style::Style;
 
 struct Args {
@@ -49,6 +49,7 @@ struct Args {
     spectrum: Option<String>,
     spectrum_style: i64,
     style: Option<String>,
+    writing_mode: Option<WritingMode>,
     watch: bool,
     frame: Option<String>,
     frame_at: u64,
@@ -241,6 +242,9 @@ fn theme_for(args: &Args, style: Option<&Style>, renderer: &Renderer) -> Result<
     if let Some(style) = style {
         style.apply_to(&mut theme);
     }
+    if let Some(mode) = args.writing_mode {
+        theme.writing_mode = mode;
+    }
     if let Some(px) = args.font_px {
         theme.resize_text(px.clamp(8.0, 400.0));
     }
@@ -383,6 +387,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             );
             println!("       [--art PATH [--accent]] [--notice TEXT] [--no-translations]");
             println!("       [--backdrop light|dark|none] [--shadow none] [--bench N]");
+            println!("       [--vertical | --writing-mode horizontal|vertical]");
             println!("       [--window [--follow] [--seconds N] [--monitor N]]");
             println!("       [--cache DIR] [--library DIR] [--frame PNG [--frame-at SECONDS]]");
             println!("       lyra-demo --spectrum PNG [--spectrum-style 0-8]");
@@ -427,6 +432,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         spectrum: None,
         spectrum_style: 0,
         style: None,
+        writing_mode: None,
         watch: false,
         frame: None,
         frame_at: 6,
@@ -541,6 +547,22 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--style" => {
                 out.style = Some(value()?);
+                i += 2;
+            }
+            "--vertical" => {
+                out.writing_mode = Some(WritingMode::Vertical);
+                i += 1;
+            }
+            "--writing-mode" => {
+                out.writing_mode = Some(match value()?.to_ascii_lowercase().as_str() {
+                    "horizontal" | "horizontal-tb" => WritingMode::Horizontal,
+                    "vertical" | "vertical-rl" => WritingMode::Vertical,
+                    other => {
+                        return Err(format!(
+                            "--writing-mode expects horizontal or vertical, got {other:?}"
+                        ))
+                    }
+                });
                 i += 2;
             }
             "--watch" => {

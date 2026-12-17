@@ -121,6 +121,15 @@ pub(crate) const PACKAGE: &[Key] = &[
             ("anchor", Number),
             ("margin_px", Number),
             ("align", Text),
+            ("writing_mode", Text),
+            (
+                "vertical",
+                Section(&[
+                    ("margin_pct", Number),
+                    ("lines_ahead", Whole),
+                    ("frame_px", Pair(&Number)),
+                ]),
+            ),
             ("frame_px", Pair(&Number)),
             ("max_width_pct", Unused("is not applied yet")),
             (

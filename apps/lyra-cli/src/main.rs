@@ -18,7 +18,7 @@ use std::time::Duration;
 use lyra_clock::MediaClock;
 use lyra_model::{Cursor, Lyrics};
 use lyra_parse::Format;
-use lyra_scene::{ApproxMetrics, Builder, Scene, Theme};
+use lyra_scene::{ApproxMetrics, Builder, Scene, Theme, WritingMode};
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
@@ -30,6 +30,7 @@ struct Args {
     digest: bool,
     play: bool,
     follow: bool,
+    vertical: bool,
     seconds: Option<u64>,
 }
 
@@ -69,11 +70,11 @@ fn main() -> ExitCode {
     print_header(&lyrics, format, &args.path);
 
     if args.follow {
-        follow(&lyrics, args.digest, args.seconds);
+        follow(&lyrics, args.digest, args.seconds, args.vertical);
     } else if args.play {
-        play(&lyrics, args.digest, args.seconds);
+        play(&lyrics, args.digest, args.seconds, args.vertical);
     } else if let Some(at) = args.at {
-        print_frame(&lyrics, at, args.digest);
+        print_frame(&lyrics, at, args.digest, args.vertical);
     } else {
         print_document(&lyrics);
     }
@@ -96,6 +97,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         digest: false,
         play: false,
         follow: false,
+        vertical: false,
         seconds: None,
     };
     let collected: Vec<String> = args.collect();
@@ -145,6 +147,10 @@ fn parse_args() -> Result<Option<Args>, String> {
                 out.follow = true;
                 i += 1;
             }
+            "--vertical" => {
+                out.vertical = true;
+                i += 1;
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -153,7 +159,7 @@ fn parse_args() -> Result<Option<Args>, String> {
 
 fn usage() {
     println!(
-        "usage: lyra-cli <lyrics-file> [--at MS] [--offset MS] [--digest] [--play] [--follow]"
+        "usage: lyra-cli <lyrics-file> [--at MS] [--offset MS] [--digest] [--play] [--follow] [--vertical]"
     );
     println!();
     println!("  --at MS       render the frame at the given millisecond");
@@ -161,6 +167,7 @@ fn usage() {
     println!("  --digest      print the renderer-independent scene description");
     println!("  --play        drive the media clock in real time");
     println!("  --follow      drive the clock from the system media session (Windows)");
+    println!("  --vertical    preview vertical CJK layout for eligible lyrics");
     println!("  --seconds N   stop playback or follow mode after N seconds");
 }
 
@@ -218,7 +225,7 @@ fn print_document(lyrics: &Lyrics) {
     }
 }
 
-fn print_frame(lyrics: &Lyrics, at_ms: i64, digest: bool) {
+fn print_frame(lyrics: &Lyrics, at_ms: i64, digest: bool, vertical: bool) {
     let mut cursor: Cursor = lyrics.cursor();
     let idx = cursor.active(&lyrics.lines, at_ms);
     println!("frame at {}", timecode(at_ms));
@@ -247,21 +254,28 @@ fn print_frame(lyrics: &Lyrics, at_ms: i64, digest: bool) {
     }
 
     if digest {
-        let scene = build_scene(lyrics, at_ms);
+        let scene = build_scene(lyrics, at_ms, vertical);
         println!();
         print!("{}", scene.digest());
     }
 }
 
-fn build_scene(lyrics: &Lyrics, at_ms: i64) -> Scene {
-    let theme = Theme::default();
+fn build_scene(lyrics: &Lyrics, at_ms: i64, vertical: bool) -> Scene {
+    let theme = Theme {
+        writing_mode: if vertical {
+            WritingMode::Vertical
+        } else {
+            WritingMode::Horizontal
+        },
+        ..Theme::default()
+    };
     let metrics = ApproxMetrics::default();
     let builder = Builder::new(lyrics, &theme, &metrics, WIDTH, HEIGHT);
     let mut cursor = lyrics.cursor();
     builder.build(at_ms, &mut cursor)
 }
 
-fn play(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
+fn play(lyrics: &Lyrics, digest: bool, seconds: Option<u64>, vertical: bool) {
     let clock = MediaClock::new();
     clock.seek_to(0);
     clock.set_paused(false);
@@ -300,7 +314,11 @@ fn play(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
                 println!();
                 println!(
                     "{}",
-                    build_scene(lyrics, t).digest().lines().next().unwrap_or("")
+                    build_scene(lyrics, t, vertical)
+                        .digest()
+                        .lines()
+                        .next()
+                        .unwrap_or("")
                 );
             }
         }
@@ -313,7 +331,7 @@ fn play(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
 /// The lyric file is fixed on the command line for now; matching a file to the
 /// playing track is the resolver's job and does not exist yet.
 #[cfg(windows)]
-fn follow(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
+fn follow(lyrics: &Lyrics, digest: bool, seconds: Option<u64>, vertical: bool) {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
 
@@ -398,7 +416,7 @@ fn follow(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
                 if digest {
                     println!(
                         "{}",
-                        build_scene(lyrics, now)
+                        build_scene(lyrics, now, vertical)
                             .digest()
                             .lines()
                             .next()
@@ -413,7 +431,7 @@ fn follow(lyrics: &Lyrics, digest: bool, seconds: Option<u64>) {
 }
 
 #[cfg(not(windows))]
-fn follow(_lyrics: &Lyrics, _digest: bool, _seconds: Option<u64>) {
+fn follow(_lyrics: &Lyrics, _digest: bool, _seconds: Option<u64>, _vertical: bool) {
     eprintln!("error: --follow needs the Windows media session APIs");
 }
 

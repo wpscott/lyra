@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Vertical CJK writing
+
+- Adds opt-in vertical (縦書き) layout for Chinese and Japanese lyrics. Columns
+  read top to bottom and run right to left: the active line is rightmost, with
+  its translation, romanisation and preview lines to its left and ruby in a
+  small column on its right.
+- Karaoke wipes and gradients travel down a vertical column, and shadows,
+  outlines, glow, emphasis, line transitions, per-line sizes and fitting work
+  in vertical writing as they do in horizontal writing.
+- Vertical typesetting is available only for Japanese, Chinese or mixed
+  Japanese and Chinese lyrics. Every displayed character (translations and
+  readings included) must be Han, kana, CJK punctuation, a digit or
+  whitespace, with at least one Han or kana letter; digits, punctuation or
+  whitespace alone stay horizontal, as does any document containing Latin
+  letters, Hangul, another language or other symbols. Translations and
+  romanisations hidden by the style with size zero are not displayed and do
+  not count, while ruby readings always do. Brackets, dashes, ellipses, wave
+  dashes and the long vowel mark turn clockwise, commas and full stops move to
+  the upper-right of their cell, and digits stay upright.
+- Duet lines keep their singer's physical left or right side in vertical
+  columns, with translations and preview columns continuing inward; vertical
+  inline alignment follows the theme's `layout.align` instead of turning duet
+  sides into top or bottom alignment.
+- Select it with `layout.writing_mode: "vertical"` (or `vertical-rl`) in a
+  style package, `--vertical` or `--writing-mode vertical` in `lyra-demo`,
+  `--vertical` in `lyra-cli`, `LYRA_FLAG_VERTICAL` in the C ABI, or the new
+  localized *Vertical text* switch in the OBS source. An explicit host choice
+  wins over the package.
+- Adds vertical Chinese and Japanese sample lyrics under `fixtures`.
+
 ## 1.3.0
 
 Lyra 1.3.0 adds an optional OBS installer, localized OBS source names,

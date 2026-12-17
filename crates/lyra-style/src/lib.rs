@@ -9,7 +9,7 @@ mod schema;
 use std::fmt;
 use std::path::Path;
 
-use lyra_scene::{Align, Color, Emit, Outline, Shadow, Theme};
+use lyra_scene::{Align, Color, Emit, Outline, Shadow, Theme, WritingMode};
 
 /// Schema version this build understands.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -102,6 +102,9 @@ pub struct LayoutStyle {
     pub anchor: f32,
     pub margin_px: f32,
     pub align: Align,
+    /// Horizontal rows, or vertical right-to-left columns for CJK text.
+    pub writing_mode: WritingMode,
+    pub vertical: Option<lyra_scene::VerticalLayout>,
     /// Not honoured yet: the builder wraps nothing.
     pub max_width_pct: f32,
     /// The frame the decorations were sized for, if the package says.
@@ -115,6 +118,8 @@ impl Default for LayoutStyle {
             anchor: 0.62,
             margin_px: 80.0,
             align: Align::Center,
+            writing_mode: WritingMode::Horizontal,
+            vertical: None,
             max_width_pct: 100.0,
             frame_px: None,
         }
@@ -402,6 +407,8 @@ impl Style {
         theme.margin_px = self.layout.margin_px.max(0.0);
         theme.lines_ahead = self.layout.lines_ahead.min(8);
         theme.align = self.layout.align;
+        theme.writing_mode = self.layout.writing_mode;
+        theme.vertical = self.layout.vertical;
         // The translation and the romanisation are sized against the text, and a
         // package that names no proportions gets those of the built-in look.
         let built_in = Theme::default();
@@ -734,6 +741,22 @@ fn parse_panel(
     Ok(panel)
 }
 
+fn frame_size(
+    value: Option<&serde_json::Value>,
+    key: &str,
+    warnings: &mut Vec<String>,
+) -> Option<(f32, f32)> {
+    let pair = value?.as_array()?;
+    let width = number(pair.first()?)?;
+    let height = number(pair.get(1)?)?;
+    if width > 0.0 && height > 0.0 {
+        Some((width, height))
+    } else {
+        warnings.push(format!("{key} needs a width and a height above 0"));
+        None
+    }
+}
+
 fn parse_layout(
     value: Option<&serde_json::Value>,
     warnings: &mut Vec<String>,
@@ -762,20 +785,20 @@ fn parse_layout(
         .get("max_width_pct")
         .and_then(number)
         .unwrap_or(layout.max_width_pct);
-    if let Some(value) = object.get("frame_px").and_then(|v| v.as_array()) {
-        match (
-            value.first().and_then(number),
-            value.get(1).and_then(number),
-        ) {
-            (Some(width), Some(height)) if width > 0.0 && height > 0.0 => {
-                layout.frame_px = Some((width, height));
-            }
-            (Some(_), Some(_)) => {
-                warnings.push("layout.frame_px needs a width and a height above 0".into());
-            }
-            // The schema warns about every other shape.
-            _ => {}
+    layout.frame_px = frame_size(object.get("frame_px"), "layout.frame_px", warnings);
+    if let Some(v) = object.get("vertical").and_then(|v| v.as_object()) {
+        let margin_pct = v.get("margin_pct").and_then(number);
+        if margin_pct.is_some_and(|pct| !(0.0..=49.0).contains(&pct)) {
+            warnings.push("layout.vertical.margin_pct is clamped to 0..49".into());
         }
+        layout.vertical = Some(lyra_scene::VerticalLayout {
+            margin_pct: margin_pct.map(|pct| pct.clamp(0.0, 49.0)),
+            lines_ahead: v
+                .get("lines_ahead")
+                .and_then(|n| n.as_u64())
+                .map(|n| n.min(8) as usize),
+            frame_px: frame_size(v.get("frame_px"), "layout.vertical.frame_px", warnings),
+        });
     }
     if let Some(text) = object.get("align").and_then(|v| v.as_str()) {
         layout.align = match text {
@@ -787,6 +810,18 @@ fn parse_layout(
                     "layout.align {other:?} is not left, center or right"
                 ));
                 layout.align
+            }
+        };
+    }
+    if let Some(text) = object.get("writing_mode").and_then(|v| v.as_str()) {
+        layout.writing_mode = match text {
+            "horizontal" | "horizontal-tb" => WritingMode::Horizontal,
+            "vertical" | "vertical-rl" => WritingMode::Vertical,
+            other => {
+                warnings.push(format!(
+                    "layout.writing_mode {other:?} is not horizontal or vertical"
+                ));
+                layout.writing_mode
             }
         };
     }
@@ -1381,6 +1416,74 @@ mod tests {
             read(r#"{"frame_px":[1200]}"#),
             (None, vec![one.to_string()])
         );
+    }
+
+    #[test]
+    fn vertical_settings_do_not_switch_a_package_to_vertical_writing() {
+        let style = Style::from_json(
+            r#"{"layout":{"vertical":{
+            "frame_px":[500,600],"margin_pct":15,"lines_ahead":1
+        }}}"#,
+        )
+        .unwrap();
+        assert!(style.warnings.is_empty());
+        let theme = style.to_theme(52.0);
+        assert_eq!(theme.writing_mode, WritingMode::Horizontal);
+        let vertical = theme.vertical.unwrap();
+        assert_eq!(vertical.frame_px, Some((500.0, 600.0)));
+        assert_eq!(vertical.margin_pct, Some(15.0));
+        assert_eq!(vertical.lines_ahead, Some(1));
+    }
+
+    #[test]
+    fn a_package_can_ask_for_vertical_cjk_writing() {
+        let read = |layout: &str| {
+            let package = format!(r#"{{"version":1,"layout":{layout}}}"#);
+            let style = Style::from_json(&package).unwrap();
+            (style.to_theme(56.0).writing_mode, style.warnings)
+        };
+        assert_eq!(read("{}"), (WritingMode::Horizontal, vec![]));
+        assert_eq!(
+            read(r#"{"writing_mode":"horizontal"}"#),
+            (WritingMode::Horizontal, vec![])
+        );
+        assert_eq!(
+            read(r#"{"writing_mode":"vertical"}"#),
+            (WritingMode::Vertical, vec![])
+        );
+        // CSS names are accepted as aliases.
+        assert_eq!(
+            read(r#"{"writing_mode":"vertical-rl"}"#),
+            (WritingMode::Vertical, vec![])
+        );
+        assert_eq!(
+            read(r#"{"writing_mode":"horizontal-tb"}"#),
+            (WritingMode::Horizontal, vec![])
+        );
+        assert_eq!(
+            read(r#"{"writing_mode":"diagonal"}"#),
+            (
+                WritingMode::Horizontal,
+                vec![r#"layout.writing_mode "diagonal" is not horizontal or vertical"#.to_string()]
+            )
+        );
+        assert_eq!(
+            read(r#"{"writing_mode":1}"#),
+            (
+                WritingMode::Horizontal,
+                vec!["layout.writing_mode is not a text".to_string()]
+            )
+        );
+
+        // The layout is the package's, whatever the host preferred before.
+        let vertical =
+            Style::from_json(r#"{"version":1,"layout":{"writing_mode":"vertical"}}"#).unwrap();
+        let mut theme = Theme::default();
+        vertical.apply_to(&mut theme);
+        assert_eq!(theme.writing_mode, WritingMode::Vertical);
+        let horizontal = Style::from_json(r#"{"version":1,"layout":{}}"#).unwrap();
+        horizontal.apply_to(&mut theme);
+        assert_eq!(theme.writing_mode, WritingMode::Horizontal);
     }
 
     #[test]

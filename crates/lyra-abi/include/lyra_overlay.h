@@ -49,6 +49,7 @@ extern "C" {
 #define LYRA_FLAG_WINDOW 4u  /* present a layered window */
 #define LYRA_FLAG_KEEP_TRANSLATION_LINES 8u /* bilingual pairs stay two lines */
 #define LYRA_FLAG_OFFSCREEN 16u /* no window; frames come from lyra_render_frame */
+#define LYRA_FLAG_VERTICAL 32u /* vertical CJK columns for eligible lyrics */
 
 /*
  * Event payloads are UTF-8 JSON, valid only for the duration of the callback.

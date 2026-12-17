@@ -27,7 +27,8 @@ A host program loads a package with `lyra_set_style`, which takes the folder or
 the `style.json` inside it.
 
 In OBS, a property changed by hand wins over the package. The text block is
-always centred in the source height, so `layout.anchor` has no effect there.
+always centred in the source, so `layout.anchor` has no effect there; in
+vertical writing it is centred across the source width instead of the height.
 
 ## The shortest useful package
 
@@ -71,10 +72,11 @@ array is a gradient.
 | `panel.radius_px` | corner radius, half the shorter side at most |
 | `panel.border` | `{px, color}` |
 | `panel.padding` | parsed, not applied |
-| `layout.anchor` | vertical anchor, `0.0` top to `1.0` bottom |
-| `layout.margin_px` | horizontal margin. A line wider than the room between the margins is drawn smaller until it fits, and the lines around it stay where they were |
+| `layout.writing_mode` | `horizontal` (default) or `vertical` for right-to-left CJK columns; `horizontal-tb` and `vertical-rl` are accepted aliases |
+| `layout.anchor` | where the active line sits along the flow: its top as `0.0` top to `1.0` bottom in horizontal writing, its right edge as `0.0` left to `1.0` right in vertical writing |
+| `layout.margin_px` | margin on the sides of the text flow: left and right in horizontal writing, top and bottom in vertical writing. A line longer than the room is drawn smaller until it fits, and the lines around it stay where they were |
 | `layout.lines_ahead` | how many following lines to preview (`0..=8`) |
-| `layout.align` | `left`, `center`, or `right` |
+| `layout.align` | `left`, `center`, or `right`; in a vertical column these align the run to the top, middle, or bottom |
 | `layout.frame_px` | `[width, height]` of the frame the decorations were sized for; see below |
 | `layout.max_width_pct` / `layout.overflow` | parsed, not applied |
 | `parts.translation` | `{size_pct, opacity}`: size as a percentage of the text, 57 by default, and `0.0..=1.0` on top of `palette.translation`, 1 by default. Size 0 hides it |
@@ -87,6 +89,71 @@ array is a gradient.
 | `effects.line_in` | `{kind: "fade" or "fade-slide", ms, from_px}` |
 | `effects.line_out` | `{kind: "fade", ms}` |
 | `behaviour` / `filters` | host concerns; reported and ignored |
+
+## Vertical writing
+
+Chinese and Japanese lyrics can be set in vertical columns (縦書き) from the
+layout section of a package:
+
+```json
+"layout": { "writing_mode": "vertical", "anchor": 0.78, "margin_px": 48, "align": "center" }
+```
+
+Columns read from top to bottom and are placed from right to left. The active
+line is the rightmost column; its translation, romanisation and the preview
+lines follow as columns to its left, and ruby readings sit in a smaller column
+to the right of the characters they annotate. The karaoke wipe and gradient run
+down the column, and shadows, outlines, glow, per-line sizes, emphasis and line
+transitions work as they do in horizontal writing. A long column shrinks to fit
+between the top and bottom margins instead of running off the frame. Duet lines
+keep their singer's physical side: a duet-left block sits at the left margin
+with its translations and preview columns continuing inward to the right, and
+a duet-right block sits at the right margin with them continuing to the left.
+Along a column, duet text still follows `layout.align` like every other line.
+
+Vertical writing is available only for Japanese, Chinese or lyrics mixing the
+two. Every displayed character in the document must be Han, kana, a CJK
+punctuation mark, a digit, or whitespace, and at least one must be a Han or
+kana letter. Translations, romanisations and ruby readings count too, except
+that a translation or romanisation the style hides with a size of zero is not
+displayed and does not count; ruby readings are always displayed. Digits,
+punctuation or whitespace alone therefore stay horizontal, as does a document
+whose displayed text contains a Latin letter, Hangul, a letter from another
+language, an emoji or another symbol, so one style can stay on mixed
+playlists.
+
+Glyphs stand upright down the column. Brackets, dashes, the long vowel mark,
+wave dashes and ellipses turn a quarter clockwise; commas and full stops move
+from the lower-left to the upper-right of their cell; fullwidth and ASCII digits
+stay upright in full em cells. Digits are not grouped sideways into one cell
+(tate-chu-yoko).
+
+Besides the package field, vertical writing can be selected with the OBS
+*Vertical text (Chinese and Japanese)* switch, `lyra-demo --vertical` (or
+`--writing-mode vertical`), `lyra-cli --vertical`, and `LYRA_FLAG_VERTICAL` in
+the C ABI. A host switch wins over the package when it is set explicitly; in
+OBS, leaving the switch untouched keeps the package's choice.
+
+### One package for both directions
+
+A package can keep its horizontal layout by default. For a portrait source,
+try 360 × 760 with **Vertical text** enabled. The same package switches back
+to its horizontal settings for mixed-language lyrics.
+
+```json
+"layout": {
+  "margin_px": 139, "frame_px": [960, 300], "lines_ahead": 0,
+  "vertical": {
+    "margin_pct": 15, "lines_ahead": 1, "frame_px": [500, 600]
+  }
+}
+```
+
+Adding `layout.vertical` centres the column block across the frame. It does
+not enable vertical writing by itself. Each omitted field inherits its usual
+layout setting. `margin_pct` sets each top and bottom margin as a percentage
+of source height (0 to 49). `lines_ahead` counts preview columns to the left.
+`frame_px` sizes the decorations for the vertical design.
 
 ## Per-line overrides
 
@@ -206,6 +273,12 @@ vertical room. Render at the size you intend to use. A new OBS source is 600 by
 
 - Nothing is shaped or reordered: Arabic, Hebrew, and Indic scripts render
   incorrectly.
+- Vertical writing is only for Japanese, Chinese or mixed Japanese and Chinese
+  lyrics, with at least one Han or kana letter, and accepts Han, kana, CJK
+  punctuation, digits and whitespace only. Digits, punctuation or whitespace
+  alone stay horizontal, as do documents with Latin letters, Hangul, another
+  language or other symbols; hidden translations and romanisations do not
+  count, digits are not grouped as tate-chu-yoko.
 - The renderer does not wrap a long line. It draws it smaller to fit between the
   margins, but not below 8 px.
 - `parts.bottom_line` and `parts.interlude` are parsed and not drawn.

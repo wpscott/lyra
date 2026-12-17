@@ -148,8 +148,28 @@ cargo run -p lyra-smtc --bin smtc-probe -- --seconds 20
   a decaying correction that never jumps.
 - Karaoke layout for syllable-synced and line-synced files, drawn as one
   boundary with a soft leading edge rather than per-character steps.
-- Duet lines align to the singer's side. Backing vocals stay centred and dim,
-  and give way to the line they are sung into.
+- Vertical CJK layout for Chinese and Japanese when asked for with
+  `layout.writing_mode: "vertical"`, `lyra-demo --vertical` (or
+  `--writing-mode vertical`), `LYRA_FLAG_VERTICAL`, or the OBS *Vertical text*
+  switch. Columns read top to bottom and run right to left: the active line is
+  rightmost, its translation, romanisation and preview lines follow on its
+  left, and ruby sits in a small column to its right. Karaoke wipes, gradients,
+  shadows, outlines, glow, emphasis and line transitions follow the column
+  instead of the row. It is available only for Japanese, Chinese or a mix of
+  the two: every displayed character must be Han, kana, a digit, CJK
+  punctuation or whitespace, and at least one must be a Han or kana letter.
+  Digits, punctuation or whitespace alone stay horizontal, as does a document
+  containing a Latin letter, Hangul, a letter from another language, an emoji
+  or another symbol, translations and readings included. A translation or
+  romanisation hidden by the style (a size of zero) is not displayed and does
+  not count; ruby readings always count. Brackets, dashes, ellipses and the
+  long vowel mark turn with the column, commas and full stops move to the
+  upper-right of their cell, and digits stay upright in full em cells.
+- Duet lines align to the singer's side in both writing modes. In vertical
+  columns a duet-left block hugs the left margin and its translations and
+  previews continue inward to the right; a duet-right block hugs the right
+  margin and continues to the left. Backing vocals stay centred and dim, and
+  give way to the line they are sung into.
 - Bilingual documents collapse into a line plus its translation: a same-timestamp
   pair in LRC or Lyricify Lines, a text-only line after a timed one in Lyricify
   Syllable, and an `x-translation` span in TTML. Of several lines under one, the
@@ -205,7 +225,13 @@ still empty. Those two paths keep a solid 4K panel under six milliseconds.
 
 - Rendering uses CPU rasterisation into a DIB, with no GPU backend yet. It is
   fine at 1280x300, but not at 4K with a blurred background.
-- Vertical CJK layout for Chinese and Japanese is not implemented.
+- Vertical layout is opt-in and only applies to Japanese, Chinese or mixed
+  Japanese and Chinese lyrics whose displayed text uses Han, kana, CJK punctuation,
+  digits and whitespace, with at least one Han or kana letter. Digits,
+  punctuation and whitespace alone stay horizontal, as do documents containing
+  Latin letters, Hangul, another language, emoji or other symbols. Digits
+  stand one per cell rather than being grouped sideways (tate-chu-yoko), and
+  there are no sideways Latin runs inside a column.
 - Apple Music requires `LYRA_APPLE_MEDIA_TOKEN`; its lyrics are not available
   anonymously.
 - The renderer does not wrap a long line. It draws the line smaller to fit
@@ -290,6 +316,9 @@ Contract details:
 - `LYRA_FLAG_KEEP_TRANSLATION_LINES` (8) keeps bilingual pairs on the timeline
   instead of merging them, for files where the same timestamp marks two singers
   rather than two languages.
+- `LYRA_FLAG_VERTICAL` (32) asks for vertical CJK columns. It wins over a style
+  package's `layout.writing_mode`, and documents that are not eligible stay
+  horizontal.
 - Errors are negative codes, with a thread-local message available from
   `lyra_last_error`.
 - Events are JSON on the runtime thread: `READY`, `TRACK`, `LYRICS`, `LINE`,
@@ -402,8 +431,9 @@ offset in milliseconds, the font, the sung colour and whether the artwork
 provides it instead, the unsung and idle colours (OBS colour values are
 `0xBBGGRR`), an outline with its width and colour, whether the artwork shows as
 the background, a transparent background or a background colour, and a style
-package. The offset goes straight to the clock, so it shifts the timeline rather
-than the text.
+package. It also has a *Vertical text (Chinese and Japanese)* switch for
+vertical CJK columns. The offset goes straight to the clock, so it shifts the
+timeline rather than the text.
 
 The font is chosen with OBS's own font dialog rather than a text field. Its face,
 style, and size count; its effects, strikeout, and underline do not. An empty
@@ -419,7 +449,8 @@ text, so the source composites over the scene without painting a panel. Turn
 *Transparent background* off to put the track's cover behind the text. The
 background colour is painted instead while there is no cover, or always when
 *Show the artwork as background* is off. The text block sits in the middle of the
-source height.
+source, down its height in horizontal writing and across its width in vertical
+writing.
 
 The **Style** list shows the folders under the plugin's `data/styles` by folder
 name. A style package brings its own colours, sizes, face, and panel, and
@@ -429,7 +460,9 @@ replaces the package's gradient, and *Transparent background* switched on by
 hand hides its panel. *Outline the text* switched by hand adds a stroke or
 removes the package's, and an outline width or colour changed by hand restyles
 the package's own stroke. The dialog's *Defaults* button clears every change,
-including the chosen style.
+including the chosen style. A package can select vertical writing with
+`layout.writing_mode`; the *Vertical text* switch left untouched keeps that
+choice, and worked by hand it overrides the package in either direction.
 
 The OBS cache lives at `%LOCALAPPDATA%\lyra\obs\lyrics`, separate from the
 standalone overlay's cache because they are separate programs. The path needs no
@@ -531,10 +564,9 @@ code signature.
 2. Per-line translation styling and a duet split inside the OBS source.
 3. Artwork animation: a slow zoom beside the drift.
 
-Vertical (縦書き) layout is planned for Chinese and Japanese. It would accept Han,
-kana, CJK punctuation, and digits. Documents containing Latin or Hangul would
-render horizontally, because Latin in a column needs a rotation the renderer does
-not have.
+Vertical (縦書き) rendering covers Chinese and Japanese lyrics. It does not
+support sideways Latin runs inside a column, Hangul columns, or digits grouped
+as tate-chu-yoko.
 
 ## Documents
 
